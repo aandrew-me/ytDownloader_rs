@@ -1,0 +1,43 @@
+[package]
+name = "ytdl-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ytdl-core = { path = "../ytdl-core" }
+gpui-kit = "0.11.0"
+async-channel = "2.5"
+notify-rust = "4.19"
+png = "0.18"
+raw-window-handle = "0.6"
+# Disable default `libappindicator` feature so Linux/BSD builds don't require GTK/libappindicator;
+# the Linux target table below opts into pure-Rust `ksni` (StatusNotifierItem over D-Bus) instead.
+tray-icon = { version = "0.27", default-features = false }
+
+[dev-dependencies]
+gpui-kit = { version = "0.11.0", features = ["test-support"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSView",
+    "NSWindow",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+x11rb = { version = "0.13", default-features = false }
+
+[build-dependencies]
+embed-resource = "3.0.12"

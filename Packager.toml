@@ -1,0 +1,37 @@
+name = "ytdl-app"
+product-name = "YTDownloader"
+version = "0.1.0"
+identifier = "io.github.aandrew-me.ytdn"
+description = "Download videos and audios from YouTube and many other sites"
+homepage = "https://ytdn.netlify.app"
+authors = ["Andrew <aandrew.me@pm.me>"]
+publisher = "aandrew-me"
+copyright = "Copyright © Andrew"
+category = "Utility"
+
+out-dir = "dist"
+binaries-dir = "target/release"
+before-packaging-command = "cargo build --release -p ytdl-app"
+
+binaries = [{ path = "ytdl-app", main = true }]
+
+icons = [
+  "crates/ytdl-app/assets/images/icon.png",
+  "crates/ytdl-app/assets/app.ico",
+]
+
+resources = [
+  "crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt",
+  "crates/ytdl-app/resources/bin/node*",
+  { src = "crates/ytdl-app/resources/bin/ffmpeg/bin/*", target = "ffmpeg/bin" },
+]
+
+[nsis]
+installer-icon = "crates/ytdl-app/assets/app.ico"
+appdata-paths = ["$APPDATA/ytdownloader"]
+
+[deb]
+section = "utils"
+
+[macos]
+minimum-system-version = "11.0"

@@ -1,0 +1,3285 @@
+//! Homepage view: faithful GPUI port of `html/index.html` `#view-home` & `src/renderer.js`.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::select::{Select, SelectItem, SelectState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
+    StyledExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    Animation, AnimationExt as _, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb,
+};
+use ytdl_core::formats::{
+    AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
+    build_format_selection, build_subtitle_options,
+};
+use ytdl_core::history::HistoryItem;
+use ytdl_core::logs::LogLevel;
+use ytdl_core::utils::{format_time, time_to_seconds};
+use ytdl_core::ytdlp::{
+    CancelHandle, DownloadMode, DownloadSpec, YtdlError, build_download_args,
+    extract_urls_from_text, fetch_metadata_with_opts, format_ytdlp_command,
+    reveal_in_file_manager, run_download_with_logs,
+};
+
+use crate::app_state::{AppState, h_flex_dir};
+use crate::assets::{AppIcon, is_http_url, thumbnail_img};
+use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::themes::{ThemePalette, hsla, palette_for};
+
+#[derive(Clone)]
+struct SelectOption {
+    title: SharedString,
+    value: String,
+}
+
+impl SelectItem for SelectOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Clone)]
+struct VideoSelectOption {
+    title: SharedString,
+    value: String,
+    quality: String,
+    container: String,
+    codec: String,
+    bitrate: String,
+    size: String,
+}
+
+impl VideoSelectOption {
+    fn from_format_label(label: &str, value: String) -> Self {
+        let details = label.split_once(" • 🔊").map_or(label, |(details, _)| details);
+        let fields: Vec<&str> = details.split(" • ").collect();
+        let (codec, bitrate, size) = if fields.len() >= 5 {
+            (fields[2], fields[3], fields[4])
+        } else {
+            ("", "", fields.get(2).copied().unwrap_or(""))
+        };
+        Self {
+            title: SharedString::from(label.to_string()),
+            value,
+            quality: fields.first().copied().unwrap_or("").to_string(),
+            container: fields.get(1).copied().unwrap_or("").to_ascii_uppercase(),
+            codec: codec.to_string(),
+            bitrate: bitrate.to_string(),
+            size: size.to_string(),
+        }
+    }
+}
+
+impl SelectItem for VideoSelectOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(58.)).truncate().child(self.quality.clone()))
+            .child(div().w(px(52.)).truncate().child(self.container.clone()))
+            .child(div().w(px(62.)).truncate().child(self.codec.clone()))
+            .child(div().w(px(84.)).truncate().child(self.bitrate.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(self.size.clone()))
+    }
+}
+
+#[derive(Clone)]
+struct AudioSelectOption {
+    title: SharedString,
+    value: String,
+    quality: String,
+    format: String,
+    size: String,
+}
+
+impl AudioSelectOption {
+    fn from_format_label(label: &str, value: String) -> Self {
+        if label == "No Audio" {
+            return Self {
+                title: SharedString::from(label.to_string()),
+                value,
+                quality: label.to_string(),
+                format: String::new(),
+                size: String::new(),
+            };
+        }
+        let fields: Vec<&str> = label.split(" • ").collect();
+        let field_count = fields.len();
+        Self {
+            title: SharedString::from(label.to_string()),
+            value,
+            quality: fields[..field_count.saturating_sub(2)].join(" • "),
+            format: fields.get(field_count.saturating_sub(2)).copied().unwrap_or("").to_ascii_uppercase(),
+            size: fields.last().copied().unwrap_or("").to_string(),
+        }
+    }
+}
+
+impl SelectItem for AudioSelectOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(160.)).min_w_0().truncate().child(self.quality.clone()))
+            .child(div().w(px(60.)).truncate().child(self.format.clone()))
+            .child(div().w(px(100.)).truncate().child(self.size.clone()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeMode {
+    Single,
+    Multiple,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaTab {
+    Video,
+    Audio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DownloadStatus {
+    Queued,
+    Running,
+    Paused,
+    Completed(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+struct DownloadEntry {
+    id: u64,
+    title: String,
+    tag_label: String,
+    thumbnail: String,
+    duration: f64,
+    is_chapter: bool,
+    is_batch: bool,
+    spec: DownloadSpec,
+    command_preview: String,
+    show_command: bool,
+    status_text: String,
+    speed_text: String,
+    percent: f32,
+    status: DownloadStatus,
+    cancel: CancelHandle,
+}
+
+fn spec_format_hint(mode: &DownloadMode) -> String {
+    match mode {
+        DownloadMode::Video {
+            output_format,
+            video_ext,
+            compatible_mode,
+            ..
+        } => {
+            if *compatible_mode {
+                "mp4".to_string()
+            } else if !output_format.is_empty() && output_format != "auto" {
+                output_format.clone()
+            } else {
+                video_ext.clone()
+            }
+        }
+        DownloadMode::Audio { ext, .. } => ext.clone(),
+        DownloadMode::Extract { format, .. } => {
+            if format == "alac" { "m4a".to_string() } else { format.clone() }
+        }
+        DownloadMode::Subtitles { sub_format, .. } => sub_format.clone(),
+        DownloadMode::AutoPreset { format, .. } => format.clone(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum HomeEvent {
+    OpenPlaylist(String),
+}
+
+impl EventEmitter<HomeEvent> for HomeView {}
+
+pub struct HomeView {
+    state: Entity<AppState>,
+    mode: HomeMode,
+    active_tab: MediaTab,
+    preset_is_video: bool,
+
+    // Inputs & selectors
+    last_url: String,
+    batch_input: Entity<TextareaState>,
+    title_input: Entity<InputState>,
+    custom_args_input: Entity<InputState>,
+    start_time_input: Entity<InputState>,
+    end_time_input: Entity<InputState>,
+    range_slider: Entity<SliderState>,
+
+    video_select: Entity<SelectState<Vec<VideoSelectOption>>>,
+    audio_for_video_select: Entity<SelectState<Vec<AudioSelectOption>>>,
+    audio_select: Entity<SelectState<Vec<AudioSelectOption>>>,
+    output_format_select: Entity<SelectState<Vec<SelectOption>>>,
+    extract_format_select: Entity<SelectState<Vec<SelectOption>>>,
+    extract_quality_select: Entity<SelectState<Vec<SelectOption>>>,
+    sub_lang_select: Entity<SelectState<Vec<SelectOption>>>,
+    sub_format_select: Entity<SelectState<Vec<SelectOption>>>,
+    preset_quality_select: Entity<SelectState<Vec<SelectOption>>>,
+    preset_format_select: Entity<SelectState<Vec<SelectOption>>>,
+
+    // Fetched video state
+    is_fetching: bool,
+    error_message: Option<String>,
+    show_error_details: bool,
+    loaded_meta: Option<VideoMetadata>,
+    meta_anim_epoch: u64,
+    format_selection: FormatSelection,
+    subtitle_options: Vec<SubtitleOption>,
+    subtitles_badge: usize,
+
+    // Advanced options state
+    advanced_open: bool,
+    adv_anim_epoch: u64,
+    selected_chapters: HashSet<usize>,
+    download_subs_alongside: bool,
+    compatible_mode: bool,
+    close_on_finish: bool,
+
+    // Batch & download queue state
+    is_batch_running: bool,
+    batch_cancelled: bool,
+    downloads: Vec<DownloadEntry>,
+    queued_ids: VecDeque<u64>,
+    next_download_id: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HomeView {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cfg = state.read(cx).config.clone();
+
+        let batch_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("Paste video URLs (one per line)...")
+        });
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Video title"));
+        let custom_args_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("--sponsorblock-remove all")
+        });
+        let start_time_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value("00:00", window, cx);
+            s
+        });
+        let end_time_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value("00:00", window, cx);
+            s
+        });
+        let range_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(1.0)
+                .default_value(SliderValue::Range(0.0, 1.0))
+        });
+
+        let video_select =
+            cx.new(|cx| SelectState::new(Vec::<VideoSelectOption>::new(), None, window, cx));
+        let audio_for_video_select =
+            cx.new(|cx| SelectState::new(Vec::<AudioSelectOption>::new(), None, window, cx));
+        let audio_select =
+            cx.new(|cx| SelectState::new(Vec::<AudioSelectOption>::new(), None, window, cx));
+        let sub_lang_select =
+            cx.new(|cx| SelectState::new(Vec::<SelectOption>::new(), None, window, cx));
+
+        let output_format_select = make_select(
+            vec![
+                opt("auto", "Auto (Default)"),
+                opt("mp4", "MP4 (.mp4)"),
+                opt("mkv", "MKV (.mkv)"),
+                opt("webm", "WebM (.webm)"),
+                opt("mov", "MOV (.mov)"),
+            ],
+            "auto",
+            window,
+            cx,
+        );
+        let extract_format_select = make_select(
+            vec![
+                opt("mp3", "MP3"),
+                opt("m4a", "M4A"),
+                opt("opus", "Opus"),
+                opt("wav", "WAV"),
+                opt("alac", "ALAC"),
+                opt("flac", "FLAC"),
+            ],
+            "mp3",
+            window,
+            cx,
+        );
+        let extract_quality_select = make_select(
+            vec![
+                opt("5", "Normal"),
+                opt("0", "Best"),
+                opt("2", "Good"),
+                opt("8", "Bad"),
+                opt("10", "Worst"),
+            ],
+            "5",
+            window,
+            cx,
+        );
+        let sub_format_select = make_select(
+            vec![
+                opt("srt", "SRT (.srt)"),
+                opt("vtt", "VTT (.vtt)"),
+                opt("ass", "ASS (.ass)"),
+                opt("lrc", "LRC (.lrc)"),
+            ],
+            "srt",
+            window,
+            cx,
+        );
+        let preset_quality_select = make_select(
+            vec![
+                opt("4320", "8K (4320p)"),
+                opt("2160", "4K (2160p)"),
+                opt("1440", "1440p (2K)"),
+                opt("1080", "1080p"),
+                opt("720", "720p"),
+                opt("480", "480p"),
+                opt("360", "360p"),
+            ],
+            &cfg.preferred_video_quality.to_string(),
+            window,
+            cx,
+        );
+        let preset_format_select = make_select(
+            video_preset_formats(),
+            "mp4",
+            window,
+            cx,
+        );
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &range_slider,
+            window,
+            |this, _, ev: &SliderEvent, window, cx| {
+                let (SliderEvent::Change(val) | SliderEvent::Release(val)) = ev;
+                let s = val.start().max(0.0) as u64;
+                let e = val.end().max(0.0) as u64;
+                this.start_time_input.update(cx, |input, cx| {
+                    input.set_value(format_time(Some(s as f64)), window, cx);
+                });
+                this.end_time_input.update(cx, |input, cx| {
+                    input.set_value(format_time(Some(e as f64)), window, cx);
+                });
+                cx.notify();
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &start_time_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.sync_slider_from_inputs(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &end_time_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.sync_slider_from_inputs(window, cx);
+                }
+            },
+        ));
+
+        Self {
+            state,
+            mode: HomeMode::Single,
+            active_tab: MediaTab::Video,
+            preset_is_video: true,
+            last_url: String::new(),
+            batch_input,
+            title_input,
+            custom_args_input,
+            start_time_input,
+            end_time_input,
+            range_slider,
+            video_select,
+            audio_for_video_select,
+            audio_select,
+            output_format_select,
+            extract_format_select,
+            extract_quality_select,
+            sub_lang_select,
+            sub_format_select,
+            preset_quality_select,
+            preset_format_select,
+            is_fetching: false,
+            error_message: None,
+            show_error_details: false,
+            loaded_meta: None,
+            meta_anim_epoch: 0,
+            format_selection: FormatSelection::default(),
+            subtitle_options: Vec::new(),
+            subtitles_badge: 0,
+            advanced_open: false,
+            adv_anim_epoch: 0,
+            selected_chapters: HashSet::new(),
+            download_subs_alongside: false,
+            compatible_mode: false,
+            close_on_finish: false,
+            is_batch_running: false,
+            batch_cancelled: false,
+            downloads: Vec::new(),
+            queued_ids: VecDeque::new(),
+            next_download_id: 1,
+            _subscriptions: subs,
+        }
+    }
+
+    fn sync_slider_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dur) = self.loaded_meta.as_ref().and_then(|m| m.duration) else {
+            return;
+        };
+        if dur < 1.0 {
+            return;
+        }
+        let max_dur = dur.ceil() as f32;
+        let start = (time_to_seconds(&self.start_time_input.read(cx).value()) as f32)
+            .clamp(0.0, max_dur);
+        let end = (time_to_seconds(&self.end_time_input.read(cx).value()) as f32)
+            .clamp(start, max_dur);
+        self.range_slider.update(cx, |s, cx| {
+            s.set_value(SliderValue::Range(start, end), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn paste_and_fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_fetching {
+            return;
+        }
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            self.error_message =
+                Some("Clipboard does not contain text. Copy a video URL first.".into());
+            self.show_error_details = false;
+            cx.notify();
+            return;
+        };
+
+        self.last_url = text.clone();
+        self.start_fetch(text, window, cx);
+    }
+
+    fn paste_into_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let existing = self.batch_input.read(cx).value().to_string();
+        let combined = if existing.trim().is_empty() {
+            text
+        } else {
+            format!("{}\n{text}", existing.trim_end())
+        };
+        self.batch_input.update(cx, |ta, cx| {
+            ta.set_value(combined, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_video_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_fetching {
+            return;
+        }
+        self.mode = HomeMode::Single;
+        self.last_url = url.clone();
+        self.start_fetch(url, window, cx);
+    }
+
+    fn start_fetch(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_fetching = true;
+        self.error_message = None;
+        self.show_error_details = false;
+        self.loaded_meta = None;
+        self.selected_chapters.clear();
+        self.download_subs_alongside = false;
+        cx.notify();
+
+        let snapshot = self.state.read(cx);
+        let binaries = snapshot.binaries.clone();
+        let proxy = snapshot.config.effective_proxy();
+        let cookie_args = snapshot.config.cookie_args();
+        let logs = snapshot.logs.clone();
+        let raw_url = url.clone();
+
+        let task = cx.background_executor().spawn(async move {
+            fetch_metadata_with_opts(&binaries, &url, proxy.as_deref(), &cookie_args, Some(&logs))
+        });
+        let window_handle = window.window_handle();
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    view.is_fetching = false;
+                    match result {
+                        Ok(meta) => {
+                            let auto_mode = view.state.read(cx).config.auto_download_on_paste
+                                && view.mode == HomeMode::Single;
+                            view.apply_loaded_metadata(meta, window, cx);
+                            if auto_mode {
+                                view.enqueue_auto_preset_download(cx);
+                            }
+                        }
+                        Err(YtdlError::PlaylistUrl) => {
+                            view.error_message = None;
+                            cx.emit(HomeEvent::OpenPlaylist(raw_url.clone()));
+                        }
+                        Err(err) => {
+                            let msg = format_fetch_error(&err);
+                            view.state.read(cx).logs.push(LogLevel::Error, "fetch", &msg);
+                            view.error_message = Some(msg);
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn apply_loaded_metadata(
+        &mut self,
+        meta: VideoMetadata,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.title_input.update(cx, |input, cx| {
+            input.set_value(meta.title.clone(), window, cx);
+        });
+
+        let dur = meta.duration.filter(|&d| d >= 1.0).map(|d| d.ceil());
+        let dur_f32 = dur.unwrap_or(1.0) as f32;
+        self.range_slider.update(cx, |s, cx| {
+            *s = SliderState::new()
+                .min(0.0)
+                .max(dur_f32)
+                .step(1.0)
+                .default_value(SliderValue::Range(0.0, dur_f32));
+            cx.notify();
+        });
+        self.start_time_input.update(cx, |input, cx| {
+            input.set_value("00:00", window, cx);
+        });
+        self.end_time_input.update(cx, |input, cx| {
+            input.set_value(format_time(dur), window, cx);
+        });
+
+        let (sub_opts, sub_badge, sub_default) = build_subtitle_options(&meta);
+        self.subtitles_badge = sub_badge;
+        let sub_select_items: Vec<SelectOption> = sub_opts
+            .iter()
+            .map(|o| SelectOption {
+                title: SharedString::from(o.label.clone()),
+                value: o.key.clone(),
+            })
+            .collect();
+        self.sub_lang_select.update(cx, |s, cx| {
+            s.set_items(sub_select_items, window, cx);
+            s.set_selected_index(
+                sub_default.map(|i| IndexPath::default().row(i)),
+                window,
+                cx,
+            );
+        });
+        self.subtitle_options = sub_opts;
+
+        self.loaded_meta = Some(meta);
+        self.meta_anim_epoch = self.meta_anim_epoch.wrapping_add(1);
+        self.rebuild_format_selectors(window, cx);
+    }
+
+    fn rebuild_format_selectors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(meta) = &self.loaded_meta else {
+            return;
+        };
+
+        let cfg = &self.state.read(cx).config;
+        let sel = build_format_selection(
+            meta,
+            cfg.preferred_video_quality,
+            &cfg.preferred_video_codec,
+            &cfg.preferred_audio_format,
+            cfg.show_more_formats,
+        );
+        let video_items: Vec<VideoSelectOption> = sel
+            .video_options
+            .iter()
+            .map(|o| VideoSelectOption::from_format_label(&o.label, o.value.clone()))
+            .collect();
+        let audio_for_video_items: Vec<AudioSelectOption> = sel
+            .audio_for_video_options
+            .iter()
+            .map(|o| AudioSelectOption::from_format_label(&o.label, o.value.clone()))
+            .collect();
+        let audio_items: Vec<AudioSelectOption> = sel
+            .audio_options
+            .iter()
+            .map(|o| AudioSelectOption::from_format_label(&o.label, o.value.clone()))
+            .collect();
+
+        self.video_select.update(cx, |s, cx| {
+            s.set_items(video_items, window, cx);
+            s.set_selected_index(
+                sel.default_video_index.map(|i| IndexPath::default().row(i)),
+                window,
+                cx,
+            );
+        });
+        self.audio_for_video_select.update(cx, |s, cx| {
+            s.set_items(audio_for_video_items, window, cx);
+            s.set_selected_index(
+                sel.default_audio_for_video_index
+                    .map(|i| IndexPath::default().row(i)),
+                window,
+                cx,
+            );
+        });
+        self.audio_select.update(cx, |s, cx| {
+            s.set_items(audio_items, window, cx);
+            s.set_selected_index(
+                sel.default_audio_index.map(|i| IndexPath::default().row(i)),
+                window,
+                cx,
+            );
+        });
+
+        self.format_selection = sel;
+    }
+
+    fn set_preset_kind(
+        &mut self,
+        is_video: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preset_is_video = is_video;
+        let items = if is_video {
+            video_preset_formats()
+        } else {
+            audio_preset_formats()
+        };
+        let default_fmt = if is_video { "mp4" } else { "mp3" };
+        let idx = items
+            .iter()
+            .position(|o| o.value == default_fmt)
+            .map(|i| IndexPath::default().row(i));
+        self.preset_format_select.update(cx, |s, cx| {
+            s.set_items(items, window, cx);
+            s.set_selected_index(idx, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Download Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    view.state.update(cx, |st, _| {
+                        st.config.download_path = dir.to_string_lossy().into_owned();
+                        st.save();
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn current_range_option(&self, meta: &VideoMetadata, cx: &App) -> (Option<String>, Option<f64>) {
+        let Some(dur) = meta.duration.filter(|&d| d >= 1.0).map(|d| d.ceil()) else {
+            return (None, None);
+        };
+        let start_str = self.start_time_input.read(cx).value().trim().to_string();
+        let end_str = self.end_time_input.read(cx).value().trim().to_string();
+        let start_sec = time_to_seconds(&start_str);
+        let end_sec = time_to_seconds(&end_str);
+        if start_sec <= 0.5 && (end_sec <= 0.0 || (end_sec - dur).abs() < 1.0) {
+            return (None, None);
+        }
+        if end_sec > start_sec {
+            (
+                Some(format!("*{start_str}-{end_str}")),
+                Some(end_sec - start_sec),
+            )
+        } else {
+            (None, None)
+        }
+    }
+
+    fn current_sidecar_subs(&self, cx: &App) -> Option<(String, String)> {
+        if !self.download_subs_alongside || self.subtitle_options.is_empty() {
+            return None;
+        }
+        let lang = self.sub_lang_select.read(cx).selected_value()?.clone();
+        let fmt = self
+            .sub_format_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "srt".to_string());
+        Some((lang, fmt))
+    }
+
+    fn combined_custom_args(&self, cx: &App) -> String {
+        let global_custom = self.state.read(cx).config.custom_yt_dlp_args.trim().to_string();
+        let home_custom = self.custom_args_input.read(cx).value().trim().to_string();
+        [global_custom, home_custom]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn make_base_spec(
+        &self,
+        url: String,
+        title: String,
+        mode: DownloadMode,
+        cx: &App,
+    ) -> DownloadSpec {
+        let st = self.state.read(cx);
+        let filename_template = match &mode {
+            DownloadMode::Audio { .. }
+            | DownloadMode::Extract { .. }
+            | DownloadMode::AutoPreset { is_video: false, .. } => {
+                Some(st.config.filename_template_audio.clone())
+            }
+            DownloadMode::Video { .. }
+            | DownloadMode::AutoPreset { is_video: true, .. } => {
+                Some(st.config.filename_template_video.clone())
+            }
+            DownloadMode::Subtitles { .. } => None,
+        };
+        DownloadSpec {
+            url,
+            title,
+            download_dir: st.download_dir(),
+            mode,
+            custom_args: self.combined_custom_args(cx),
+            proxy: st.config.effective_proxy(),
+            cookie_args: st.config.cookie_args(),
+            concurrent_fragments: st.config.concurrent_fragments,
+            embed_thumbnail: st.config.embed_thumbnail,
+            range_cmd: None,
+            chapter_title: None,
+            sidecar_subs: None,
+            target_duration_secs: None,
+            filename_template,
+        }
+    }
+
+    fn enqueue_primary_download(&mut self, is_extract: bool, cx: &mut Context<Self>) {
+        let Some(meta) = self.loaded_meta.clone() else {
+            return;
+        };
+        let url = meta_url(&meta, &self.last_url);
+        let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
+
+        let (mode, tag_label) = if is_extract {
+            let fmt = self
+                .extract_format_select
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .unwrap_or_else(|| "mp3".to_string());
+            let qual = self
+                .extract_quality_select
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .unwrap_or_else(|| "5".to_string());
+            (
+                DownloadMode::Extract {
+                    format: fmt.clone(),
+                    quality: qual,
+                },
+                format!("Audio ({})", fmt.to_ascii_uppercase()),
+            )
+        } else {
+            match self.active_tab {
+                MediaTab::Video => {
+                    let Some(video_opt) = self.selected_video_option(cx) else {
+                        self.error_message = Some("No video format selected.".into());
+                        cx.notify();
+                        return;
+                    };
+                    let audio_opt = self.selected_audio_for_video_option(cx);
+                    let (audio_format_id, audio_ext) = audio_opt
+                        .map(|a| (a.format_id, a.ext))
+                        .unwrap_or_else(|| ("none".to_string(), "none".to_string()));
+                    let output_format = self
+                        .output_format_select
+                        .read(cx)
+                        .selected_value()
+                        .cloned()
+                        .unwrap_or_else(|| "auto".to_string());
+                    (
+                        DownloadMode::Video {
+                            video_format_id: video_opt.format_id,
+                            video_ext: video_opt.ext,
+                            video_codec: video_opt.vcodec,
+                            video_has_audio: video_opt.has_audio,
+                            audio_format_id,
+                            audio_ext,
+                            output_format,
+                            compatible_mode: self.compatible_mode,
+                        },
+                        "Video".to_string(),
+                    )
+                }
+                MediaTab::Audio => {
+                    let Some(audio_opt) = self.selected_audio_option(cx) else {
+                        self.error_message = Some("No audio format selected.".into());
+                        cx.notify();
+                        return;
+                    };
+                    (
+                        DownloadMode::Audio {
+                            format_id: audio_opt.format_id,
+                            ext: audio_opt.ext,
+                        },
+                        "Audio".to_string(),
+                    )
+                }
+            }
+        };
+
+        let (range_cmd, target_dur) = self.current_range_option(&meta, cx);
+        let final_tag = match range_cmd.as_deref() {
+            Some(r) => format!("{tag_label} • {}", r.trim_start_matches('*')),
+            None => tag_label,
+        };
+        let thumbnail = meta.thumbnail.clone().unwrap_or_default();
+        let duration = target_dur.or(meta.duration).unwrap_or(0.0);
+        let mut spec = self.make_base_spec(url, title.clone(), mode, cx);
+        spec.range_cmd = range_cmd;
+        spec.sidecar_subs = self.current_sidecar_subs(cx);
+        spec.target_duration_secs = target_dur;
+
+        self.loaded_meta = None;
+        self.enqueue_job(title, final_tag, thumbnail, duration, false, false, spec, cx);
+    }
+
+    fn enqueue_auto_preset_download(&mut self, cx: &mut Context<Self>) {
+        let Some(meta) = self.loaded_meta.clone() else {
+            return;
+        };
+        let url = meta_url(&meta, &self.last_url);
+        let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
+        let quality = self
+            .preset_quality_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "1080".to_string());
+        let format = self
+            .preset_format_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| if self.preset_is_video { "mp4" } else { "mp3" }.to_string());
+        let preferred_codec = self.state.read(cx).config.preferred_video_codec.clone();
+
+        let mode = DownloadMode::AutoPreset {
+            is_video: self.preset_is_video,
+            quality,
+            format,
+            preferred_codec,
+            compatible_mode: self.compatible_mode,
+        };
+        let tag = if self.preset_is_video {
+            "Video • Auto".to_string()
+        } else {
+            "Audio • Auto".to_string()
+        };
+        let thumbnail = meta.thumbnail.clone().unwrap_or_default();
+        let duration = meta.duration.unwrap_or(0.0);
+        let spec = self.make_base_spec(url, title.clone(), mode, cx);
+        self.loaded_meta = None;
+        self.enqueue_job(title, tag, thumbnail, duration, false, false, spec, cx);
+    }
+
+    fn download_selected_chapters(&mut self, cx: &mut Context<Self>) {
+        let Some(meta) = self.loaded_meta.clone() else {
+            return;
+        };
+        if self.selected_chapters.is_empty() {
+            return;
+        }
+        let url = meta_url(&meta, &self.last_url);
+        let base_title = effective_title(&self.title_input.read(cx).value(), &meta.title);
+
+        let mut indices: Vec<usize> = self.selected_chapters.iter().copied().collect();
+        indices.sort_unstable();
+
+        let (mode, kind_name) = match self.active_tab {
+            MediaTab::Video => {
+                let Some(v) = self.selected_video_option(cx) else {
+                    return;
+                };
+                let (af, ae) = self
+                    .selected_audio_for_video_option(cx)
+                    .map(|a| (a.format_id, a.ext))
+                    .unwrap_or_else(|| ("none".into(), "none".into()));
+                let out_fmt = self
+                    .output_format_select
+                    .read(cx)
+                    .selected_value()
+                    .cloned()
+                    .unwrap_or_else(|| "auto".into());
+                (
+                    DownloadMode::Video {
+                        video_format_id: v.format_id,
+                        video_ext: v.ext,
+                        video_codec: v.vcodec,
+                        video_has_audio: v.has_audio,
+                        audio_format_id: af,
+                        audio_ext: ae,
+                        output_format: out_fmt,
+                        compatible_mode: self.compatible_mode,
+                    },
+                    "Video",
+                )
+            }
+            MediaTab::Audio => {
+                let Some(a) = self.selected_audio_option(cx) else {
+                    return;
+                };
+                (
+                    DownloadMode::Audio {
+                        format_id: a.format_id,
+                        ext: a.ext,
+                    },
+                    "Audio",
+                )
+            }
+        };
+
+        let sidecar = self.current_sidecar_subs(cx);
+        self.loaded_meta = None;
+
+        for idx in indices {
+            let Some(ch) = meta.chapters.get(idx) else {
+                continue;
+            };
+            let start_sec = ch.start_time.unwrap_or(0.0).max(0.0).floor();
+            let end_sec = ch
+                .end_time
+                .or(meta.duration)
+                .unwrap_or(start_sec)
+                .max(start_sec)
+                .floor();
+            let start_str = format_time(Some(start_sec));
+            let end_str = format_time(Some(end_sec));
+            let ch_title = ch
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+            let numbered = format!("{}. {ch_title}", idx + 1);
+            let full_title = format!("{base_title} - {numbered}");
+            let range = format!("*{start_str}-{end_str}");
+            let dur = (end_sec - start_sec).max(1.0);
+
+            let mut spec = self.make_base_spec(url.clone(), full_title.clone(), mode.clone(), cx);
+            spec.range_cmd = Some(range);
+            spec.chapter_title = Some(numbered.clone());
+            spec.sidecar_subs = sidecar.clone();
+            spec.target_duration_secs = Some(dur);
+            self.enqueue_job(
+                full_title,
+                format!("{kind_name} • {numbered}"),
+                meta.thumbnail.clone().unwrap_or_default(),
+                dur,
+                true,
+                false,
+                spec,
+                cx,
+            );
+        }
+    }
+
+    fn download_subtitles_only(&mut self, cx: &mut Context<Self>) {
+        let Some(meta) = self.loaded_meta.clone() else {
+            return;
+        };
+        let Some(sub_lang) = self.sub_lang_select.read(cx).selected_value().cloned() else {
+            return;
+        };
+        let sub_format = self
+            .sub_format_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "srt".to_string());
+        let url = meta_url(&meta, &self.last_url);
+        let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
+
+        let spec = self.make_base_spec(
+            url,
+            title.clone(),
+            DownloadMode::Subtitles {
+                sub_lang: sub_lang.clone(),
+                sub_format: sub_format.clone(),
+            },
+            cx,
+        );
+        let thumbnail = meta.thumbnail.clone().unwrap_or_default();
+        self.loaded_meta = None;
+        self.enqueue_job(
+            title,
+            format!("Subtitles ({sub_lang}.{sub_format})"),
+            thumbnail,
+            0.0,
+            false,
+            false,
+            spec,
+            cx,
+        );
+    }
+
+    fn start_batch_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_batch_running {
+            return;
+        }
+        self.error_message = None;
+        let text = self.batch_input.read(cx).value().to_string();
+        let urls = extract_urls_from_text(&text);
+        if urls.is_empty() {
+            self.error_message = Some("No valid http:// or https:// URLs found.".into());
+            cx.notify();
+            return;
+        }
+
+        self.is_batch_running = true;
+        self.batch_cancelled = false;
+        cx.notify();
+
+        let quality = self
+            .preset_quality_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "1080".to_string());
+        let format = self
+            .preset_format_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| if self.preset_is_video { "mp4" } else { "mp3" }.to_string());
+        let is_video = self.preset_is_video;
+        let compat = self.compatible_mode;
+
+        let st = self.state.read(cx);
+        let binaries = st.binaries.clone();
+        let preferred_codec = st.config.preferred_video_codec.clone();
+        let proxy = st.config.effective_proxy();
+        let cookie_args = st.config.cookie_args();
+        let logs = st.logs.clone();
+        let window_handle = window.window_handle();
+
+        cx.spawn(async move |this, cx| {
+            for url in urls {
+                let cancelled = this
+                    .read_with(cx, |v, _| v.batch_cancelled)
+                    .unwrap_or(true);
+                if cancelled {
+                    break;
+                }
+
+                let bins_c = binaries.clone();
+                let url_c = url.clone();
+                let proxy_c = proxy.clone();
+                let cookies_c = cookie_args.clone();
+                let logs_c = logs.clone();
+                let meta_res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        fetch_metadata_with_opts(
+                            &bins_c,
+                            &url_c,
+                            proxy_c.as_deref(),
+                            &cookies_c,
+                            Some(&logs_c),
+                        )
+                    })
+                    .await;
+
+                let (title, thumbnail, duration) = match meta_res {
+                    Ok(ref m) => (
+                        if m.title.is_empty() {
+                            url.clone()
+                        } else {
+                            m.title.clone()
+                        },
+                        m.thumbnail.clone().unwrap_or_default(),
+                        m.duration.unwrap_or(0.0),
+                    ),
+                    _ => (url.clone(), String::new(), 0.0),
+                };
+
+                let _ = this.update(cx, |view, cx| {
+                    if view.batch_cancelled {
+                        return;
+                    }
+                    let mode = DownloadMode::AutoPreset {
+                        is_video,
+                        quality: quality.clone(),
+                        format: format.clone(),
+                        preferred_codec: preferred_codec.clone(),
+                        compatible_mode: compat,
+                    };
+                    let tag = if is_video {
+                        format!("Batch • Video {quality}p")
+                    } else {
+                        format!("Batch • Audio {}", format.to_ascii_uppercase())
+                    };
+                    let spec = view.make_base_spec(url, title.clone(), mode, cx);
+                    view.enqueue_job(title, tag, thumbnail, duration, false, true, spec, cx);
+                });
+            }
+
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let was_cancelled = view.batch_cancelled;
+                    view.is_batch_running = false;
+                    if !was_cancelled {
+                        view.batch_input.update(cx, |ta, cx| {
+                            ta.set_value("", window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn stop_batch_downloads(&mut self, cx: &mut Context<Self>) {
+        self.batch_cancelled = true;
+        self.is_batch_running = false;
+        for d in &self.downloads {
+            if d.is_batch && d.status == DownloadStatus::Running {
+                d.cancel.cancel();
+            }
+        }
+        self.downloads.retain(|d| {
+            !(d.is_batch && matches!(d.status, DownloadStatus::Queued))
+        });
+        let valid_ids: HashSet<u64> = self.downloads.iter().map(|d| d.id).collect();
+        self.queued_ids.retain(|id| valid_ids.contains(id));
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_job(
+        &mut self,
+        title: String,
+        tag_label: String,
+        thumbnail: String,
+        duration: f64,
+        is_chapter: bool,
+        is_batch: bool,
+        spec: DownloadSpec,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_download_id;
+        self.next_download_id += 1;
+
+        let st = self.state.read(cx);
+        let prepared = build_download_args(&st.binaries, &spec);
+        let command_preview = format_ytdlp_command(st.binaries.yt_dlp.as_deref(), &prepared.args);
+        let max_active = st.config.max_active_downloads.max(1);
+        let active_count = self
+            .downloads
+            .iter()
+            .filter(|d| d.status == DownloadStatus::Running)
+            .count();
+        let has_active_chapter = self
+            .downloads
+            .iter()
+            .any(|d| d.is_chapter && d.status == DownloadStatus::Running);
+
+        let can_start_now = active_count < max_active && !(is_chapter && has_active_chapter);
+
+        self.downloads.insert(
+            0,
+            DownloadEntry {
+                id,
+                title,
+                tag_label,
+                thumbnail,
+                duration,
+                is_chapter,
+                is_batch,
+                spec,
+                command_preview,
+                show_command: false,
+                status_text: if can_start_now {
+                    "Preparing...".into()
+                } else {
+                    "Queued".into()
+                },
+                speed_text: String::new(),
+                percent: 0.0,
+                status: if can_start_now {
+                    DownloadStatus::Running
+                } else {
+                    DownloadStatus::Queued
+                },
+                cancel: CancelHandle::new(),
+            },
+        );
+
+        if can_start_now {
+            self.spawn_download_entry(id, cx);
+        } else {
+            self.queued_ids.push_back(id);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_test_download(
+        &mut self,
+        title: &str,
+        thumbnail: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = DownloadMode::AutoPreset {
+            is_video: true,
+            quality: "1080".into(),
+            format: "mp4".into(),
+            preferred_codec: "avc1".into(),
+            compatible_mode: false,
+        };
+        let spec = self.make_base_spec("https://example.com/v".into(), title.into(), mode, cx);
+        self.downloads.insert(
+            0,
+            DownloadEntry {
+                id: 9999,
+                title: title.to_string(),
+                tag_label: "Video 1080p".to_string(),
+                thumbnail: thumbnail.to_string(),
+                duration: 120.0,
+                is_chapter: false,
+                is_batch: false,
+                spec,
+                command_preview: String::new(),
+                show_command: false,
+                status_text: "Downloading 45%".into(),
+                speed_text: "2.4 MiB/s".into(),
+                percent: 45.0,
+                status: DownloadStatus::Running,
+                cancel: CancelHandle::new(),
+            },
+        );
+        cx.notify();
+    }
+
+    fn process_queue(&mut self, cx: &mut Context<Self>) {
+        let max_active = self.state.read(cx).config.max_active_downloads.max(1);
+        loop {
+            let active_count = self
+                .downloads
+                .iter()
+                .filter(|d| d.status == DownloadStatus::Running)
+                .count();
+            if active_count >= max_active {
+                break;
+            }
+            let has_active_chapter = self
+                .downloads
+                .iter()
+                .any(|d| d.is_chapter && d.status == DownloadStatus::Running);
+
+            let Some(pos) = self.queued_ids.iter().position(|qid| {
+                self.downloads
+                    .iter()
+                    .find(|d| d.id == *qid && d.status == DownloadStatus::Queued)
+                    .is_some_and(|d| !(d.is_chapter && has_active_chapter))
+            }) else {
+                break;
+            };
+
+            let next_id = self.queued_ids.remove(pos).expect("checked position");
+            self.spawn_download_entry(next_id, cx);
+        }
+    }
+
+    fn spawn_download_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        entry.status = DownloadStatus::Running;
+        entry.status_text = "Preparing...".into();
+        entry.speed_text.clear();
+        entry.cancel = CancelHandle::new();
+
+        let spec = entry.spec.clone();
+        let cancel = entry.cancel.clone();
+        let st = self.state.read(cx);
+        let binaries = st.binaries.clone();
+        let logs = st.logs.clone();
+
+        enum Msg {
+            Progress(ytdl_core::ytdlp::ProgressEvent),
+            Finished(Result<PathBuf, YtdlError>),
+        }
+
+        let (tx, rx) = async_channel::unbounded::<Msg>();
+        std::thread::spawn(move || {
+            let res = run_download_with_logs(&binaries, &spec, &cancel, Some(&logs), |ev| {
+                let _ = tx.send_blocking(Msg::Progress(ev));
+            });
+            let _ = tx.send_blocking(Msg::Finished(res));
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                let mut done = false;
+                let updated = this.update(cx, |view, cx| {
+                    if let Some(entry) = view.downloads.iter_mut().find(|d| d.id == id) {
+                        match msg {
+                            Msg::Progress(ev) => {
+                                if let Some(pct) = ev.percent {
+                                    entry.percent = pct;
+                                }
+                                if let Some(status) = ev.status {
+                                    entry.status_text = status;
+                                }
+                                let mut meta_parts = Vec::new();
+                                if let Some(speed) = ev.speed {
+                                    meta_parts.push(speed);
+                                }
+                                if let Some(eta) = ev.eta {
+                                    meta_parts.push(format!("ETA {eta}"));
+                                }
+                                entry.speed_text = meta_parts.join(" • ");
+                            }
+                            Msg::Finished(res) => {
+                                done = true;
+                                entry.speed_text.clear();
+                                match res {
+                                    Ok(path) => {
+                                        entry.percent = 100.0;
+                                        entry.status_text = "Completed".into();
+                                        let file_size = std::fs::metadata(&path)
+                                            .map(|m| m.len())
+                                            .unwrap_or(0);
+                                        let filename = path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or(&entry.title)
+                                            .to_string();
+                                        let format = path
+                                            .extension()
+                                            .and_then(|e| e.to_str())
+                                            .map(|s| s.to_ascii_lowercase())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| spec_format_hint(&entry.spec.mode));
+                                        let history_item = HistoryItem {
+                                            title: entry.title.clone(),
+                                            url: entry.spec.url.clone(),
+                                            filename,
+                                            file_path: path.to_string_lossy().into_owned(),
+                                            file_size,
+                                            format,
+                                            thumbnail: entry.thumbnail.clone(),
+                                            duration: entry.duration,
+                                            ..Default::default()
+                                        };
+                                        entry.status = DownloadStatus::Completed(path.clone());
+                                        let notice_title = entry.title.clone();
+                                        let notice_path = path.clone();
+                                        std::thread::spawn(move || {
+                                            if let Err(err) = notify_rust::Notification::new()
+                                                .summary("ytDownloader")
+                                                .body(&format!("{notice_title}\n{}", notice_path.display()))
+                                                .show()
+                                            {
+                                                eprintln!("Could not show download completion notification: {err}");
+                                            }
+                                        });
+                                        view.state.update(cx, |st, _| {
+                                            st.logs.push(
+                                                LogLevel::Info,
+                                                "download",
+                                                format!("Completed: {}", path.display()),
+                                            );
+                                            st.record_history(history_item);
+                                        });
+                                    }
+                                    Err(YtdlError::Paused) => {
+                                        entry.status_text = "Paused".into();
+                                        entry.status = DownloadStatus::Paused;
+                                    }
+                                    Err(YtdlError::Cancelled) => {
+                                        entry.status_text = "Cancelled".into();
+                                        entry.status = DownloadStatus::Cancelled;
+                                    }
+                                    Err(err) => {
+                                        let msg = err.to_string();
+                                        entry.status_text = "Failed".into();
+                                        view.state.read(cx).logs.push(
+                                            LogLevel::Error,
+                                            "download",
+                                            &msg,
+                                        );
+                                        entry.status = DownloadStatus::Failed(msg);
+                                    }
+                                }
+                                view.process_queue(cx);
+                                if view.close_on_finish
+                                    && !view
+                                        .downloads
+                                        .iter()
+                                        .any(|d| matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
+                                    && view
+                                        .downloads
+                                        .iter()
+                                        .any(|d| matches!(d.status, DownloadStatus::Completed(_)))
+                                {
+                                    cx.quit();
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() || done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_pause_resume(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(status) = self.downloads.iter().find(|d| d.id == id).map(|d| d.status.clone()) else {
+            return;
+        };
+        match status {
+            DownloadStatus::Running => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    d.cancel.pause();
+                    d.status_text = "Pausing...".into();
+                }
+            }
+            DownloadStatus::Queued => {
+                self.queued_ids.retain(|qid| *qid != id);
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    d.status = DownloadStatus::Paused;
+                    d.status_text = "Paused".into();
+                }
+            }
+            DownloadStatus::Paused => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    d.status = DownloadStatus::Queued;
+                    d.status_text = "Queued".into();
+                }
+                self.queued_ids.push_back(id);
+                self.process_queue(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn selected_video_option(&self, cx: &App) -> Option<VideoFormatOption> {
+        let val = self.video_select.read(cx).selected_value()?.clone();
+        self.format_selection
+            .video_options
+            .iter()
+            .find(|o| o.value == val)
+            .cloned()
+    }
+
+    fn selected_audio_for_video_option(&self, cx: &App) -> Option<AudioFormatOption> {
+        let val = self.audio_for_video_select.read(cx).selected_value()?.clone();
+        self.format_selection
+            .audio_for_video_options
+            .iter()
+            .find(|o| o.value == val)
+            .cloned()
+    }
+
+    fn selected_audio_option(&self, cx: &App) -> Option<AudioFormatOption> {
+        let val = self.audio_select.read(cx).selected_value()?.clone();
+        self.format_selection
+            .audio_options
+            .iter()
+            .find(|o| o.value == val)
+            .cloned()
+    }
+
+    fn render_top_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.state.read(cx);
+        let tr = &st.translations;
+        let auto_on = st.config.auto_download_on_paste;
+        let dir_label = truncate_middle(&st.config.download_path, 34);
+        let box_main = hsla(palette.box_main);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+
+        let single_lbl = tr_or(tr, "singleMode", "Single");
+        let multi_lbl = tr_or(tr, "multipleMode", "Multiple");
+        let auto_lbl = tr_or(tr, "auto", "Auto");
+
+        h_flex_dir(cx)
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                h_flex_dir(cx)
+                    .p_1()
+                    .gap_1()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(box_toggle)
+                    .bg(box_main)
+                    .child(mode_pill_btn(
+                        "mode-single-btn",
+                        single_lbl,
+                        self.mode == HomeMode::Single,
+                        box_toggle_on,
+                        fg,
+                        muted,
+                        cx.listener(|this, _, _, cx| {
+                            this.mode = HomeMode::Single;
+                            this.error_message = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(mode_pill_btn(
+                        "mode-multi-btn",
+                        multi_lbl,
+                        self.mode == HomeMode::Multiple,
+                        box_toggle_on,
+                        fg,
+                        muted,
+                        cx.listener(|this, _, _, cx| {
+                            this.mode = HomeMode::Multiple;
+                            this.loaded_meta = None;
+                            this.error_message = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .id("auto-mode-btn")
+                    .cursor_pointer()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if auto_on { blue } else { box_toggle })
+                    .bg(if auto_on {
+                        blue.opacity(0.18)
+                    } else {
+                        box_main
+                    })
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(if auto_on { blue } else { muted })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |st, _| {
+                            st.config.auto_download_on_paste = !st.config.auto_download_on_paste;
+                            st.save();
+                        });
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::new(AppIcon::Bolt).size(px(13.)))
+                            .child(auto_lbl),
+                    ),
+            )
+            .child(
+                div()
+                    .id("home-path-picker")
+                    .cursor_pointer()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(box_main)
+                    .hover(|s| s.border_color(blue))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pick_download_folder(cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(fg)
+                            .child(Icon::new(AppIcon::Folder).size(px(14.)))
+                            .child(dir_label),
+                    ),
+            )
+    }
+
+    fn render_input_area(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.state.read(cx);
+        let tr = &st.translations;
+        let show_preset_bar =
+            self.mode == HomeMode::Multiple || st.config.auto_download_on_paste;
+        let box_main = hsla(palette.box_main);
+        let border = hsla(palette.box_separation);
+        let green = hsla(palette.green_btn);
+        let green_dark = hsla(palette.green_btn_bottom);
+        let fg = hsla(palette.text);
+        let white: Hsla = rgb(0xffffff).into();
+
+        let paste_hero_text = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
+        let loading_text = tr_or(tr, "processing", "Loading");
+
+        v_flex()
+            .w_full()
+            .gap_3()
+            .when(self.mode == HomeMode::Single, |col| {
+                col.child(
+                    h_flex().w_full().justify_center().child(
+                        div()
+                            .id("paste-url-hero")
+                            .test_support()
+                            .cursor_pointer()
+                            .px_7()
+                            .py_4()
+                            .rounded(px(16.))
+                            .shadow_md()
+                            .font_family("Ubuntu")
+                            .bg(linear_gradient(
+                                135.,
+                                linear_color_stop(hsla(0x34d399), 0.),
+                                linear_color_stop(hsla(0x059669), 1.),
+                            ))
+                            .hover(|s| {
+                                s.bg(linear_gradient(
+                                    135.,
+                                    linear_color_stop(green, 0.),
+                                    linear_color_stop(green_dark, 1.),
+                                ))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.is_fetching {
+                                    this.paste_and_fetch(window, cx);
+                                }
+                            }))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(white)
+                                    .child(paste_hero_text)
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(keycap("Ctrl"))
+                                            .child(keycap("V")),
+                                    ),
+                            ),
+                    ),
+                )
+            })
+            .when(self.mode == HomeMode::Multiple, |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .p_4()
+                        .gap_3()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(box_main)
+                        .child(Textarea::new(&self.batch_input).h(px(110.)))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("paste-batch-btn")
+                                        .outline()
+                                        .icon(IconName::Copy)
+                                        .label(tr_or(tr, "pasteClipboard", "Paste Clipboard"))
+                                        .disabled(self.is_batch_running)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.paste_into_batch(window, cx);
+                                        })),
+                                )
+                                .when(self.is_batch_running, |row| {
+                                    row.child(
+                                        Button::new("stop-batch-btn")
+                                            .danger()
+                                            .label(tr_or(tr, "stop", "Stop"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.stop_batch_downloads(cx);
+                                            })),
+                                    )
+                                })
+                                .when(!self.is_batch_running, |row| {
+                                    row.child(
+                                        Button::new("start-batch-btn")
+                                            .custom(
+                                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                                    .color(green)
+                                                    .foreground(gpui_kit::white())
+                                                    .hover(green.opacity(0.9))
+                                                    .active(hsla(palette.green_btn_bottom)),
+                                            )
+                                            .icon(IconName::ArrowDown)
+                                            .label(tr_or(tr, "download", "Download"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.start_batch_downloads(window, cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            .when(show_preset_bar, |col| {
+                col.child(self.render_preset_bar(palette, cx))
+            })
+            .when(self.is_fetching, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .items_center()
+                        .gap_2()
+                        .py_2()
+                        .text_sm()
+                        .text_color(fg.opacity(0.8))
+                        .child(Spinner::new().with_size(Size::Small))
+                        .child(format!("{loading_text}...")),
+                )
+            })
+            .when_some(self.error_message.as_ref(), |col, err| {
+                let first_line = err.lines().next().unwrap_or(err).to_string();
+                let red = hsla(palette.red_btn);
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(red)
+                        .bg(box_main)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_sm()
+                                        .text_color(red)
+                                        .child(first_line),
+                                )
+                                .child(
+                                    Button::new("toggle-err-details")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label(if self.show_error_details {
+                                            "Error Details ▼"
+                                        } else {
+                                            "Error Details ◀"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_error_details = !this.show_error_details;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .when(self.show_error_details, |card| {
+                            card.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(fg.opacity(0.75))
+                                    .child(err.clone()),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn render_preset_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let box_main = hsla(palette.box_main);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_4()
+            .py_2p5()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(box_main)
+            .child(
+                h_flex()
+                    .p_1()
+                    .gap_1()
+                    .rounded(px(10.))
+                    .bg(box_toggle)
+                    .child(mode_pill_btn(
+                        "preset-video-btn",
+                        tr_or(tr, "video", "Video"),
+                        self.preset_is_video,
+                        box_toggle_on,
+                        fg,
+                        muted,
+                        cx.listener(|this, _, window, cx| {
+                            this.set_preset_kind(true, window, cx);
+                        }),
+                    ))
+                    .child(mode_pill_btn(
+                        "preset-audio-btn",
+                        tr_or(tr, "audio", "Audio"),
+                        !self.preset_is_video,
+                        box_toggle_on,
+                        fg,
+                        muted,
+                        cx.listener(|this, _, window, cx| {
+                            this.set_preset_kind(false, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .when(self.preset_is_video, |row| {
+                        row.child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(tr_or(tr, "quality", "Quality:")),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(135.))
+                                        .child(Select::new(&self.preset_quality_select).with_size(Size::Small)),
+                                ),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(tr_or(tr, "format", "Format:")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(110.))
+                                    .child(Select::new(&self.preset_format_select).with_size(Size::Small)),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_video_panel(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let st = self.state.read(cx);
+        let tr = &st.translations;
+
+        let box_main = hsla(palette.box_main);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let border = hsla(palette.box_separation);
+        let green = hsla(palette.green_btn);
+        let green_hover = hsla(palette.green_btn_bottom);
+        let blue = hsla(palette.blue_btn);
+        let blue_hover = hsla(palette.blue_btn_bottom);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let white: Hsla = rgb(0xffffff).into();
+
+        let has_video = !self.format_selection.video_options.is_empty();
+        let has_audio = !self.format_selection.audio_options.is_empty();
+
+        v_flex()
+            .w_full()
+            .p_5()
+            .gap_4()
+            .rounded(px(15.))
+            .border_1()
+            .border_color(border)
+            .bg(box_main)
+            .shadow_md()
+            // Top-right close button matching #closeHidden
+            .child(
+                h_flex().w_full().justify_end().child(
+                    Button::new("close-info-panel")
+                        .ghost()
+                        .with_size(Size::XSmall)
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.loaded_meta = None;
+                            cx.notify();
+                        })),
+                ),
+            )
+            // Original #btnContainer: large side-by-side Video / Audio toggle cards with icons
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(media_toggle_card(
+                        "video-toggle-card",
+                        tr_or(tr, "video", "Video"),
+                        AppIcon::Video,
+                        self.active_tab == MediaTab::Video,
+                        box_toggle,
+                        box_toggle_on,
+                        border,
+                        fg,
+                        cx.listener(|this, _, _, cx| {
+                            this.active_tab = MediaTab::Video;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(media_toggle_card(
+                        "audio-toggle-card",
+                        tr_or(tr, "audio", "Audio"),
+                        AppIcon::Music,
+                        self.active_tab == MediaTab::Audio,
+                        box_toggle,
+                        box_toggle_on,
+                        border,
+                        fg,
+                        cx.listener(|this, _, _, cx| {
+                            this.active_tab = MediaTab::Audio;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            // Title : [ input ]
+            .child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(560.))
+                    .mx_auto()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .text_color(fg)
+                            .child(format!("{} :", tr_or(tr, "title", "Title"))),
+                    )
+                    .child(div().flex_1().child(Input::new(&self.title_input))),
+            )
+            .when(self.active_tab == MediaTab::Video, |panel| {
+                panel
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(680.))
+                            .mx_auto()
+                            .items_center()
+                            .gap_4()
+                            .py_2()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_bold()
+                                    .text_color(fg)
+                                    .child(tr_or(tr, "video", "Video")),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(tr_or(tr, "selectFormat", "Select Format")),
+                                    )
+                                    .child(
+                                        div().w(px(440.)).child(
+                                            Select::new(&self.video_select)
+                                                .placeholder("No video formats"),
+                                        ),
+                                    ),
+                            )
+                            .child(div().w_full().h(px(1.)).bg(border))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_bold()
+                                    .text_color(fg)
+                                    .child(tr_or(tr, "audio", "Audio")),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(tr_or(
+                                                tr,
+                                                "selectAudioFormat",
+                                                "Select Audio Format",
+                                            )),
+                                    )
+                                    .child(
+                                        div().w(px(360.)).child(
+                                            Select::new(&self.audio_for_video_select)
+                                                .placeholder("No audio tracks"),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .pt_2()
+                            .child(action_pill_btn(
+                                "video-download-btn",
+                                tr_or(tr, "download", "Download"),
+                                AppIcon::DownloadCloud,
+                                green,
+                                green_hover,
+                                white,
+                                !has_video,
+                                cx.listener(|this, _, _, cx| {
+                                    this.enqueue_primary_download(false, cx);
+                                }),
+                            ))
+                            .child(action_pill_btn(
+                                "more-opts-video-btn",
+                                format!(
+                                    "{} {}",
+                                    tr_or(tr, "moreOptions", "More options"),
+                                    if self.advanced_open { "▼" } else { "◀" }
+                                ),
+                                AppIcon::Sliders,
+                                blue,
+                                blue_hover,
+                                white,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.advanced_open = !this.advanced_open;
+                                    this.adv_anim_epoch = this.adv_anim_epoch.wrapping_add(1);
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+            })
+            .when(self.active_tab == MediaTab::Audio, |panel| {
+                panel
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(580.))
+                            .mx_auto()
+                            .items_center()
+                            .gap_4()
+                            .py_2()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(tr_or(tr, "selectFormat", "Select Format")),
+                                    )
+                                    .child(
+                                        div().w(px(360.)).child(
+                                            Select::new(&self.audio_select)
+                                                .placeholder("No audio formats"),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .child(action_pill_btn(
+                                        "audio-download-btn",
+                                        tr_or(tr, "download", "Download"),
+                                        AppIcon::DownloadCloud,
+                                        green,
+                                        green_hover,
+                                        white,
+                                        !has_audio,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.enqueue_primary_download(false, cx);
+                                        }),
+                                    ))
+                                    .child(action_pill_btn(
+                                        "more-opts-audio-btn",
+                                        format!(
+                                            "{} {}",
+                                            tr_or(tr, "moreOptions", "More options"),
+                                            if self.advanced_open { "▼" } else { "◀" }
+                                        ),
+                                        AppIcon::Sliders,
+                                        blue,
+                                        blue_hover,
+                                        white,
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.advanced_open = !this.advanced_open;
+                                            this.adv_anim_epoch = this.adv_anim_epoch.wrapping_add(1);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p_4()
+                            .gap_3()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_toggle)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(tr_or(tr, "extractAudio", "Extract Audio")),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(tr_or(tr, "selectFormat", "Select Format")),
+                                            )
+                                            .child(Select::new(&self.extract_format_select)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(tr_or(tr, "selectQuality", "Select Quality")),
+                                            )
+                                            .child(Select::new(&self.extract_quality_select)),
+                                    ),
+                            )
+                            .child(
+                                h_flex().justify_end().child(action_pill_btn(
+                                    "extract-audio-btn",
+                                    tr_or(tr, "extract", "Extract"),
+                                    AppIcon::DownloadCloud,
+                                    green,
+                                    green_hover,
+                                    white,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.enqueue_primary_download(true, cx);
+                                    }),
+                                )),
+                            ),
+                    )
+            })
+            .when(self.advanced_open, |panel| {
+                panel.child(self.render_advanced_panel(meta, palette, cx))
+            })
+            .with_animation(
+                ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
+                Animation::new(Duration::from_millis(220))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(8. * (1.0 - delta))),
+            )
+    }
+
+    fn render_advanced_panel(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let item_bg = hsla(palette.item_bg);
+        let box_main = hsla(palette.box_main);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+
+        let chapters_count = meta.chapters.len();
+        let selected_ch_count = self.selected_chapters.len();
+        let has_subs = !self.subtitle_options.is_empty();
+        let has_duration = meta.duration.is_some_and(|d| d >= 1.0);
+
+        v_flex()
+            .w_full()
+            .p_4()
+            .gap_3()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(border)
+            .bg(item_bg)
+            .shadow_sm()
+            // Chapters card
+            .when(chapters_count > 0, |adv| {
+                adv.child(
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(box_main)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(fg)
+                                                .child(tr_or(tr, "chapters", "Chapters")),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded(px(999.))
+                                                .bg(blue.opacity(0.2))
+                                                .text_xs()
+                                                .text_color(blue)
+                                                .child(chapters_count.to_string()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("ch-select-all")
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .label(tr_or(tr, "selectAll", "Select All"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.selected_chapters =
+                                                        (0..chapters_count).collect();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ch-deselect-all")
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .label(tr_or(tr, "deselectAll", "Deselect All"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.selected_chapters.clear();
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .max_h(px(180.))
+                                .gap_1()
+                                .smooth_y_scrollbar()
+                                .children(meta.chapters.iter().enumerate().map(|(ix, ch)| {
+                                    let checked = self.selected_chapters.contains(&ix);
+                                    let title = ch
+                                        .title
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| format!("Chapter {}", ix + 1));
+                                    let start = format_time(Some(ch.start_time.unwrap_or(0.0)));
+                                    let end = format_time(
+                                        ch.end_time.or(meta.duration).or(Some(0.0)),
+                                    );
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(8.))
+                                        .bg(if checked {
+                                            blue.opacity(0.14)
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .child(
+                                            Checkbox::new(("ch-cb", ix))
+                                                .checked(checked)
+                                                .label(title)
+                                                .on_click(cx.listener(
+                                                    move |this, val: &bool, _, cx| {
+                                                        if *val {
+                                                            this.selected_chapters.insert(ix);
+                                                        } else {
+                                                            this.selected_chapters.remove(&ix);
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(format!("{start} - {end}")),
+                                        )
+                                })),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("download-chapters-btn")
+                                    .primary()
+                                    .with_size(Size::Small)
+                                    .disabled(selected_ch_count == 0)
+                                    .label(format!(
+                                        "{} ({selected_ch_count})",
+                                        tr_or(
+                                            tr,
+                                            "downloadSelectedChapters",
+                                            "Download Selected Chapters"
+                                        )
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_selected_chapters(cx);
+                                    })),
+                            ),
+                        ),
+                )
+            })
+            // Time-range card
+            .child(
+                v_flex()
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(box_main)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(tr_or(
+                                tr,
+                                "downloadTimeRange",
+                                "Download particular time-range",
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_3()
+                            .child(div().w(px(90.)).child(Input::new(&self.start_time_input)))
+                            .child(
+                                div().flex_1().child(
+                                    Slider::new(&self.range_slider).disabled(!has_duration),
+                                ),
+                            )
+                            .child(div().w(px(90.)).child(Input::new(&self.end_time_input))),
+                    ),
+            )
+            // Subtitles card
+            .child(
+                v_flex()
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(box_main)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child(tr_or(tr, "subtitles", "Subtitles")),
+                                    )
+                                    .when(self.subtitles_badge > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded(px(999.))
+                                                .bg(blue.opacity(0.2))
+                                                .text_xs()
+                                                .text_color(blue)
+                                                .child(self.subtitles_badge.to_string()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Switch::new("sub-alongside-switch")
+                                    .checked(self.download_subs_alongside)
+                                    .disabled(!has_subs)
+                                    .label(tr_or(
+                                        tr,
+                                        "downloadSubtitlesAvailable",
+                                        "Download with video",
+                                    ))
+                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                                        this.download_subs_alongside = *val;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().child(
+                                    Select::new(&self.sub_lang_select)
+                                        .disabled(!has_subs)
+                                        .placeholder("No subtitles available"),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .child(Select::new(&self.sub_format_select)),
+                            )
+                            .child(
+                                Button::new("download-subs-btn")
+                                    .outline()
+                                    .with_size(Size::Small)
+                                    .disabled(!has_subs)
+                                    .label(tr_or(tr, "download", "Download"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_subtitles_only(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            // Toggles & Output format & Custom args
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(240.))
+                            .p_3()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child(tr_or(
+                                        tr,
+                                        "closeAppOnFinish",
+                                        "Close app when download finishes",
+                                    )),
+                            )
+                            .child(
+                                Switch::new("quit-on-finish-switch")
+                                    .checked(self.close_on_finish)
+                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                                        this.close_on_finish = *val;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(240.))
+                            .p_3()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(fg)
+                                            .child(tr_or(
+                                                tr,
+                                                "compatibleMode",
+                                                "Compatible mode (H.264 + AAC)",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("Re-encode for maximum compatibility"),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("compat-mode-switch")
+                                    .checked(self.compatible_mode)
+                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                                        this.compatible_mode = *val;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .when(self.active_tab == MediaTab::Video, |adv| {
+                adv.child(
+                    h_flex()
+                        .w_full()
+                        .p_3()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(box_main)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(tr_or(tr, "outputFormat", "Output Format")),
+                        )
+                        .child(
+                            div()
+                                .w(px(180.))
+                                .child(Select::new(&self.output_format_select)),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(box_main)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(tr_or(tr, "customArgsTxt", "Custom yt-dlp arguments")),
+                    )
+                    .child(Input::new(&self.custom_args_input).cleanable(true)),
+            )
+            .with_animation(
+                ElementId::NamedInteger("home-adv-panel".into(), self.adv_anim_epoch),
+                Animation::new(Duration::from_millis(180))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(6. * (1.0 - delta))),
+            )
+    }
+
+    fn render_downloads(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let box_main = hsla(palette.box_main);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let red = hsla(palette.red_btn);
+        let blue = hsla(palette.blue_btn);
+
+        let no_downloads_title = tr_or(tr, "noDownloadsYet", "No downloads yet");
+        let no_downloads_hint = tr_or(
+            tr,
+            "noDownloadsHint",
+            "Paste a video URL or add multiple links to start downloading.",
+        );
+        let clear_label = tr_or(tr, "clearDownloads", "Clear Downloads");
+        let open_file_label = tr_or(tr, "openFile", "Open file");
+
+        let has_clearable = self.downloads.iter().any(|d| {
+            !matches!(
+                d.status,
+                DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
+            )
+        });
+
+        v_flex()
+            .w_full()
+            .flex_1()
+            .gap_3()
+            .when(
+                self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching,
+                |this| {
+                    this.items_center().justify_center().child(
+                        v_flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .opacity(0.45)
+                            .child(
+                                div()
+                                    .text_color(blue)
+                                    .child(Icon::new(AppIcon::DownloadCloud).size(px(48.))),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(no_downloads_title),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(no_downloads_hint),
+                            ),
+                    )
+                },
+            )
+            .when(!self.downloads.is_empty(), |this| {
+                this.children(self.downloads.iter().map(|entry| {
+                    let entry_id = entry.id;
+                    let cancel = entry.cancel.clone();
+                    let thumb_url = entry.thumbnail.clone();
+                    let has_remote_thumb = is_http_url(&thumb_url);
+                    let completed_path = match &entry.status {
+                        DownloadStatus::Completed(p) => Some(p.clone()),
+                        _ => None,
+                    };
+                    let failed_msg = match &entry.status {
+                        DownloadStatus::Failed(m) => Some(m.clone()),
+                        _ => None,
+                    };
+                    let is_active = matches!(
+                        entry.status,
+                        DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
+                    );
+                    let is_paused = entry.status == DownloadStatus::Paused;
+                    let cmd_preview = entry.command_preview.clone();
+                    let show_cmd = entry.show_command;
+
+                    h_flex_dir(cx)
+                        .id(("dl-card", entry_id))
+                        .test_support()
+                        .w_full()
+                        .p_4()
+                        .gap_4()
+                        .items_center()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(box_main)
+                        .shadow_sm()
+                        .child(
+                            div()
+                                .id(("dl-thumb", entry_id))
+                                .test_support()
+                                .w(px(156.))
+                                .h(px(92.))
+                                .flex_shrink_0()
+                                .relative()
+                                .overflow_hidden()
+                                .rounded(px(10.))
+                                .bg(hsla(palette.box_toggle))
+                                .child(thumbnail_img(&thumb_url))
+                                .when(has_remote_thumb, |thumb_box| {
+                                    let open_url = thumb_url.clone();
+                                    thumb_box.child(
+                                        div()
+                                            .id(("open-thumb", entry_id))
+                                            .test_support()
+                                            .cursor_pointer()
+                                            .absolute()
+                                            .top(px(6.))
+                                            .right(px(6.))
+                                            .p_1()
+                                            .rounded(px(6.))
+                                            .bg(gpui_kit::black().opacity(0.72))
+                                            .text_color(gpui_kit::white())
+                                            .hover(|s| s.bg(gpui_kit::black().opacity(0.9)))
+                                            .on_click(move |_, _, cx| {
+                                                cx.open_url(&open_url);
+                                            })
+                                            .child(Icon::new(IconName::ExternalLink).size(px(12.))),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(6.))
+                                        .left(px(6.))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(5.))
+                                        .bg(gpui_kit::black().opacity(0.75))
+                                        .text_size(px(10.))
+                                        .font_semibold()
+                                        .text_color(gpui_kit::white())
+                                        .child(entry.tag_label.clone()),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(fg)
+                                                .child(entry.title.clone()),
+                                        )
+                                        .child(
+                                            h_flex_dir(cx)
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new(("cmd-dl", entry_id))
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(IconName::SquareTerminal)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if let Some(d) = this
+                                                                .downloads
+                                                                .iter_mut()
+                                                                .find(|d| d.id == entry_id)
+                                                            {
+                                                                d.show_command = !d.show_command;
+                                                                cx.notify();
+                                                            }
+                                                        })),
+                                                )
+                                                .when(is_active, |btns| {
+                                                    btns.child(
+                                                        Button::new(("pause-dl", entry_id))
+                                                            .ghost()
+                                                            .with_size(Size::XSmall)
+                                                            .icon(if is_paused {
+                                                                IconName::Play
+                                                            } else {
+                                                                IconName::Pause
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.toggle_pause_resume(
+                                                                        entry_id, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .when_some(completed_path, |btns, path| {
+                                                    btns.child(
+                                                        Button::new(("open-file", entry_id))
+                                                            .outline()
+                                                            .with_size(Size::XSmall)
+                                                            .icon(IconName::FolderOpen)
+                                                            .label(open_file_label.clone())
+                                                            .on_click(move |_, _, _| {
+                                                                let _ = reveal_in_file_manager(&path);
+                                                            }),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new(("dismiss-dl", entry_id))
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(IconName::Close)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if matches!(
+                                                                this.downloads
+                                                                    .iter()
+                                                                    .find(|d| d.id == entry_id)
+                                                                    .map(|d| &d.status),
+                                                                Some(DownloadStatus::Running)
+                                                            ) {
+                                                                cancel.cancel();
+                                                            } else {
+                                                                this.queued_ids
+                                                                    .retain(|q| *q != entry_id);
+                                                                this.downloads
+                                                                    .retain(|d| d.id != entry_id);
+                                                                cx.notify();
+                                                            }
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_xs()
+                                        .text_color(if failed_msg.is_some() { red } else { muted })
+                                        .child(entry.status_text.clone())
+                                        .when(!entry.speed_text.is_empty(), |row| {
+                                            row.child(entry.speed_text.clone())
+                                        }),
+                                )
+                                .when(
+                                    matches!(
+                                        entry.status,
+                                        DownloadStatus::Running
+                                            | DownloadStatus::Paused
+                                            | DownloadStatus::Completed(_)
+                                    ),
+                                    |card| {
+                                        card.child(Progress::new(("prog", entry_id)).value(entry.percent))
+                                    },
+                                )
+                                .when(show_cmd, |card| {
+                                    card.child(
+                                        div()
+                                            .p_2()
+                                            .rounded(px(8.))
+                                            .bg(hsla(palette.box_toggle))
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(cmd_preview),
+                                    )
+                                })
+                                .when_some(failed_msg, |card, msg| {
+                                    card.child(div().text_xs().text_color(red).child(msg))
+                                }),
+                        )
+                }))
+                .when(has_clearable, |col| {
+                    col.child(
+                        h_flex().justify_center().pt_1().child(
+                            Button::new("clear-downloads-btn")
+                                .outline()
+                                .with_size(Size::Small)
+                                .icon(IconName::Delete)
+                                .label(clear_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.downloads.retain(|d| {
+                                        matches!(
+                                            d.status,
+                                            DownloadStatus::Running
+                                                | DownloadStatus::Queued
+                                                | DownloadStatus::Paused
+                                        )
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+            })
+    }
+}
+
+impl Render for HomeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme_id = self.state.read(cx).config.theme.clone();
+        let palette = palette_for(&theme_id);
+        let meta_clone = self.loaded_meta.clone();
+
+        div()
+            .id("home-root")
+            .size_full()
+            .bg(hsla(palette.background))
+            .text_color(hsla(palette.text))
+            .smooth_y_scrollbar()
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && ev.keystroke.key.eq_ignore_ascii_case("v")
+                    && this.mode == HomeMode::Single
+                    && !this.is_fetching
+                {
+                    this.paste_and_fetch(window, cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h_full()
+                    .max_w(px(960.))
+                    .mx_auto()
+                    .p_6()
+                    .gap_5()
+                    .child(self.render_top_bar(palette, cx))
+                    .child(self.render_input_area(palette, cx))
+                    .when_some(meta_clone, |this, meta| {
+                        this.child(self.render_video_panel(&meta, palette, cx))
+                    })
+                    .child(self.render_downloads(palette, cx)),
+            )
+    }
+}
+
+fn opt(value: &str, label: &str) -> SelectOption {
+    SelectOption {
+        title: SharedString::from(label.to_string()),
+        value: value.to_string(),
+    }
+}
+
+fn video_preset_formats() -> Vec<SelectOption> {
+    vec![opt("mp4", "MP4"), opt("mkv", "MKV"), opt("webm", "WEBM")]
+}
+
+fn audio_preset_formats() -> Vec<SelectOption> {
+    vec![
+        opt("mp3", "MP3"),
+        opt("m4a", "M4A"),
+        opt("opus", "OPUS"),
+        opt("flac", "FLAC"),
+        opt("wav", "WAV"),
+    ]
+}
+
+fn make_select(
+    items: Vec<SelectOption>,
+    selected_value: &str,
+    window: &mut Window,
+    cx: &mut Context<HomeView>,
+) -> Entity<SelectState<Vec<SelectOption>>> {
+    let idx = items
+        .iter()
+        .position(|i| i.value == selected_value)
+        .map(|i| IndexPath::default().row(i));
+    cx.new(|cx| SelectState::new(items, idx, window, cx))
+}
+
+fn mode_pill_btn(
+    id: &'static str,
+    label: String,
+    active: bool,
+    active_bg: Hsla,
+    fg: Hsla,
+    muted: Hsla,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_3p5()
+        .py_1()
+        .rounded(px(8.))
+        .bg(if active {
+            active_bg
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_xs()
+        .font_semibold()
+        .text_color(if active { fg } else { muted })
+        .on_click(on_click)
+        .child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn media_toggle_card(
+    id: &'static str,
+    label: String,
+    icon: AppIcon,
+    active: bool,
+    inactive_bg: Hsla,
+    active_bg: Hsla,
+    border: Hsla,
+    fg: Hsla,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .cursor_pointer()
+        .py_2p5()
+        .px_4()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(if active { gpui_kit::transparent_black() } else { border })
+        .bg(if active { active_bg } else { inactive_bg })
+        .hover(|s| s.opacity(0.92))
+        .on_click(on_click)
+        .child(
+            h_flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_lg()
+                .font_semibold()
+                .text_color(fg)
+                .child(Icon::new(icon).size(px(22.)))
+                .child(label),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn action_pill_btn(
+    id: &'static str,
+    label: String,
+    icon: AppIcon,
+    bg: Hsla,
+    hover_bg: Hsla,
+    fg: Hsla,
+    disabled: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .when(!disabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
+        .when(disabled, |d| d.opacity(0.5))
+        .px_5()
+        .py_2p5()
+        .rounded(px(10.))
+        .bg(bg)
+        .when(!disabled, |d| d.on_click(on_click))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .font_semibold()
+                .text_color(fg)
+                .child(Icon::new(icon).size(px(16.)))
+                .child(label),
+        )
+}
+
+fn keycap(label: &str) -> impl IntoElement {
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded(px(6.))
+        .bg(hsla(0xffffff).opacity(0.22))
+        .text_xs()
+        .font_semibold()
+        .child(label.to_string())
+}
+
+fn tr_or(tr: &ytdl_core::i18n::Translations, key: &str, fallback: &str) -> String {
+    let val = tr.t(key);
+    if val == key {
+        fallback.to_string()
+    } else {
+        val.to_string()
+    }
+}
+
+fn meta_url(meta: &VideoMetadata, fallback_input: &str) -> String {
+    meta.webpage_url
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_input.to_string())
+}
+
+fn effective_title(edited: &str, original: &str) -> String {
+    let trimmed = edited.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if !original.trim().is_empty() {
+        original.trim().to_string()
+    } else {
+        "Untitled Video".to_string()
+    }
+}
+
+fn truncate_middle(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars || max_chars < 6 {
+        return text.to_string();
+    }
+    let keep = (max_chars - 3) / 2;
+    let start: String = text.chars().take(keep).collect();
+    let end: String = text.chars().skip(count - keep).collect();
+    format!("{start}...{end}")
+}
+
+fn format_fetch_error(err: &YtdlError) -> String {
+    match err {
+        YtdlError::InvalidUrl => {
+            "Invalid URL. Copy or enter a valid http:// or https:// link.".to_string()
+        }
+        other => other.to_string(),
+    }
+}

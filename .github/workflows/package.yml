@@ -1,0 +1,101 @@
+name: Package desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            os: windows-latest
+          - target: linux-x64
+            os: ubuntu-24.04
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+          - target: macos-arm64
+            os: macos-latest
+          - target: macos-x64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build dependencies
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
+
+      - name: Download Windows tools
+        if: matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'crates/ytdl-app/resources/bin'
+          New-Item -ItemType Directory -Force "$bin/ffmpeg/bin" | Out-Null
+          curl.exe -fsSL 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
+          curl.exe -fsSL 'https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/ffmpeg_win64.zip' -o ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath .
+          Copy-Item 'ffmpeg_win64/*' "$bin/ffmpeg/bin" -Recurse -Force
+
+      - name: Download Linux tools
+        if: startsWith(matrix.target, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=crates/ytdl-app/resources/bin
+          mkdir -p "$bin/ffmpeg/bin"
+          if [ '${{ matrix.target }}' = linux-arm64 ]; then arch=arm64; nodearch=arm64; else arch=amd64; nodearch=x64; fi
+          curl -fsSL "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
+          tar -xJf node.tar.xz -C "$bin" --strip-components=2 "node-v22.22.3-linux-${nodearch}/bin/node"
+          curl -fsSL "https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/ffmpeg_linux_${arch}.tar.xz" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cp -a "ffmpeg_linux_${arch}/." "$bin/ffmpeg/"
+          chmod +x "$bin/node" "$bin/ffmpeg/bin/ffmpeg" "$bin/ffmpeg/bin/ffprobe"
+          patchelf --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
+          patchelf --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
+
+      - name: Download macOS tools
+        if: startsWith(matrix.target, 'macos-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=crates/ytdl-app/resources/bin
+          mkdir -p "$bin/ffmpeg/bin"
+          if [ '${{ matrix.target }}' = macos-arm64 ]; then arch=arm64; nodearch=arm64; else arch=amd64; nodearch=x64; fi
+          curl -fsSL "https://nodejs.org/dist/v22.22.3/node-v22.22.3-darwin-${nodearch}.tar.gz" -o node.tar.gz
+          tar -xzf node.tar.gz -C "$bin" --strip-components=2 "node-v22.22.3-darwin-${nodearch}/bin/node"
+          for tool in ffmpeg ffprobe; do
+            curl -fsSL "https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/${tool}_macos_${arch}" -o "$bin/ffmpeg/bin/$tool"
+            chmod +x "$bin/ffmpeg/bin/$tool"
+          done
+
+      - name: Build Rust app
+        run: cargo build --release -p ytdl-app
+
+      - name: Assemble portable package
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="dist/${{ matrix.target }}"
+          mkdir -p "$package"
+          if [[ '${{ matrix.target }}' == windows-* ]]; then cp target/release/ytdl-app.exe "$package/"; else cp target/release/ytdl-app "$package/"; fi
+          cp -a crates/ytdl-app/resources/bin/. "$package/"
+          cp crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt "$package/"
+          cd dist
+          if [[ '${{ matrix.target }}' == windows-* ]]; then 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}"; else tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/${{ matrix.target }}.*

@@ -1,0 +1,1171 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod about_view;
+mod app_state;
+mod assets;
+mod compressor_view;
+mod history_view;
+mod home;
+mod http_img;
+mod logs_view;
+mod playlist_view;
+mod prefs_view;
+mod search_view;
+mod smooth_scroll;
+mod themes;
+mod tray;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use about_view::AboutView;
+use app_state::{AppState, AppStateEvent, h_flex_dir};
+use assets::{AppAssets, AppIcon, register_app_fonts};
+use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, IndexPath, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    Animation, AnimationExt as _, AppContext as _, Bounds, Context, ElementId, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
+};
+use ytdl_core::binaries::{
+    download_ytdlp_for_channel_with_progress, find_system_yt_dlp, ytdlp_version,
+};
+use ytdl_core::config::acquire_single_instance_lock;
+use ytdl_core::logs::LogLevel;
+use compressor_view::CompressorView;
+use history_view::HistoryView;
+use home::{HomeEvent, HomeView};
+use logs_view::LogsView;
+use playlist_view::PlaylistView;
+use prefs_view::PrefsView;
+use search_view::{SearchEvent, SearchView};
+use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
+use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
+
+#[derive(Clone)]
+struct ThemeItem {
+    title: SharedString,
+    value: String,
+}
+
+impl SelectItem for ThemeItem {
+    type Value = String;
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavPage {
+    Home,
+    Search,
+    Playlist,
+    Compressor,
+    History,
+    Preferences,
+    Logs,
+    About,
+}
+
+struct MainShell {
+    state: Entity<AppState>,
+    active_page: NavPage,
+    nav_anim_epoch: u64,
+    home: Entity<HomeView>,
+    search_view: Entity<SearchView>,
+    playlist_view: Entity<PlaylistView>,
+    compressor_view: Entity<CompressorView>,
+    history_view: Entity<HistoryView>,
+    logs_view: Entity<LogsView>,
+    prefs_view: Entity<PrefsView>,
+    about_view: Entity<AboutView>,
+    theme_select: Entity<SelectState<Vec<ThemeItem>>>,
+    system_ytdlp: Option<PathBuf>,
+    _subs: Vec<Subscription>,
+}
+
+enum StartupDlEvent {
+    Progress(f32),
+    Finished(Result<PathBuf, String>, Option<PathBuf>),
+}
+
+impl MainShell {
+    fn switch_page(&mut self, page: NavPage, cx: &mut Context<Self>) {
+        if self.active_page != page {
+            self.active_page = page;
+            self.nav_anim_epoch = self.nav_anim_epoch.wrapping_add(1);
+        }
+        cx.notify();
+    }
+
+    fn start_ytdlp_download(&mut self, cx: &mut Context<Self>) {
+        let channel = self.state.read(cx).config.ytdlp_channel.clone();
+        self.state.update(cx, |st, _| {
+            st.ytdlp_download_progress = Some(0.0);
+            st.ytdlp_download_error = None;
+        });
+        let (tx, rx) = async_channel::unbounded::<StartupDlEvent>();
+        std::thread::spawn(move || {
+            let result = download_ytdlp_for_channel_with_progress(&channel, |p| {
+                let _ = tx.send_blocking(StartupDlEvent::Progress(p));
+            });
+            let system_fallback = if result.is_err() {
+                find_system_yt_dlp()
+            } else {
+                None
+            };
+            let _ = tx.send_blocking(StartupDlEvent::Finished(result, system_fallback));
+        });
+        let state_for_progress = self.state.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let is_done = matches!(ev, StartupDlEvent::Finished(..));
+                let _ = this.update(cx, |shell, cx| {
+                    match ev {
+                        StartupDlEvent::Progress(progress) => {
+                            state_for_progress.update(cx, |st, _| {
+                                st.ytdlp_download_progress = Some(progress);
+                            });
+                        }
+                        StartupDlEvent::Finished(Ok(path), _) => {
+                            state_for_progress.update(cx, |st, _| {
+                                st.reload_binaries();
+                                st.ytdlp_download_progress = None;
+                                st.ytdlp_download_error = None;
+                                st.logs.push(
+                                    LogLevel::Info,
+                                    "binaries",
+                                    format!("Downloaded yt-dlp to {}", path.display()),
+                                );
+                            });
+                        }
+                        StartupDlEvent::Finished(Err(error), sys_bin) => {
+                            shell.system_ytdlp = sys_bin;
+                            state_for_progress.update(cx, |st, _| {
+                                st.logs.push(
+                                    LogLevel::Error,
+                                    "binaries",
+                                    format!("Automatic yt-dlp download failed: {error}"),
+                                );
+                                st.ytdlp_download_progress = None;
+                                st.ytdlp_download_error = Some(error);
+                            });
+                        }
+                    }
+                    cx.notify();
+                });
+                if is_done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn browse_ytdlp_fallback(&mut self, cx: &mut Context<Self>) {
+        let prompt = self
+            .state
+            .read(cx)
+            .translations
+            .t_or("locateBinary", "Browse for yt-dlp...")
+            .to_string();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let state = self.state.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(file) = paths.into_iter().next() else {
+                return;
+            };
+            let check_path = file.clone();
+            let valid = cx
+                .background_executor()
+                .spawn(async move { ytdlp_version(&check_path).is_some() })
+                .await;
+            let _ = this.update(cx, |_shell, cx| {
+                state.update(cx, |st, _| {
+                    if valid {
+                        st.config.ytdlp_source = "bundled".into();
+                        st.config.ytdlp_path = file.to_string_lossy().into_owned();
+                        st.reload_binaries();
+                        st.save();
+                        st.ytdlp_download_error = None;
+                    } else {
+                        let msg = st
+                            .translations
+                            .t_or(
+                                "invalidBinarySelected",
+                                "The selected file is not a valid yt-dlp binary. Please choose a valid yt-dlp executable.",
+                            )
+                            .to_string();
+                        st.ytdlp_download_error = Some(msg);
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn use_system_ytdlp_fallback(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.system_ytdlp.clone() else {
+            return;
+        };
+        self.state.update(cx, |st, _| {
+            st.config.ytdlp_source = "system".into();
+            st.config.ytdlp_path = path.to_string_lossy().into_owned();
+            st.reload_binaries();
+            st.save();
+            st.ytdlp_download_error = None;
+        });
+        cx.notify();
+    }
+
+    fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let home = cx.new(|cx| HomeView::new(state.clone(), window, cx));
+        let search_view = cx.new(|cx| SearchView::new(state.clone(), window, cx));
+        let playlist_view = cx.new(|cx| PlaylistView::new(state.clone(), window, cx));
+        let compressor_view = cx.new(|cx| CompressorView::new(state.clone(), window, cx));
+        let history_view = cx.new(|cx| HistoryView::new(state.clone(), window, cx));
+        let logs_view = cx.new(|_| LogsView::new(state.clone()));
+        let prefs_view = cx.new(|cx| PrefsView::new(state.clone(), window, cx));
+        let about_view = cx.new(|_| AboutView::new(state.clone()));
+
+        let cur_theme = state.read(cx).config.theme.clone();
+        let theme_items: Vec<ThemeItem> = AVAILABLE_THEMES
+            .iter()
+            .map(|t| ThemeItem {
+                title: SharedString::from(t.label),
+                value: t.id.to_string(),
+            })
+            .collect();
+        let idx = theme_items
+            .iter()
+            .position(|t| t.value.eq_ignore_ascii_case(&cur_theme))
+            .map(|i| IndexPath::default().row(i));
+        let theme_select = cx.new(|cx| SelectState::new(theme_items, idx, window, cx));
+
+        let sub = cx.subscribe(&theme_select, |this, _, ev: &SelectEvent<Vec<ThemeItem>>, cx| {
+            if let SelectEvent::Confirm(Some(val)) = ev {
+                apply_theme(val, cx);
+                this.state.update(cx, |st, _| {
+                    st.config.theme = val.clone();
+                    st.save();
+                });
+                cx.notify();
+            }
+        });
+
+        let search_sub = cx.subscribe_in(&search_view, window, |this, _, ev: &SearchEvent, window, cx| {
+            let SearchEvent::OpenVideoUrl(url) = ev;
+            let url = url.clone();
+            this.home.update(cx, |h, cx| h.open_video_url(url, window, cx));
+            this.switch_page(NavPage::Home, cx);
+        });
+
+        let playlist_sub = cx.subscribe(&home, |this, _, ev: &HomeEvent, cx| {
+            let HomeEvent::OpenPlaylist(url) = ev;
+            let url = url.clone();
+            this.playlist_view.update(cx, |p, cx| p.load_playlist_url(url, cx));
+            this.switch_page(NavPage::Playlist, cx);
+        });
+
+        let missing_ytdlp = state.read(cx).binaries.yt_dlp.is_none();
+        let mut shell = Self {
+            state,
+            active_page: NavPage::Home,
+            nav_anim_epoch: 0,
+            home,
+            search_view,
+            playlist_view,
+            compressor_view,
+            history_view,
+            logs_view,
+            prefs_view,
+            about_view,
+            theme_select,
+            system_ytdlp: None,
+            _subs: vec![sub, search_sub, playlist_sub],
+        };
+        if missing_ytdlp {
+            shell.start_ytdlp_download(cx);
+        }
+        shell
+    }
+}
+
+impl Render for MainShell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let st = self.state.read(cx);
+        let collapsed = st.config.sidebar_collapsed;
+        let palette = themes::palette_for(&st.config.theme);
+        let theme_hdr = st.translations.t_or("theme", "THEME").to_uppercase();
+        let dl_ytdlp_title = st
+            .translations
+            .t_or("downloadingNecessaryFiles", "Downloading yt-dlp")
+            .to_string();
+        let dl_ytdlp_wait = st
+            .translations
+            .t_or(
+                "downloadingNecessaryFilesWait",
+                "Preparing the bundled downloader…",
+            )
+            .to_string();
+        let dl_err_title = st
+            .translations
+            .t_or(
+                "errorFailedFileDownload",
+                "Failed to download necessary files. Please check your network and try again",
+            )
+            .to_string();
+        let dl_err_hint = st
+            .translations
+            .t_or(
+                "downloadFailedHint",
+                "Could not download yt-dlp automatically. You can retry, select an existing binary, or download manually.",
+            )
+            .to_string();
+        let retry_lbl = st.translations.t_or("tryAgain", "Try again").to_string();
+        let browse_lbl = st
+            .translations
+            .t_or("locateBinary", "Browse for yt-dlp...")
+            .to_string();
+        let system_lbl = st
+            .translations
+            .t_or("useSystemBinary", "Use System yt-dlp")
+            .to_string();
+        let github_lbl = st
+            .translations
+            .t_or("openGithubReleases", "Download from GitHub")
+            .to_string();
+        let quit_lbl = st.translations.t_or("quitApp", "Quit").to_string();
+        let home_label = st.translations.t("homepage").to_string();
+        let search_label = st.translations.t("youtubeSearch").to_string();
+        let playlist_label = st.translations.t("downloadPlaylistButton").to_string();
+        let compressor_label = st.translations.t("compressor").to_string();
+        let history_label = st.translations.t("history").to_string();
+        let logs_label = st.translations.t("logs").to_string();
+        let prefs_label = st.translations.t("preferences").to_string();
+        let about_label = st.translations.t("about").to_string();
+
+        let menu = SidebarMenu::new()
+            .child(
+                SidebarMenuItem::new(home_label)
+                    .icon(AppIcon::NavHome)
+                    .active(self.active_page == NavPage::Home)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Home, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(search_label)
+                    .icon(AppIcon::NavSearch)
+                    .active(self.active_page == NavPage::Search)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Search, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(playlist_label)
+                    .icon(AppIcon::NavPlaylist)
+                    .active(self.active_page == NavPage::Playlist)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Playlist, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(compressor_label)
+                    .icon(AppIcon::NavCompressor)
+                    .active(self.active_page == NavPage::Compressor)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Compressor, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(history_label)
+                    .icon(AppIcon::NavHistory)
+                    .active(self.active_page == NavPage::History)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::History, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(prefs_label)
+                    .icon(AppIcon::NavPreferences)
+                    .active(self.active_page == NavPage::Preferences)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Preferences, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(logs_label)
+                    .icon(AppIcon::NavLogs)
+                    .active(self.active_page == NavPage::Logs)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::Logs, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(about_label)
+                    .icon(AppIcon::NavAbout)
+                    .active(self.active_page == NavPage::About)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_page(NavPage::About, cx);
+                    })),
+            );
+
+        let sidebar = Sidebar::new("main-sidebar")
+            .collapsed(collapsed)
+            .header(
+                SidebarHeader::new().child(
+                    h_flex_dir(cx)
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .when(!collapsed, |row| {
+                            row.child(
+                                h_flex_dir(cx)
+                                    .items_center()
+                                    .gap_2()
+                                    .child(img("images/icon.png").size(px(28.)).rounded(px(6.)))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_bold()
+                                                    .text_color(themes::hsla(palette.blue_btn))
+                                                    .child("yt"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_bold()
+                                                    .text_color(theme.foreground)
+                                                    .child("Downloader"),
+                                            ),
+                                    ),
+                            )
+                        })
+                        .child(
+                            Button::new("sidebar-collapse-btn")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .icon(if collapsed {
+                                    AppIcon::SidebarOpen
+                                } else {
+                                    AppIcon::SidebarClose
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |st, _| {
+                                        st.config.sidebar_collapsed = !st.config.sidebar_collapsed;
+                                        st.save();
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            )
+            .child(SidebarGroup::new("Menu").child(menu))
+            .footer(
+                SidebarFooter::new().child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .when(!collapsed, |col| {
+                            col.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(theme.muted_foreground)
+                                            .text_size(px(10.))
+                                            .font_semibold()
+                                            .child(theme_hdr),
+                                    )
+                                    .child(Select::new(&self.theme_select).with_size(Size::Small)),
+                            )
+                        })
+                        .child(
+                            h_flex_dir(cx)
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .when(collapsed, |row| {
+                                    row.child(
+                                        Button::new("sidebar-cycle-theme")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Palette)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let next_id = {
+                                                    let cur = &this.state.read(cx).config.theme;
+                                                    let pos = AVAILABLE_THEMES
+                                                        .iter()
+                                                        .position(|t| t.id.eq_ignore_ascii_case(cur))
+                                                        .unwrap_or(0);
+                                                    AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
+                                                };
+                                                apply_theme(next_id, cx);
+                                                this.state.update(cx, |st, _| {
+                                                    st.config.theme = next_id.to_string();
+                                                    st.save();
+                                                });
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(!collapsed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                                    )
+                                }),
+                        ),
+                ),
+            );
+
+        let downloading = st.ytdlp_download_progress;
+        let download_err = st.ytdlp_download_error.clone();
+        let has_system_ytdlp = self.system_ytdlp.is_some();
+        div().relative().size_full().text_start(cx).child(h_flex_dir(cx)
+            .size_full()
+            .bg(theme.background)
+            .child(sidebar)
+            .child(
+                div()
+                    .id("shell-content")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(match self.active_page {
+                        NavPage::Home => self.home.clone().into_any_element(),
+                        NavPage::Search => self.search_view.clone().into_any_element(),
+                        NavPage::Playlist => self.playlist_view.clone().into_any_element(),
+                        NavPage::Compressor => self.compressor_view.clone().into_any_element(),
+                        NavPage::History => self.history_view.clone().into_any_element(),
+                        NavPage::Preferences => self.prefs_view.clone().into_any_element(),
+                        NavPage::Logs => self.logs_view.clone().into_any_element(),
+                        NavPage::About => self.about_view.clone().into_any_element(),
+                    })
+                    .with_animation(
+                        ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
+                        Animation::new(Duration::from_millis(200))
+                            .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                        |el, delta| el.opacity(0.2 + 0.8 * delta).pt(px(8. * (1.0 - delta))),
+                    ),
+            )
+        ).when(downloading.is_some(), |el| {
+            let pct = downloading.unwrap_or(0.0).clamp(0.0, 1.0);
+            el.child(div().absolute().inset_0().bg(gpui_kit::black().opacity(0.55)).flex().items_center().justify_center()
+                .child(v_flex().w(px(360.)).gap_3().rounded_lg().p_6().bg(theme.background).shadow_lg()
+                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(dl_ytdlp_title))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(dl_ytdlp_wait))
+                    .child(div().w_full().h(px(8.)).rounded_full().bg(theme.muted).overflow_hidden()
+                        .child(div().h_full().w(px((320. * pct).max(24.))).rounded_full().bg(theme.primary)))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{}%", (pct * 100.0).round() as u32)))))
+        }).when_some(download_err, |el, err_detail| {
+            el.child(
+                div()
+                    .id("ytdlp-error-modal")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::black().opacity(0.55))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        v_flex()
+                            .w(px(440.))
+                            .gap_3()
+                            .rounded_lg()
+                            .p_6()
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .whitespace_normal()
+                                    .child(dl_err_title),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_normal()
+                                    .child(dl_err_hint),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .whitespace_normal()
+                                    .child(err_detail),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        div().id("ytdlp-retry-btn").test_support().w_full().child(
+                                            Button::new("ytdlp-retry-action")
+                                                .primary()
+                                                .w_full()
+                                                .icon(IconName::RefreshCw)
+                                                .label(retry_lbl)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_ytdlp_download(cx);
+                                                })),
+                                        ),
+                                    )
+                                    .child(
+                                        div().id("ytdlp-browse-btn").test_support().w_full().child(
+                                            Button::new("ytdlp-browse-action")
+                                                .outline()
+                                                .w_full()
+                                                .icon(IconName::FolderOpen)
+                                                .label(browse_lbl)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.browse_ytdlp_fallback(cx);
+                                                })),
+                                        ),
+                                    )
+                                    .when(has_system_ytdlp, |col| {
+                                        col.child(
+                                            div().id("ytdlp-system-btn").test_support().w_full().child(
+                                                Button::new("ytdlp-system-action")
+                                                    .outline()
+                                                    .w_full()
+                                                    .label(system_lbl)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.use_system_ytdlp_fallback(cx);
+                                                    })),
+                                            ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex_dir(cx)
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .pt_1()
+                                    .child(
+                                        Button::new("ytdlp-github-btn")
+                                            .link()
+                                            .with_size(Size::Small)
+                                            .icon(IconName::ExternalLink)
+                                            .label(github_lbl)
+                                            .on_click(|_, _, cx| {
+                                                cx.open_url("https://github.com/yt-dlp/yt-dlp/releases");
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("ytdlp-quit-btn")
+                                            .link()
+                                            .with_size(Size::Small)
+                                            .label(quit_lbl)
+                                            .on_click(|_, _, cx| {
+                                                cx.quit();
+                                            }),
+                                    ),
+                            ),
+                    ),
+            )
+        })
+    }
+}
+
+fn initial_window_bounds(cfg: &ytdl_core::config::AppConfig, cx: &gpui_kit::App) -> WindowBounds {
+    let bounds = cfg
+        .saved_window_bounds()
+        .map(|(x, y, w, h)| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+        .unwrap_or_else(|| Bounds::centered(None, size(px(1020.), px(760.)), cx));
+    if cfg.is_window_maximized() {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+#[derive(Clone)]
+struct ActiveWindow {
+    handle: gpui_kit::AnyWindowHandle,
+    shell: Entity<MainShell>,
+    native: Option<NativeWindow>,
+}
+
+/// App-scoped tray & main-window coordinator so tray state and event handlers outlive
+/// individual windows (essential on Linux Wayland, where closing to tray destroys the window
+/// and reopening creates a new one).
+#[derive(Clone)]
+struct TrayAppRuntime {
+    state: Entity<AppState>,
+    active_window: Rc<RefCell<Option<ActiveWindow>>>,
+    tray: Rc<RefCell<TrayController>>,
+    quitting: Arc<AtomicBool>,
+}
+
+fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    let window_bounds = initial_window_bounds(&runtime.state.read(cx).config, cx);
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(size(px(680.), px(500.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("ytDownloader".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let rt_close = runtime.clone();
+    let state_for_build = runtime.state.clone();
+    let mut native_out = None;
+    let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+        let native = NativeWindow::from_window(window);
+        native_out = native;
+        let shell = cx.new(|cx| MainShell::new(state_for_build, window, cx));
+
+        window.on_window_should_close(cx, move |window, cx| {
+            let wb = window.window_bounds();
+            let maximized = matches!(wb, WindowBounds::Maximized(_)) || window.is_maximized();
+            let b = wb.get_bounds();
+            let unit = px(1.0);
+            let (close_to_tray, labels) = rt_close.state.update(cx, |st, _| {
+                st.config.set_window_bounds(
+                    b.origin.x / unit,
+                    b.origin.y / unit,
+                    b.size.width / unit,
+                    b.size.height / unit,
+                );
+                st.config.set_window_maximized(maximized);
+                st.save();
+                (
+                    st.config.close_to_tray,
+                    TrayLabels::from_translations(&st.translations),
+                )
+            });
+
+            match tray::close_behavior(
+                rt_close.quitting.load(Ordering::Acquire),
+                close_to_tray,
+                native,
+            ) {
+                CloseBehavior::HideInPlace(w) => {
+                    rt_close.tray.borrow_mut().set_enabled(true, labels);
+                    tray::hide_window(w);
+                    false
+                }
+                CloseBehavior::CloseKeepAlive => {
+                    // Wayland cannot hide/unhide a `wl_surface` in-place; drop our window handle
+                    // while `QuitMode::Explicit` keeps the process and D-Bus tray alive.
+                    rt_close.tray.borrow_mut().set_enabled(true, labels);
+                    *rt_close.active_window.borrow_mut() = None;
+                    true
+                }
+                CloseBehavior::QuitApp => {
+                    rt_close.quitting.store(true, Ordering::Release);
+                    rt_close.tray.borrow_mut().shutdown();
+                    *rt_close.active_window.borrow_mut() = None;
+                    cx.quit();
+                    true
+                }
+            }
+        });
+
+        shell
+    })
+    .expect("failed to open ytDownloader window");
+
+    *runtime.active_window.borrow_mut() = Some(ActiveWindow {
+        handle,
+        shell,
+        native: native_out,
+    });
+}
+
+fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    if matches!(action, TrayAction::Quit) {
+        runtime.quitting.store(true, Ordering::Release);
+        runtime.tray.borrow_mut().shutdown();
+        cx.quit();
+        return;
+    }
+
+    if runtime.active_window.borrow().is_none() {
+        open_main_window(runtime, cx);
+    }
+
+    // Clone out before `update` so `active_window` is never borrowed across window callbacks.
+    let active = runtime.active_window.borrow().clone();
+    let Some(active) = active else {
+        return;
+    };
+    if let Some(native) = active.native {
+        tray::show_and_focus_window(native);
+    }
+    let _ = active.handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        active.shell.update(cx, |shell, cx| match action {
+            TrayAction::ShowWindow | TrayAction::Quit => {}
+            TrayAction::PasteVideoLink => {
+                shell.switch_page(NavPage::Home, cx);
+                shell.home.update(cx, |home, cx| home.paste_and_fetch(window, cx));
+            }
+            TrayAction::OpenPlaylist => {
+                shell.switch_page(NavPage::Playlist, cx);
+            }
+        });
+    });
+}
+
+fn main() {
+    let Some(_instance_lock) = acquire_single_instance_lock() else {
+        eprintln!("ytDownloader is already running.");
+        return;
+    };
+
+    // Keep the app alive when the last window closes on Wayland (`QuitMode::Default` quits on
+    // last window close on Windows & Linux); actual exits call `cx.quit()` explicitly.
+    let app = gpui_kit::application()
+        .with_quit_mode(gpui_kit::QuitMode::Explicit)
+        .with_assets(AppAssets)
+        .with_http_client(std::sync::Arc::new(http_img::CurlHttpClient));
+
+    // Clicking the macOS Dock icon while hidden routes through the same tray restore flow.
+    app.on_reopen(|_| tray::request_show_window());
+
+    app.run(|cx| {
+        gpui_kit::init(cx);
+        register_app_fonts(cx);
+        let state_val = AppState::load();
+        let theme_id = state_val.config.theme.clone();
+        let initial_tray_enabled = state_val.config.close_to_tray;
+        let initial_tray_labels = TrayLabels::from_translations(&state_val.translations);
+        apply_theme(&theme_id, cx);
+        apply_zoom(state_val.config.zoom_factor(), cx);
+        state_val.sync_layout_direction(cx);
+        let state = cx.new(|_| state_val);
+
+        let (tray, tray_rx) = TrayController::new(initial_tray_enabled, initial_tray_labels);
+        let runtime = TrayAppRuntime {
+            state: state.clone(),
+            active_window: Rc::new(RefCell::new(None)),
+            tray: Rc::new(RefCell::new(tray)),
+            quitting: Arc::new(AtomicBool::new(false)),
+        };
+
+        open_main_window(&runtime, cx);
+
+        let rt_sync = runtime.clone();
+        cx.subscribe(&state, move |_, ev: &AppStateEvent, cx| {
+            let AppStateEvent::SyncTray = ev;
+            let st = rt_sync.state.read(cx);
+            rt_sync.tray.borrow_mut().set_enabled(
+                st.config.close_to_tray,
+                TrayLabels::from_translations(&st.translations),
+            );
+        })
+        .detach();
+
+        let rt_quit = runtime.clone();
+        cx.on_app_quit(move |_| {
+            rt_quit.quitting.store(true, Ordering::Release);
+            rt_quit.tray.borrow_mut().shutdown();
+            async {}
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            while let Ok(action) = tray_rx.recv().await {
+                cx.update(|cx| apply_tray_action(action, &runtime, cx));
+            }
+        })
+        .detach();
+    });
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use gpui_kit::base::LayoutDirection;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, base::Root};
+
+    fn open_shell(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<MainShell>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_app_fonts(cx);
+            let mut st = AppState::load();
+            st.config.theme = "frappe".into();
+            apply_theme(&st.config.theme, cx);
+            apply_zoom(st.config.zoom_factor(), cx);
+            st.sync_layout_direction(cx);
+            let state = cx.new(|_| st);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1020.), px(760.)));
+            let (win, shell) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| MainShell::new(state, window, cx)),
+            )
+            .expect("open test MainShell window");
+            (win.downcast::<Root>().expect("Root window"), shell)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn shell_navigation_and_download_thumbnail_render(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("paste-url-hero").is_some());
+            assert_eq!(shell.read(cx).active_page, NavPage::Home);
+
+            let home_entity = shell.read(cx).home.clone();
+            home_entity.update(cx, |h, cx| {
+                h.push_test_download(
+                    "Sample Video",
+                    "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 9999_u64)).is_some());
+            assert!(window.try_find(("dl-thumb", 9999_u64)).is_some());
+            assert!(window.try_find(("open-thumb", 9999_u64)).is_some());
+
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, cx));
+            shell.read(cx).state.read(cx).logs.push(
+                ytdl_core::logs::LogLevel::Info,
+                "ytdlp",
+                "This is a very long diagnostic log line with lots of arguments --format bestvideo+bestaudio --merge-output-format mp4 https://www.youtube.com/watch?v=dQw4w9WgXcQ that must wrap cleanly inside the log viewer without pushing the header buttons off-screen",
+            );
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).active_page, NavPage::Logs);
+            assert_eq!(shell.read(cx).nav_anim_epoch, 1);
+            let report_bounds = window.find("report-issue-btn").bounds();
+            assert!(
+                report_bounds.right() <= px(1020.),
+                "report button overflowed window: {report_bounds:?}"
+            );
+            let msg_bounds = window.find(("log-msg", 0usize)).bounds();
+            assert!(
+                msg_bounds.right() <= px(1020.) && msg_bounds.size.height > px(24.),
+                "long log line failed to wrap inside viewport: {msg_bounds:?}"
+            );
+
+            shell.update(cx, |s, cx| s.switch_page(NavPage::About, cx));
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).active_page, NavPage::About);
+            assert_eq!(shell.read(cx).nav_anim_epoch, 2);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rtl_and_preferences_localization(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Preferences, cx));
+            window.render_frame(cx);
+            let ltr_content = window.find("shell-content").bounds();
+            let ltr_tab = window.find("prefs-tab-general").bounds();
+            assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+
+            let state = shell.read(cx).state.clone();
+            state.update(cx, |st, cx| {
+                st.config.locale = "ar-SA".into();
+                st.config.right_to_left = Some(true);
+                st.translations = ytdl_core::i18n::Translations::load("ar-SA");
+                st.sync_layout_direction(cx);
+            });
+            window.render_frame(cx);
+
+            assert_eq!(LayoutDirection::global(cx), LayoutDirection::Rtl);
+            assert_eq!(state.read(cx).translations.t("general"), "عام");
+            let rtl_content = window.find("shell-content").bounds();
+            let rtl_tab = window.find("prefs-tab-general").bounds();
+            // In RTL the sidebar moves to the right edge, shifting shell-content left and tab right.
+            assert!(
+                rtl_content.left() < ltr_content.left(),
+                "expected RTL content to shift left (sidebar on right): ltr={ltr_content:?}, rtl={rtl_content:?}"
+            );
+            assert!(
+                rtl_tab.left() > ltr_tab.left(),
+                "expected RTL tab to shift right: ltr={ltr_tab:?}, rtl={rtl_tab:?}"
+            );
+
+            state.update(cx, |st, cx| {
+                st.config.locale = "en".into();
+                st.config.right_to_left = Some(false);
+                st.translations = ytdl_core::i18n::Translations::load("en");
+                st.sync_layout_direction(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn initial_window_bounds_respects_maximized_flag(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut cfg = ytdl_core::config::AppConfig::default();
+            cfg.set_window_bounds(40.0, 50.0, 900.0, 640.0);
+            let expected = Bounds::new(point(px(40.0), px(50.0)), size(px(900.0), px(640.0)));
+            assert_eq!(initial_window_bounds(&cfg, cx), WindowBounds::Windowed(expected));
+
+            cfg.set_window_maximized(true);
+            assert_eq!(initial_window_bounds(&cfg, cx), WindowBounds::Maximized(expected));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn startup_ytdlp_error_modal_renders_recovery_actions(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = shell.read(cx).state.clone();
+            shell.update(cx, |s, _| s.system_ytdlp = None);
+            state.update(cx, |st, _| {
+                st.ytdlp_download_progress = None;
+                st.ytdlp_download_error = Some("curl exited with status 6: Could not resolve host".into());
+            });
+            window.render_frame(cx);
+
+            let modal = window.find("ytdlp-error-modal").bounds();
+            assert!(modal.right() <= px(1020.) && modal.bottom() <= px(760.));
+            assert!(window.try_find("ytdlp-retry-btn").is_some());
+            assert!(window.try_find("ytdlp-browse-btn").is_some());
+            assert!(window.try_find("ytdlp-system-btn").is_none());
+
+            shell.update(cx, |s, _| s.system_ytdlp = Some(PathBuf::from("yt-dlp")));
+            window.render_frame(cx);
+            assert!(window.try_find("ytdlp-system-btn").is_some());
+
+            state.update(cx, |st, _| st.ytdlp_download_error = None);
+            window.render_frame(cx);
+            assert!(window.try_find("ytdlp-error-modal").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn playlist_batch_options_and_advanced_panel_render_within_bounds(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, cx));
+            window.render_frame(cx);
+
+            assert!(window.try_find("pl-mode-batch").is_some());
+            assert!(window.try_find("pl-mode-selective").is_some());
+            assert!(window.try_find("pl-path-pill").is_some());
+            assert!(window.try_find("playlist-paste-btn").is_some());
+            assert!(window.try_find("pl-batch-options").is_none());
+
+            let pl = shell.read(cx).playlist_view.clone();
+            pl.update(cx, |p, cx| {
+                p.load_playlist_url("https://www.youtube.com/playlist?list=WL".into(), cx);
+            });
+            window.render_frame(cx);
+
+            let card_bounds = window.find("pl-batch-options").bounds();
+            assert!(card_bounds.right() <= px(1020.), "batch card overflowed right: {card_bounds:?}");
+            assert!(window.try_find("playlist-batch-close").is_some());
+            assert!(window.try_find("pl-batch-download").is_some());
+            assert!(window.try_find("pl-batch-adv").is_some());
+            assert!(window.try_find("pl-batch-advanced-panel").is_none());
+
+            pl.update(cx, |p, cx| p.set_batch_advanced_open_for_test(true, cx));
+            window.render_frame(cx);
+
+            let adv_bounds = window.find("pl-batch-advanced-panel").bounds();
+            assert!(adv_bounds.right() <= px(1020.), "advanced panel overflowed right: {adv_bounds:?}");
+            assert!(window.try_find("pl-dl-thumbs").is_some());
+            assert!(window.try_find("pl-save-links").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn playlist_selective_virtualizes_large_list(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, cx));
+            let entries: Vec<ytdl_core::playlist::PlaylistEntry> = (1..=500)
+                .map(|i| ytdl_core::playlist::PlaylistEntry {
+                    index: i,
+                    id: format!("id{i}"),
+                    title: format!("Playlist Video #{i}"),
+                    url: format!("https://www.youtube.com/watch?v=id{i}"),
+                    thumbnail: String::new(),
+                    duration: 120.0,
+                    duration_str: "2:00".into(),
+                    channel: "Channel".into(),
+                })
+                .collect();
+
+            let pl = shell.read(cx).playlist_view.clone();
+            pl.update(cx, |p, cx| {
+                p.set_selective_entries_for_test("Large Playlist".into(), entries, cx);
+            });
+            window.render_frame(cx);
+
+            let container = window.find("sel-list-container").bounds();
+            assert!(
+                container.right() <= px(1020.) && container.bottom() <= px(760.),
+                "selective list container overflowed viewport: {container:?}"
+            );
+            assert!(window.try_find(("sel-row", 0usize)).is_some());
+            assert!(
+                window.try_find(("sel-row", 499usize)).is_none(),
+                "virtual list should not materialize off-screen tail rows"
+            );
+        })
+        .unwrap();
+    }
+}

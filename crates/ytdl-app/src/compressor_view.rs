@@ -1,0 +1,1158 @@
+//! Video Compressor view (`html/index.html` `#view-compressor` & `src/compressor.js` equivalent).
+
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::select::{Select, SelectItem, SelectState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    Disableable as _, IconName, IndexPath, Sizable as _, Size, StyledExt as _, v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+};
+use ytdl_core::compressor::{
+    CompressionQuality, CompressionSpec, HardwareEncoders, compress_file, probe_hardware_encoders,
+};
+use ytdl_core::i18n::Translations;
+use ytdl_core::logs::LogLevel;
+use ytdl_core::utils::format_bytes;
+use ytdl_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
+
+use crate::app_state::{AppState, h_flex_dir};
+use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::themes::{hsla, palette_for};
+
+#[derive(Clone)]
+struct SelectOpt {
+    title: SharedString,
+    value: String,
+}
+
+impl SelectItem for SelectOpt {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QualityPresetKind {
+    Small,
+    Balanced,
+    High,
+    Custom,
+    TargetSize,
+    TargetPercent,
+}
+
+#[derive(Clone)]
+struct SelectedFile {
+    path: PathBuf,
+    name: String,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CompressStatus {
+    Queued,
+    Running,
+    Completed(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+#[derive(Clone)]
+struct CompressionJobRow {
+    filename: String,
+    percent: f32,
+    status_text: String,
+    status: CompressStatus,
+}
+
+pub struct CompressorView {
+    state: Entity<AppState>,
+    files: Vec<SelectedFile>,
+    quality_preset: QualityPresetKind,
+    crf_value: u8,
+    crf_slider: Entity<SliderState>,
+    target_size_input: Entity<InputState>,
+    target_percent_input: Entity<InputState>,
+    advanced_open: bool,
+
+    format_select: Entity<SelectState<Vec<SelectOpt>>>,
+    encoder_select: Entity<SelectState<Vec<SelectOpt>>>,
+    speed_select: Entity<SelectState<Vec<SelectOpt>>>,
+    audio_select: Entity<SelectState<Vec<SelectOpt>>>,
+    suffix_input: Entity<InputState>,
+
+    same_folder: bool,
+    custom_output_dir: Option<PathBuf>,
+
+    is_compressing: bool,
+    cancelled: bool,
+    active_cancel: Option<CancelHandle>,
+    jobs: Vec<CompressionJobRow>,
+    error_message: Option<String>,
+
+    _subs: Vec<Subscription>,
+}
+
+fn opt(value: &str, title: &str) -> SelectOpt {
+    SelectOpt {
+        title: SharedString::from(title.to_string()),
+        value: value.to_string(),
+    }
+}
+
+fn make_select(
+    items: Vec<SelectOpt>,
+    default_val: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SelectState<Vec<SelectOpt>>> {
+    let idx = items
+        .iter()
+        .position(|i| i.value == default_val)
+        .or_else(|| (!items.is_empty()).then_some(0))
+        .map(|row| IndexPath::default().row(row));
+    cx.new(|cx| SelectState::new(items, idx, window, cx))
+}
+
+fn encoder_options_for(hw: HardwareEncoders) -> Vec<SelectOpt> {
+    let mut items = vec![
+        opt("auto", "Auto"),
+        opt("x264", "x264 (CPU)"),
+        opt("x265", "x265 (CPU HEVC)"),
+    ];
+    if hw.qsv {
+        items.push(opt("qsv", "x264 (Intel QSV)"));
+    }
+    if hw.hevc_qsv {
+        items.push(opt("hevc_qsv", "x265 (Intel QSV)"));
+    }
+    if hw.amf {
+        items.push(opt("amf", "x264 (AMD AMF)"));
+    }
+    if hw.hevc_amf {
+        items.push(opt("hevc_amf", "x265 (AMD AMF)"));
+    }
+    if hw.nvenc {
+        items.push(opt("nvenc", "x264 (NVIDIA NVENC)"));
+    }
+    if hw.hevc_nvenc {
+        items.push(opt("hevc_nvenc", "x265 (NVIDIA NVENC)"));
+    }
+    if hw.vaapi {
+        items.push(opt("vaapi", "x264 (VA-API)"));
+    }
+    if hw.hevc_vaapi {
+        items.push(opt("hevc_vaapi", "x265 (VA-API)"));
+    }
+    if hw.videotoolbox {
+        items.push(opt("videotoolbox", "x264 (VideoToolbox)"));
+    }
+    if hw.hevc_videotoolbox {
+        items.push(opt("hevc_videotoolbox", "x265 (VideoToolbox)"));
+    }
+    items.push(opt("copy", "Copy video"));
+    items
+}
+
+fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
+    let val = tr.t(key);
+    if val == key { fallback } else { val }
+}
+
+fn white() -> Hsla {
+    rgb(0xffffff).into()
+}
+
+impl CompressorView {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let crf_slider = cx.new(|_| {
+            SliderState::new()
+                .min(18.0)
+                .max(51.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(23.0))
+        });
+
+        let target_size_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("25");
+            s.set_value("25", window, cx);
+            s
+        });
+        let target_percent_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("50");
+            s.set_value("50", window, cx);
+            s
+        });
+        let suffix_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("_compressed");
+            s.set_value("_compressed", window, cx);
+            s
+        });
+
+        let format_select = make_select(
+            vec![
+                opt("unchanged", "Unchanged"),
+                opt("mp4", "MP4"),
+                opt("mkv", "MKV"),
+                opt("no-video", "No video (Audio only)"),
+            ],
+            "unchanged",
+            window,
+            cx,
+        );
+        let encoder_select = make_select(
+            encoder_options_for(HardwareEncoders::default()),
+            "auto",
+            window,
+            cx,
+        );
+        let speed_select = make_select(
+            vec![
+                opt("fast", "Fast"),
+                opt("medium", "Medium"),
+                opt("slow", "Slow"),
+            ],
+            "medium",
+            window,
+            cx,
+        );
+        let audio_select = make_select(
+            vec![
+                opt("copy", "Unchanged"),
+                opt("aac", "AAC"),
+                opt("mp3", "MP3"),
+            ],
+            "copy",
+            window,
+            cx,
+        );
+
+        let crf_sub = cx.subscribe(&crf_slider, |this, _, ev: &SliderEvent, cx| {
+            let (SliderEvent::Change(val) | SliderEvent::Release(val)) = ev;
+            this.crf_value = (val.start().round() as u8).clamp(18, 51);
+            cx.notify();
+        });
+
+        let binaries = state.read(cx).binaries.clone();
+        let probe_task = cx
+            .background_executor()
+            .spawn(async move { probe_hardware_encoders(&binaries) });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let hw = probe_task.await;
+            let _ = win_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let cur = view
+                        .encoder_select
+                        .read(cx)
+                        .selected_value()
+                        .cloned()
+                        .unwrap_or_else(|| "auto".into());
+                    let items = encoder_options_for(hw);
+                    let idx = items
+                        .iter()
+                        .position(|o| o.value == cur)
+                        .unwrap_or(0);
+                    view.encoder_select.update(cx, |sel, cx| {
+                        sel.set_items(items, window, cx);
+                        sel.set_selected_index(Some(IndexPath::default().row(idx)), window, cx);
+                    });
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+
+        Self {
+            state,
+            files: Vec::new(),
+            quality_preset: QualityPresetKind::Balanced,
+            crf_value: 23,
+            crf_slider,
+            target_size_input,
+            target_percent_input,
+            advanced_open: false,
+            format_select,
+            encoder_select,
+            speed_select,
+            audio_select,
+            suffix_input,
+            same_folder: true,
+            custom_output_dir: None,
+            is_compressing: false,
+            cancelled: false,
+            active_cancel: None,
+            jobs: Vec::new(),
+            error_message: None,
+            _subs: vec![crf_sub],
+        }
+    }
+
+    fn choose_files(&mut self, cx: &mut Context<Self>) {
+        if self.is_compressing {
+            return;
+        }
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Select Media File(s) to Compress".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let selected: Vec<SelectedFile> = paths
+                    .into_iter()
+                    .map(|path| {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        SelectedFile {
+                            path,
+                            name,
+                            size_bytes,
+                        }
+                    })
+                    .collect();
+                if !selected.is_empty() {
+                    let _ = this.update(cx, |view, cx| {
+                        view.files = selected;
+                        view.error_message = None;
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn pick_custom_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Output Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    view.custom_output_dir = Some(dir);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_compression(&mut self, cx: &mut Context<Self>) {
+        if self.is_compressing {
+            return;
+        }
+        if self.files.is_empty() {
+            self.error_message = Some("Please select one or more video/audio files first.".into());
+            cx.notify();
+            return;
+        }
+
+        let quality = match self.quality_preset {
+            QualityPresetKind::Small => CompressionQuality::Small,
+            QualityPresetKind::Balanced => CompressionQuality::Balanced,
+            QualityPresetKind::High => CompressionQuality::High,
+            QualityPresetKind::Custom => CompressionQuality::CustomCrf(self.crf_value),
+            QualityPresetKind::TargetSize => {
+                let mb = self
+                    .target_size_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(25.0)
+                    .max(1.0);
+                CompressionQuality::TargetSizeMb(mb)
+            }
+            QualityPresetKind::TargetPercent => {
+                let pct = self
+                    .target_percent_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(50.0)
+                    .clamp(1.0, 99.0);
+                CompressionQuality::TargetPercent(pct)
+            }
+        };
+
+        let encoder = self
+            .encoder_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "auto".into());
+        let speed = self
+            .speed_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "medium".into());
+        let audio_format = self
+            .audio_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "copy".into());
+        let extension = self
+            .format_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "unchanged".into());
+        let output_suffix = self.suffix_input.read(cx).value().to_string();
+        let custom_output_dir = if self.same_folder {
+            None
+        } else {
+            self.custom_output_dir.clone()
+        };
+
+        let specs: Vec<CompressionSpec> = self
+            .files
+            .iter()
+            .map(|f| CompressionSpec {
+                input_path: f.path.clone(),
+                input_size_bytes: f.size_bytes,
+                encoder: encoder.clone(),
+                speed: speed.clone(),
+                quality: quality.clone(),
+                audio_format: audio_format.clone(),
+                extension: extension.clone(),
+                custom_output_dir: custom_output_dir.clone(),
+                output_suffix: output_suffix.clone(),
+            })
+            .collect();
+
+        self.jobs = self
+            .files
+            .iter()
+            .map(|f| CompressionJobRow {
+                filename: f.name.clone(),
+                percent: 0.0,
+                status_text: "Queued".into(),
+                status: CompressStatus::Queued,
+            })
+            .collect();
+        self.is_compressing = true;
+        self.cancelled = false;
+        self.error_message = None;
+        cx.notify();
+
+        let st = self.state.read(cx);
+        let binaries = st.binaries.clone();
+        let logs = st.logs.clone();
+
+        cx.spawn(async move |this, cx| {
+            for (idx, spec) in specs.into_iter().enumerate() {
+                let cancelled = this.read_with(cx, |v, _| v.cancelled).unwrap_or(true);
+                if cancelled {
+                    break;
+                }
+
+                let cancel = CancelHandle::new();
+                let _ = this.update(cx, |view, cx| {
+                    view.active_cancel = Some(cancel.clone());
+                    if let Some(job) = view.jobs.get_mut(idx) {
+                        job.status = CompressStatus::Running;
+                        job.status_text = "Starting...".into();
+                    }
+                    cx.notify();
+                });
+
+                enum Msg {
+                    Progress(ytdl_core::ytdlp::ProgressEvent),
+                    Finished(Result<PathBuf, YtdlError>),
+                }
+
+                let (tx, rx) = async_channel::unbounded::<Msg>();
+                let bins_c = binaries.clone();
+                let logs_c = logs.clone();
+                std::thread::spawn(move || {
+                    let res = compress_file(&bins_c, &spec, &cancel, Some(&logs_c), |ev| {
+                        let _ = tx.send_blocking(Msg::Progress(ev));
+                    });
+                    let _ = tx.send_blocking(Msg::Finished(res));
+                });
+
+                while let Ok(msg) = rx.recv().await {
+                    let mut finished = false;
+                    let _ = this.update(cx, |view, cx| {
+                        let Some(job) = view.jobs.get_mut(idx) else {
+                            return;
+                        };
+                        match msg {
+                            Msg::Progress(ev) => {
+                                if let Some(pct) = ev.percent {
+                                    job.percent = pct;
+                                }
+                                let mut parts = Vec::new();
+                                if let Some(s) = ev.status {
+                                    parts.push(s);
+                                }
+                                if let Some(sp) = ev.speed {
+                                    parts.push(sp);
+                                }
+                                if !parts.is_empty() {
+                                    job.status_text = parts.join(" • ");
+                                }
+                            }
+                            Msg::Finished(res) => {
+                                finished = true;
+                                view.active_cancel = None;
+                                match res {
+                                    Ok(out_path) => {
+                                        job.percent = 100.0;
+                                        job.status_text = format!(
+                                            "Saved: {}",
+                                            out_path
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("output")
+                                        );
+                                        job.status = CompressStatus::Completed(out_path.clone());
+                                        view.state.read(cx).logs.push(
+                                            LogLevel::Info,
+                                            "compressor",
+                                            format!("Compressed to {}", out_path.display()),
+                                        );
+                                    }
+                                    Err(YtdlError::Cancelled) => {
+                                        job.status_text = "Cancelled".into();
+                                        job.status = CompressStatus::Cancelled;
+                                    }
+                                    Err(err) => {
+                                        let msg = err.to_string();
+                                        job.status_text = msg.clone();
+                                        job.status = CompressStatus::Failed(msg);
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                    if finished {
+                        break;
+                    }
+                }
+            }
+
+            let _ = this.update(cx, |view, cx| {
+                view.is_compressing = false;
+                view.active_cancel = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_compression(&mut self, cx: &mut Context<Self>) {
+        self.cancelled = true;
+        self.is_compressing = false;
+        if let Some(cancel) = self.active_cancel.take() {
+            cancel.cancel();
+        }
+        for job in &mut self.jobs {
+            if matches!(job.status, CompressStatus::Queued | CompressStatus::Running) {
+                job.status = CompressStatus::Cancelled;
+                job.status_text = "Cancelled".into();
+            }
+        }
+        cx.notify();
+    }
+
+    fn crf_description_key(crf: u8) -> (&'static str, &'static str) {
+        if crf <= 20 {
+            ("qualityHighDesc", "Excellent detail, larger size")
+        } else if crf <= 25 {
+            ("qualityBalancedDesc", "Recommended")
+        } else if crf <= 28 {
+            ("qualitySmallFileDesc", "Decent quality, smaller size")
+        } else {
+            ("qualityCustomDesc", "Choose exact CRF")
+        }
+    }
+}
+
+impl Render for CompressorView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (
+            palette,
+            title_label,
+            drag_drop_label,
+            choose_files_label,
+            no_files_label,
+            quality_label,
+            adv_label,
+            fmt_label,
+            enc_label,
+            spd_label,
+            aud_label,
+            suffix_label,
+            same_dir_label,
+            custom_dir_label,
+            start_label,
+            cancel_label,
+            target_mb_label,
+            target_pct_label,
+            crf_desc,
+            presets,
+        ) = {
+            let st = self.state.read(cx);
+            let palette = *palette_for(&st.config.theme);
+            let tr = &st.translations;
+            let (crf_desc_key, crf_desc_fallback) = Self::crf_description_key(self.crf_value);
+            (
+                palette,
+                tr_or(tr, "compressor", "Compressor").to_string(),
+                tr_or(tr, "dragAndDropFiles", "Drag and drop file(s)").to_string(),
+                tr_or(tr, "chooseFiles", "Choose File(s)").to_string(),
+                tr_or(tr, "noFilesSelected", "No files selected").to_string(),
+                tr_or(tr, "videoQuality", "Video Quality").to_string(),
+                tr_or(tr, "advancedSettings", "Advanced Settings").to_string(),
+                tr_or(tr, "videoFormat", "Video format").to_string(),
+                tr_or(tr, "videoEncoder", "Video Encoder").to_string(),
+                tr_or(tr, "compressionSpeed", "Compression Speed").to_string(),
+                tr_or(tr, "audioFormat", "Audio Format").to_string(),
+                tr_or(tr, "outputSuffix", "Output suffix").to_string(),
+                tr_or(tr, "outputInSameFolder", "Output in same folder").to_string(),
+                tr_or(tr, "selectCustomFolder", "Select custom folder").to_string(),
+                tr_or(tr, "startCompression", "Start Compression").to_string(),
+                tr_or(tr, "cancel", "Cancel").to_string(),
+                tr_or(tr, "targetSizeMB", "Target Size (MB)").to_string(),
+                tr_or(tr, "targetPercentLabel", "Target Percentage (%)").to_string(),
+                tr_or(tr, crf_desc_key, crf_desc_fallback).to_string(),
+                [
+                    (
+                        QualityPresetKind::Small,
+                        tr_or(tr, "qualitySmallFile", "Small File").to_string(),
+                        tr_or(tr, "qualitySmallFileDesc", "Decent quality, smaller size").to_string(),
+                    ),
+                    (
+                        QualityPresetKind::Balanced,
+                        tr_or(tr, "qualityBalanced", "Balanced").to_string(),
+                        tr_or(tr, "qualityBalancedDesc", "Recommended").to_string(),
+                    ),
+                    (
+                        QualityPresetKind::High,
+                        tr_or(tr, "qualityHigh", "High Quality").to_string(),
+                        tr_or(tr, "qualityHighDesc", "Excellent detail, larger size").to_string(),
+                    ),
+                    (
+                        QualityPresetKind::Custom,
+                        tr_or(tr, "qualityCustom", "Custom").to_string(),
+                        tr_or(tr, "qualityCustomDesc", "Choose exact CRF").to_string(),
+                    ),
+                    (
+                        QualityPresetKind::TargetSize,
+                        tr_or(tr, "qualityTargetSize", "Target Size").to_string(),
+                        tr_or(tr, "qualityTargetSizeDesc", "Specify target MB").to_string(),
+                    ),
+                    (
+                        QualityPresetKind::TargetPercent,
+                        tr_or(tr, "qualityTargetPercent", "Target %").to_string(),
+                        tr_or(tr, "qualityTargetPercentDesc", "Compress to % of size").to_string(),
+                    ),
+                ],
+            )
+        };
+
+        let bg = hsla(palette.background);
+        let box_main = hsla(palette.box_main);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+        let green = hsla(palette.green_btn);
+        let red = hsla(palette.red_btn);
+
+        let files_summary = self.files.clone();
+        let custom_dir_display = self
+            .custom_output_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "No folder selected".to_string());
+
+        v_flex()
+            .size_full()
+            .smooth_y_scrollbar()
+            .p_5()
+            .gap_4()
+            .bg(bg)
+            .text_color(fg)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(1160.))
+                    .mx_auto()
+                    .gap_4()
+                    .child(div().text_lg().font_semibold().child(title_label))
+                    .child(
+                        v_flex()
+                            .id("comp-drop-zone")
+                            .w_full()
+                            .p_7()
+                            .gap_4()
+                            .items_center()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                                if this.is_compressing {
+                                    return;
+                                }
+                                let dropped: Vec<SelectedFile> = paths
+                                    .paths()
+                                    .iter()
+                                    .filter(|p| p.is_file())
+                                    .map(|p| {
+                                        let name = p
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("file")
+                                            .to_string();
+                                        let size_bytes =
+                                            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                                        SelectedFile {
+                                            path: p.clone(),
+                                            name,
+                                            size_bytes,
+                                        }
+                                    })
+                                    .collect();
+                                if !dropped.is_empty() {
+                                    this.files = dropped;
+                                    this.error_message = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(drag_drop_label),
+                            )
+                            .child(
+                                h_flex_dir(cx)
+                                    .gap_2()
+                                    .child(
+                                        Button::new("comp-choose-files")
+                                            .custom(
+                                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                                    .color(blue)
+                                                    .foreground(white())
+                                                    .hover(blue.opacity(0.88))
+                                                    .active(blue.opacity(0.76)),
+                                            )
+                                            .with_size(Size::Medium)
+                                            .icon(LucideIcon::Film)
+                                            .label(choose_files_label)
+                                            .disabled(self.is_compressing)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.choose_files(cx);
+                                            })),
+                                    )
+                                    .when(!files_summary.is_empty(), |row| {
+                                        row.child(
+                                            Button::new("comp-clear-files")
+                                                .outline()
+                                                .with_size(Size::Medium)
+                                                .icon(IconName::Close)
+                                                .label("Clear")
+                                                .disabled(self.is_compressing)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.files.clear();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .when(files_summary.is_empty(), |box_el| {
+                                box_el.child(div().text_xs().text_color(muted).child(no_files_label))
+                            })
+                            .when(!files_summary.is_empty(), |box_el| {
+                                box_el.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .children(files_summary.iter().map(|f| {
+                                            h_flex_dir(cx)
+                                                .w_full()
+                                                .justify_between()
+                                                .px_3()
+                                                .py_1p5()
+                                                .rounded(px(6.))
+                                                .bg(box_toggle)
+                                                .text_xs()
+                                                .child(div().truncate().child(f.name.clone()))
+                                                .child(
+                                                    div()
+                                                        .text_color(muted)
+                                                        .child(format_bytes(f.size_bytes)),
+                                                )
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p_5()
+                            .gap_3()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .child(div().text_lg().font_semibold().child(quality_label))
+                            .child(
+                                h_flex_dir(cx)
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_2p5()
+                                    .children(presets.into_iter().enumerate().map(
+                                        |(idx, (kind, label, desc))| {
+                                            let active = self.quality_preset == kind;
+                                            v_flex()
+                                                .id(("comp-preset", idx))
+                                                .flex_1()
+                                                .min_w(px(150.))
+                                                .p_4()
+                                                .gap_1()
+                                                .rounded(px(12.))
+                                                .border_1()
+                                                .border_color(if active { blue } else { border })
+                                                .bg(if active { box_toggle_on } else { box_toggle })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.quality_preset = kind;
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .text_color(if active { white() } else { fg })
+                                                        .child(label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(if active {
+                                                            white().opacity(0.85)
+                                                        } else {
+                                                            muted
+                                                        })
+                                                        .child(desc),
+                                                )
+                                        },
+                                    )),
+                            )
+                            .when(self.quality_preset == QualityPresetKind::Custom, |card| {
+                                card.child(
+                                    v_flex()
+                                        .w_full()
+                                        .p_3()
+                                        .gap_2()
+                                        .rounded(px(8.))
+                                        .bg(box_toggle)
+                                        .child(
+                                            h_flex_dir(cx)
+                                                .w_full()
+                                                .justify_between()
+                                                .text_xs()
+                                                .child(
+                                                    div()
+                                                        .font_semibold()
+                                                        .child(format!("CRF: {}", self.crf_value)),
+                                                )
+                                                .child(div().text_color(muted).child(crf_desc)),
+                                        )
+                                        .child(Slider::new(&self.crf_slider))
+                                        .child(
+                                            h_flex_dir(cx)
+                                                .w_full()
+                                                .justify_between()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child("18 (Best)")
+                                                .child("51 (Smallest)"),
+                                        ),
+                                )
+                            })
+                            .when(self.quality_preset == QualityPresetKind::TargetSize, |card| {
+                                card.child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .p_3()
+                                        .gap_3()
+                                        .items_center()
+                                        .rounded(px(8.))
+                                        .bg(box_toggle)
+                                        .child(div().text_xs().font_semibold().child(target_mb_label))
+                                        .child(div().w(px(140.)).child(Input::new(&self.target_size_input))),
+                                )
+                            })
+                            .when(self.quality_preset == QualityPresetKind::TargetPercent, |card| {
+                                card.child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .p_3()
+                                        .gap_3()
+                                        .items_center()
+                                        .rounded(px(8.))
+                                        .bg(box_toggle)
+                                        .child(div().text_xs().font_semibold().child(target_pct_label))
+                                        .child(div().w(px(140.)).child(Input::new(&self.target_percent_input))),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p_4()
+                            .gap_3()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .child(
+                                h_flex_dir(cx)
+                                    .w_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Button::new("comp-adv-toggle")
+                                            .outline()
+                                            .with_size(Size::Small)
+                                            .icon(LucideIcon::SlidersHorizontal)
+                                            .label(adv_label)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.advanced_open = !this.advanced_open;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(self.advanced_open, |panel| {
+                                panel.child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .flex_wrap()
+                                        .gap_3()
+                                        .child(select_field(&fmt_label, &self.format_select))
+                                        .child(select_field(&enc_label, &self.encoder_select))
+                                        .child(select_field(&spd_label, &self.speed_select))
+                                        .child(select_field(&aud_label, &self.audio_select))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w(px(220.))
+                                                .gap_1p5()
+                                                .child(div().text_xs().font_semibold().child(suffix_label))
+                                                .child(Input::new(&self.suffix_input)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .p_4()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .child(
+                                h_flex_dir(cx)
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        Switch::new("comp-same-dir")
+                                            .checked(self.same_folder)
+                                            .on_click(cx.listener(|this, val: &bool, _, cx| {
+                                                this.same_folder = *val;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(div().text_xs().font_semibold().child(same_dir_label)),
+                            )
+                            .when(!self.same_folder, |row| {
+                                row.child(
+                                    h_flex_dir(cx)
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("comp-pick-dir")
+                                                .outline()
+                                                .with_size(Size::Small)
+                                                .icon(IconName::FolderOpen)
+                                                .label(custom_dir_label)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_custom_folder(cx);
+                                                })),
+                                        )
+                                        .child(div().text_xs().text_color(muted).child(custom_dir_display)),
+                                )
+                            }),
+                    )
+                    .when_some(self.error_message.as_ref(), |col, msg| {
+                        col.child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py_2p5()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(red)
+                                .bg(red.opacity(0.1))
+                                .text_xs()
+                                .text_color(red)
+                                .child(msg.clone()),
+                        )
+                    })
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .justify_center()
+                            .gap_3()
+                            .child(
+                                Button::new("comp-start-btn")
+                                    .custom(
+                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                            .color(blue)
+                                            .foreground(white())
+                                            .hover(blue.opacity(0.88))
+                                            .active(blue.opacity(0.76)),
+                                    )
+                                    .with_size(Size::Medium)
+                                    .icon(LucideIcon::Minimize2)
+                                    .label(start_label)
+                                    .disabled(self.is_compressing || self.files.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_compression(cx);
+                                    })),
+                            )
+                            .when(self.is_compressing, |row| {
+                                row.child(
+                                    Button::new("comp-cancel-btn")
+                                        .custom(
+                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                                .color(red)
+                                                .foreground(white())
+                                                .hover(red.opacity(0.88))
+                                                .active(red.opacity(0.76)),
+                                        )
+                                        .with_size(Size::Medium)
+                                        .label(cancel_label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_compression(cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .when(!self.jobs.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .gap_2()
+                                .children(self.jobs.iter().enumerate().map(|(idx, job)| {
+                                    let status_color = match &job.status {
+                                        CompressStatus::Completed(_) => green,
+                                        CompressStatus::Failed(_) | CompressStatus::Cancelled => red,
+                                        _ => muted,
+                                    };
+                                    let done_path = match &job.status {
+                                        CompressStatus::Completed(p) => Some(p.clone()),
+                                        _ => None,
+                                    };
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .p_3()
+                                        .gap_3()
+                                        .items_center()
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(box_main)
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .child(job.filename.clone()),
+                                                )
+                                                .child(
+                                                    Progress::new(("comp-job-prog", idx))
+                                                        .value(job.percent),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(status_color)
+                                                        .child(job.status_text.clone()),
+                                                ),
+                                        )
+                                        .when_some(done_path, |row, p| {
+                                            row.child(
+                                                Button::new(("comp-open-out", idx))
+                                                    .outline()
+                                                    .with_size(Size::Small)
+                                                    .icon(IconName::FolderOpen)
+                                                    .label("Open")
+                                                    .on_click(move |_, _, _| {
+                                                        let _ = reveal_in_file_manager(&p);
+                                                    }),
+                                            )
+                                        })
+                                })),
+                        )
+                    }),
+            )
+    }
+}
+
+fn select_field(label: &str, select: &Entity<SelectState<Vec<SelectOpt>>>) -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .min_w(px(220.))
+        .gap_1p5()
+        .child(div().text_xs().font_semibold().child(label.to_string()))
+        .child(Select::new(select))
+}

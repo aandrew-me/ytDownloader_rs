@@ -1,0 +1,21 @@
+Bundled third-party executables
+===============================
+
+Node.js
+-------
+Node.js v22.22.3 is downloaded from the official Node.js distribution site during
+CI packaging for the target operating system and architecture.
+Node.js is distributed under the MIT License. The complete license and
+attribution notices are available at https://github.com/nodejs/node/blob/main/LICENSE.
+
+FFmpeg and FFprobe
+------------------
+FFmpeg and FFprobe are downloaded from the aandrew-me/ffmpeg-builds v8 release
+during CI packaging for the target operating system and architecture. Check the
+source release for the exact build version and applicable license terms.
+See https://ffmpeg.org/legal.html and https://ffmpeg.org/ for FFmpeg licensing
+and source information.
+
+Release bundles include the executable and required shared libraries. Keep the
+applicable upstream license notices and corresponding source obligations with
+any redistributed release.
