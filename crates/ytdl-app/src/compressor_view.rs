@@ -773,6 +773,7 @@ impl Render for CompressorView {
                                                     .hover(blue.opacity(0.88))
                                                     .active(blue.opacity(0.76)),
                                             )
+                                            .when(!self.is_compressing, |b| b.bg(blue))
                                             .with_size(Size::Medium)
                                             .icon(LucideIcon::Film)
                                             .label(choose_files_label)
@@ -1056,6 +1057,9 @@ impl Render for CompressorView {
                                             .hover(blue.opacity(0.88))
                                             .active(blue.opacity(0.76)),
                                     )
+                                    .when(!self.is_compressing && !self.files.is_empty(), |b| {
+                                        b.bg(blue)
+                                    })
                                     .with_size(Size::Medium)
                                     .icon(LucideIcon::Minimize2)
                                     .label(start_label)
@@ -1074,6 +1078,7 @@ impl Render for CompressorView {
                                                 .hover(red.opacity(0.88))
                                                 .active(red.opacity(0.76)),
                                         )
+                                        .bg(red)
                                         .with_size(Size::Medium)
                                         .label(cancel_label)
                                         .on_click(cx.listener(|this, _, _, cx| {

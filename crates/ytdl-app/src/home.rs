@@ -1733,7 +1733,7 @@ impl HomeView {
                             .test_support()
                             .cursor_pointer()
                             .px_7()
-                            .py_4()
+                            .py_3()
                             .rounded(px(16.))
                             .shadow_md()
                             .font_family("Ubuntu")
@@ -1821,6 +1821,7 @@ impl HomeView {
                                                     .hover(green.opacity(0.9))
                                                     .active(hsla(palette.green_btn_bottom)),
                                             )
+                                            .bg(green)
                                             .icon(IconName::ArrowDown)
                                             .label(tr_or(tr, "download", "Download"))
                                             .on_click(cx.listener(|this, _, window, cx| {

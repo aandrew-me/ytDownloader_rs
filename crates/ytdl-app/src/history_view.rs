@@ -397,6 +397,8 @@ impl HistoryView {
                                         .hover(blue.opacity(0.88))
                                         .active(blue.opacity(0.76)),
                                 )
+                                // ButtonCustomVariant::color paints 20% opacity at rest.
+                                .bg(blue)
                                 .with_size(Size::Small)
                                 .icon(IconName::Copy)
                                 .label(copy_label)
@@ -426,6 +428,7 @@ impl HistoryView {
                                         .hover(blue.opacity(0.88))
                                         .active(blue.opacity(0.76)),
                                 )
+                                .bg(blue)
                                 .with_size(Size::Small)
                                 .icon(IconName::FolderOpen)
                                 .label(open_label)
@@ -456,6 +459,7 @@ impl HistoryView {
                                     .hover(red.opacity(0.88))
                                     .active(red.opacity(0.76)),
                             )
+                            .bg(red)
                             .with_size(Size::Small)
                             .icon(IconName::Delete)
                             .label(delete_label)
@@ -688,6 +692,7 @@ impl Render for HistoryView {
                                             .hover(red.opacity(0.88))
                                             .active(red.opacity(0.76)),
                                     )
+                                    .when(has_any_history, |b| b.bg(red))
                                     .with_size(Size::Medium)
                                     .icon(IconName::Delete)
                                     .label(clear_all_label.clone())
@@ -740,6 +745,7 @@ impl Render for HistoryView {
                                                         .hover(red.opacity(0.88))
                                                         .active(red.opacity(0.76)),
                                                 )
+                                                .bg(red)
                                                 .with_size(Size::Small)
                                                 .label(confirm_btn_label)
                                                 .on_click(cx.listener(move |this, _, _, cx| {

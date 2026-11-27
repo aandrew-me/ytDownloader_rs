@@ -1948,6 +1948,7 @@ impl PlaylistView {
                                                             .hover(red.opacity(0.88))
                                                             .active(red.opacity(0.76)),
                                                     )
+                                                    .bg(red)
                                                     .with_size(Size::Small)
                                                     .label(tr_or(tr, "cancel", "Cancel").to_string())
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2400,6 +2401,7 @@ impl PlaylistView {
                                                                 .hover(box_toggle_on.opacity(0.85))
                                                                 .active(box_toggle_on),
                                                         )
+                                                        .bg(if self.bulk_is_video { box_toggle_on } else { box_toggle })
                                                         .with_size(Size::XSmall)
                                                         .label("Video")
                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2416,6 +2418,7 @@ impl PlaylistView {
                                                                 .hover(box_toggle_on.opacity(0.85))
                                                                 .active(box_toggle_on),
                                                         )
+                                                        .bg(if !self.bulk_is_video { box_toggle_on } else { box_toggle })
                                                         .with_size(Size::XSmall)
                                                         .label("Audio")
                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2440,6 +2443,7 @@ impl PlaylistView {
                                                         .hover(blue.opacity(0.88))
                                                         .active(blue.opacity(0.76)),
                                                 )
+                                                .when(!self.selective_is_downloading, |b| b.bg(blue))
                                                 .with_size(Size::Small)
                                                 .label("Apply")
                                                 .disabled(self.selective_is_downloading)
@@ -2472,6 +2476,7 @@ impl PlaylistView {
                                                             .hover(red.opacity(0.88))
                                                             .active(red.opacity(0.76)),
                                                     )
+                                                    .bg(red)
                                                     .with_size(Size::Small)
                                                     .label("Stop")
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2489,6 +2494,7 @@ impl PlaylistView {
                                                             .hover(green.opacity(0.88))
                                                             .active(green.opacity(0.76)),
                                                     )
+                                                    .when(selected_count > 0, |b| b.bg(green))
                                                     .with_size(Size::Small)
                                                     .icon(LucideIcon::Download)
                                                     .label(format!("Download Selected ({selected_count})"))

@@ -230,6 +230,7 @@ impl SearchView {
                                     .hover(green.opacity(0.88))
                                     .active(green.opacity(0.76)),
                             )
+                            .bg(green)
                             .with_size(Size::Small)
                             .icon(LucideIcon::Download)
                             .label(open_label)
@@ -246,6 +247,7 @@ impl SearchView {
                                     .hover(blue.opacity(0.88))
                                     .active(blue.opacity(0.76)),
                             )
+                            .bg(blue)
                             .with_size(Size::Small)
                             .icon(IconName::Copy)
                             .label(copy_label)
@@ -284,7 +286,6 @@ impl Render for SearchView {
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
         let green = hsla(palette.green_btn);
         let red = hsla(palette.red_btn);
 
@@ -343,13 +344,7 @@ impl Render for SearchView {
                             )
                             .child(
                                 Button::new("yt-search-submit")
-                                    .custom(
-                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                            .color(blue)
-                                            .foreground(white())
-                                            .hover(blue.opacity(0.88))
-                                            .active(blue.opacity(0.76)),
-                                    )
+                                    .primary()
                                     .with_size(Size::Medium)
                                     .icon(IconName::Search)
                                     .label(search_label)

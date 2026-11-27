@@ -204,6 +204,7 @@ impl Render for AboutView {
                                             .hover(blue.opacity(0.88))
                                             .active(blue.opacity(0.76)),
                                     )
+                                    .bg(blue)
                                     .with_size(Size::Medium)
                                     .icon(LucideIcon::Github)
                                     .label(github_lbl)
