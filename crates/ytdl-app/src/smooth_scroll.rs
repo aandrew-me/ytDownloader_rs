@@ -119,14 +119,14 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
             .min_w_0()
             .h_auto()
             .min_h_full()
-            .on_scroll(move |ev: &ScrollEvent, window, cx| {
+            .on_scroll(move |ev: &ScrollEvent, _window, cx| {
                 // Convert discrete lines (~46px impulse) and smoothly ease offset across frames.
                 let delta_px = ev.delta.pixel_delta(px(46.0));
                 if delta_px.y.is_zero() {
                     return;
                 }
                 cx.stop_propagation();
-                state_for_wheel.update(cx, |st, _| {
+                state_for_wheel.update(cx, |st, cx| {
                     let max_y = (st.handle.max_offset().y / px(1.0)).max(0.0);
                     if !st.animating {
                         st.current_y = st.handle.offset().y / px(1.0);
@@ -135,8 +135,8 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
                     st.target_y = (st.target_y + (delta_px.y / px(1.0))).clamp(-max_y, 0.0);
                     st.animating = true;
                     st.last_tick.get_or_insert_with(Instant::now);
+                    cx.notify(); // triggers re-render; render path calls request_animation_frame
                 });
-                window.request_animation_frame();
             });
         content.style().max_size.height = None;
 
