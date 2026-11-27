@@ -940,7 +940,7 @@ mod ui_tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_app_fonts(cx);
-            let mut st = AppState::load();
+            let mut st = AppState::new_for_test();
             st.config.theme = "frappe".into();
             apply_theme(&st.config.theme, cx);
             apply_zoom(st.config.zoom_factor(), cx);

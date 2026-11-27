@@ -3311,8 +3311,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_app_fonts(cx);
-            let mut st = AppState::load();
-            st.config = AppConfig::default();
+            let st = AppState::new_for_test();
             apply_theme(&st.config.theme, cx);
             st.sync_layout_direction(cx);
             let state = cx.new(|_| st);

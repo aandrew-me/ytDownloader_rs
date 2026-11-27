@@ -64,6 +64,7 @@ pub struct AppState {
     pub resolved_proxy: Option<String>,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_download_error: Option<String>,
+    persist: bool,
 }
 
 impl AppState {
@@ -105,10 +106,35 @@ impl AppState {
             resolved_proxy: active_proxy,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
+            persist: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test() -> Self {
+        Self {
+            config: AppConfig::default(),
+            binaries: BinaryPaths::default(),
+            translations: Translations::load("en"),
+            logs: LogBuffer::new(),
+            ytdlp_version: None,
+            ffmpeg_version: None,
+            ffprobe_version: None,
+            js_runtime_version: None,
+            history: DownloadHistory::load_from(
+                &std::env::temp_dir().join("ytdl_app_test_history_nonexistent.json"),
+            ),
+            resolved_proxy: None,
+            ytdlp_download_progress: None,
+            ytdlp_download_error: None,
+            persist: false,
         }
     }
 
     pub fn record_history(&mut self, item: HistoryItem) {
+        if !self.persist {
+            return;
+        }
         if let Err(err) = self.history.add_download(item) {
             self.logs.push(
                 LogLevel::Error,
@@ -124,6 +150,9 @@ impl AppState {
             self.resolved_proxy = self.config.effective_proxy();
         }
         crate::http_img::set_proxy_policy(&self.config.proxy_mode, self.resolved_proxy.clone());
+        if !self.persist {
+            return;
+        }
         if let Err(err) = self.config.save() {
             self.logs
                 .push(LogLevel::Error, "config", format!("Failed to save config: {err}"));
@@ -214,5 +243,25 @@ impl AppState {
                 .clone()
                 .unwrap_or_else(|| "Not resolved".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ytdl_core::config::config_file_path;
+
+    #[test]
+    fn test_state_save_does_not_touch_user_config() {
+        let cfg_path = config_file_path();
+        let before = std::fs::read(&cfg_path).ok();
+
+        let mut st = AppState::new_for_test();
+        st.config.cookie_source = "netscape".into();
+        st.config.proxy_mode = "custom".into();
+        st.save();
+
+        let after = std::fs::read(&cfg_path).ok();
+        assert_eq!(before, after);
     }
 }
