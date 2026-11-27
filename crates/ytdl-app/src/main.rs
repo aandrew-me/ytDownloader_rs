@@ -106,10 +106,15 @@ enum StartupDlEvent {
 }
 
 impl MainShell {
-    fn switch_page(&mut self, page: NavPage, cx: &mut Context<Self>) {
+    fn switch_page(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page != page {
             self.active_page = page;
             self.nav_anim_epoch = self.nav_anim_epoch.wrapping_add(1);
+        }
+        match page {
+            NavPage::Home => self.home.update(cx, |h, cx| h.focus(window, cx)),
+            NavPage::Playlist => self.playlist_view.update(cx, |p, cx| p.focus(window, cx)),
+            _ => {}
         }
         cx.notify();
     }
@@ -282,15 +287,17 @@ impl MainShell {
             let SearchEvent::OpenVideoUrl(url) = ev;
             let url = url.clone();
             this.home.update(cx, |h, cx| h.open_video_url(url, window, cx));
-            this.switch_page(NavPage::Home, cx);
+            this.switch_page(NavPage::Home, window, cx);
         });
 
-        let playlist_sub = cx.subscribe(&home, |this, _, ev: &HomeEvent, cx| {
+        let playlist_sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| {
             let HomeEvent::OpenPlaylist(url) = ev;
             let url = url.clone();
             this.playlist_view.update(cx, |p, cx| p.load_playlist_url(url, cx));
-            this.switch_page(NavPage::Playlist, cx);
+            this.switch_page(NavPage::Playlist, window, cx);
         });
+
+        home.update(cx, |h, cx| h.focus(window, cx));
 
         let missing_ytdlp = state.read(cx).binaries.yt_dlp.is_none();
         let mut shell = Self {
@@ -376,64 +383,64 @@ impl Render for MainShell {
                 SidebarMenuItem::new(home_label)
                     .icon(AppIcon::NavHome)
                     .active(self.active_page == NavPage::Home)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Home, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Home, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(search_label)
                     .icon(AppIcon::NavSearch)
                     .active(self.active_page == NavPage::Search)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Search, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Search, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(playlist_label)
                     .icon(AppIcon::NavPlaylist)
                     .active(self.active_page == NavPage::Playlist)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Playlist, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Playlist, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(compressor_label)
                     .icon(AppIcon::NavCompressor)
                     .active(self.active_page == NavPage::Compressor)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Compressor, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Compressor, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(history_label)
                     .icon(AppIcon::NavHistory)
                     .active(self.active_page == NavPage::History)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::History, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::History, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(prefs_label)
                     .icon(AppIcon::NavPreferences)
                     .active(self.active_page == NavPage::Preferences)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Preferences, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Preferences, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(logs_label)
                     .icon(AppIcon::NavLogs)
                     .active(self.active_page == NavPage::Logs)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::Logs, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::Logs, window, cx);
                     })),
             )
             .child(
                 SidebarMenuItem::new(about_label)
                     .icon(AppIcon::NavAbout)
                     .active(self.active_page == NavPage::About)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_page(NavPage::About, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_page(NavPage::About, window, cx);
                     })),
             );
 
@@ -846,11 +853,11 @@ fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui
         active.shell.update(cx, |shell, cx| match action {
             TrayAction::ShowWindow | TrayAction::Quit => {}
             TrayAction::PasteVideoLink => {
-                shell.switch_page(NavPage::Home, cx);
+                shell.switch_page(NavPage::Home, window, cx);
                 shell.home.update(cx, |home, cx| home.paste_and_fetch(window, cx));
             }
             TrayAction::OpenPlaylist => {
-                shell.switch_page(NavPage::Playlist, cx);
+                shell.switch_page(NavPage::Playlist, window, cx);
             }
         });
     });
@@ -975,7 +982,7 @@ mod ui_tests {
             assert!(window.try_find(("dl-thumb", 9999_u64)).is_some());
             assert!(window.try_find(("open-thumb", 9999_u64)).is_some());
 
-            shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, cx));
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, window, cx));
             shell.read(cx).state.read(cx).logs.push(
                 ytdl_core::logs::LogLevel::Info,
                 "ytdlp",
@@ -995,7 +1002,7 @@ mod ui_tests {
                 "long log line failed to wrap inside viewport: {msg_bounds:?}"
             );
 
-            shell.update(cx, |s, cx| s.switch_page(NavPage::About, cx));
+            shell.update(cx, |s, cx| s.switch_page(NavPage::About, window, cx));
             window.render_frame(cx);
             assert_eq!(shell.read(cx).active_page, NavPage::About);
             assert_eq!(shell.read(cx).nav_anim_epoch, 2);
@@ -1008,7 +1015,7 @@ mod ui_tests {
         let (window, shell) = open_shell(cx);
 
         cx.update_window(window.into(), |_, window, cx| {
-            shell.update(cx, |s, cx| s.switch_page(NavPage::Preferences, cx));
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Preferences, window, cx));
             window.render_frame(cx);
             let ltr_content = window.find("shell-content").bounds();
             let ltr_tab = window.find("prefs-tab-general").bounds();
@@ -1097,7 +1104,7 @@ mod ui_tests {
         let (window, shell) = open_shell(cx);
 
         cx.update_window(window.into(), |_, window, cx| {
-            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, cx));
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
             window.render_frame(cx);
 
             assert!(window.try_find("pl-mode-batch").is_some());
@@ -1135,7 +1142,7 @@ mod ui_tests {
         let (window, shell) = open_shell(cx);
 
         cx.update_window(window.into(), |_, window, cx| {
-            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, cx));
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
             let entries: Vec<ytdl_core::playlist::PlaylistEntry> = (1..=500)
                 .map(|i| ytdl_core::playlist::PlaylistEntry {
                     index: i,
@@ -1165,6 +1172,40 @@ mod ui_tests {
                 window.try_find(("sel-row", 499usize)).is_none(),
                 "virtual list should not materialize off-screen tail rows"
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_v_pastes_url_on_home_and_playlist_pages(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            ));
+            window.dispatch_keystroke(
+                gpui_kit::Keystroke::parse("ctrl-v").unwrap(),
+                cx,
+            );
+            let home = shell.read(cx).home.clone();
+            assert_eq!(
+                home.read(cx).last_url(),
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            );
+
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
+            window.render_frame(cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "https://www.youtube.com/playlist?list=WL".into(),
+            ));
+            window.dispatch_keystroke(
+                gpui_kit::Keystroke::parse("ctrl-v").unwrap(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("pl-batch-options").is_some());
         })
         .unwrap();
     }

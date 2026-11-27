@@ -18,9 +18,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb,
+    FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use ytdl_core::formats::{
     AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
@@ -292,6 +293,7 @@ pub struct HomeView {
     downloads: Vec<DownloadEntry>,
     queued_ids: VecDeque<u64>,
     next_download_id: u64,
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -479,8 +481,26 @@ impl HomeView {
             downloads: Vec::new(),
             queued_ids: VecDeque::new(),
             next_download_id: 1,
+            focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_url(&self) -> &str {
+        &self.last_url
+    }
+
+    fn any_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.batch_input.focus_handle(cx).is_focused(window)
+            || self.title_input.focus_handle(cx).is_focused(window)
+            || self.custom_args_input.focus_handle(cx).is_focused(window)
+            || self.start_time_input.focus_handle(cx).is_focused(window)
+            || self.end_time_input.focus_handle(cx).is_focused(window)
     }
 
     fn sync_slider_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3070,11 +3090,13 @@ impl Render for HomeView {
             .bg(hsla(palette.background))
             .text_color(hsla(palette.text))
             .smooth_y_scrollbar()
+            .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                     && ev.keystroke.key.eq_ignore_ascii_case("v")
                     && this.mode == HomeMode::Single
                     && !this.is_fetching
+                    && !this.any_input_focused(window, cx)
                 {
                     this.paste_and_fetch(window, cx);
                 }

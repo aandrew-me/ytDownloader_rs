@@ -17,10 +17,11 @@ use gpui_kit::component::{
     VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
-    App, AppContext as _, BoxShadow, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rgb, size,
+    App, AppContext as _, BoxShadow, Context, Entity, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rgb,
+    size,
 };
 use ytdl_core::history::HistoryItem;
 use ytdl_core::i18n::Translations;
@@ -115,6 +116,7 @@ const SELECTIVE_AUDIO_EXT_CYCLE: &[&str] = &["mp3", "m4a", "opus", "wav", "flac"
 pub struct PlaylistView {
     state: Entity<AppState>,
     mode: PlaylistMode,
+    focus_handle: FocusHandle,
 
     // Batch mode state
     batch_url: Option<String>,
@@ -299,6 +301,7 @@ impl PlaylistView {
         Self {
             state,
             mode: PlaylistMode::Batch,
+            focus_handle: cx.focus_handle(),
             batch_url: None,
             batch_media: MediaKind::Video,
             batch_show_options: false,
@@ -400,6 +403,15 @@ impl PlaylistView {
                 .map(|row| size(px(0.), px(if row.show_progress { 118. } else { 82. })))
                 .collect(),
         );
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.range_start_input.focus_handle(cx).is_focused(window)
+            || self.range_end_input.focus_handle(cx).is_focused(window)
     }
 
     fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -2615,12 +2627,13 @@ impl Render for PlaylistView {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                     && ev.keystroke.key.eq_ignore_ascii_case("v")
                     && !this.batch_is_downloading
                     && !this.selective_is_fetching
                     && !this.selective_is_downloading
+                    && !this.any_input_focused(window, cx)
                 {
                     this.paste_from_clipboard(cx);
                 }
@@ -2741,9 +2754,13 @@ impl Render for PlaylistView {
             );
 
         if selective_list_active {
-            root.overflow_hidden().into_any_element()
+            root.overflow_hidden()
+                .track_focus(&self.focus_handle)
+                .into_any_element()
         } else {
-            root.smooth_y_scrollbar().into_any_element()
+            root.smooth_y_scrollbar()
+                .track_focus(&self.focus_handle)
+                .into_any_element()
         }
     }
 }
