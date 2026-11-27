@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
@@ -281,7 +282,6 @@ pub struct HomeView {
 
     // Advanced options state
     advanced_open: bool,
-    adv_anim_epoch: u64,
     selected_chapters: HashSet<usize>,
     download_subs_alongside: bool,
     compatible_mode: bool,
@@ -471,7 +471,6 @@ impl HomeView {
             subtitle_options: Vec::new(),
             subtitles_badge: 0,
             advanced_open: false,
-            adv_anim_epoch: 0,
             selected_chapters: HashSet::new(),
             download_subs_alongside: false,
             compatible_mode: false,
@@ -2209,7 +2208,6 @@ impl HomeView {
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     this.advanced_open = !this.advanced_open;
-                                    this.adv_anim_epoch = this.adv_anim_epoch.wrapping_add(1);
                                     cx.notify();
                                 }),
                             )),
@@ -2276,7 +2274,6 @@ impl HomeView {
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             this.advanced_open = !this.advanced_open;
-                                            this.adv_anim_epoch = this.adv_anim_epoch.wrapping_add(1);
                                             cx.notify();
                                         }),
                                     )),
@@ -2343,9 +2340,13 @@ impl HomeView {
                             ),
                     )
             })
-            .when(self.advanced_open, |panel| {
-                panel.child(self.render_advanced_panel(meta, palette, cx))
-            })
+            .child(
+                Collapsible::new()
+                    .motion_id("home-adv-panel")
+                    .open(self.advanced_open)
+                    .w_full()
+                    .content(self.render_advanced_panel(meta, palette, cx)),
+            )
             .with_animation(
                 ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
                 Animation::new(Duration::from_millis(220))
@@ -2762,12 +2763,6 @@ impl HomeView {
                             .child(tr_or(tr, "customArgsTxt", "Custom yt-dlp arguments")),
                     )
                     .child(Input::new(&self.custom_args_input).cleanable(true)),
-            )
-            .with_animation(
-                ElementId::NamedInteger("home-adv-panel".into(), self.adv_anim_epoch),
-                Animation::new(Duration::from_millis(180))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(6. * (1.0 - delta))),
             )
     }
 
