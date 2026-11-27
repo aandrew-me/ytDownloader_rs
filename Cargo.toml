@@ -18,6 +18,10 @@ thiserror = "2"
 [profile.dev.package."*"]
 debug = false
 
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
