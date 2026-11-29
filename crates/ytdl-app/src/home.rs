@@ -13,6 +13,7 @@ use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
     StyledExt as _, h_flex, v_flex,
@@ -3076,7 +3077,7 @@ impl HomeView {
                                         div()
                                             .w_full()
                                             .max_h(px(112.))
-                                            .overflow_y_scroll()
+                                            .overflow_y_scrollbar()
                                             .whitespace_normal()
                                             .text_xs()
                                             .text_color(red)

@@ -39,7 +39,8 @@ use gpui_kit::{
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use ytdl_core::binaries::{
-    download_ytdlp_for_channel_with_progress, find_system_yt_dlp, ytdlp_version,
+    auto_update_ytdlp, download_ytdlp_for_channel_with_progress, find_system_yt_dlp,
+    ytdlp_version,
 };
 use ytdl_core::config::acquire_single_instance_lock;
 use ytdl_core::logs::LogLevel;
@@ -181,6 +182,41 @@ impl MainShell {
         .detach();
     }
 
+    fn start_ytdlp_auto_update(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let binaries = state.read(cx).binaries.clone();
+        let channel = state.read(cx).config.ytdlp_channel.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = auto_update_ytdlp(&binaries, &channel);
+            let version = binaries.yt_dlp.as_deref().and_then(ytdlp_version);
+            (result, version)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, version) = task.await;
+            let _ = this.update(cx, |_, cx| {
+                state.update(cx, |st, _| {
+                    match result {
+                        Ok(message) => st.logs.push(
+                            LogLevel::Info,
+                            "binaries",
+                            format!("yt-dlp auto-update: {message}"),
+                        ),
+                        Err(error) => st.logs.push(
+                            LogLevel::Warn,
+                            "binaries",
+                            format!("yt-dlp auto-update check failed: {error}"),
+                        ),
+                    }
+                    if version.is_some() {
+                        st.ytdlp_version = version;
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn browse_ytdlp_fallback(&mut self, cx: &mut Context<Self>) {
         let prompt = self
             .state
@@ -316,6 +352,8 @@ impl MainShell {
         };
         if missing_ytdlp {
             shell.start_ytdlp_download(cx);
+        } else {
+            shell.start_ytdlp_auto_update(cx);
         }
         shell
     }

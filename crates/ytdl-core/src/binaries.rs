@@ -238,6 +238,59 @@ pub fn update_ytdlp(binaries: &BinaryPaths) -> Result<String, String> {
     }
 }
 
+/// Checks for and installs an update for the app-managed yt-dlp binary on its configured channel.
+/// System-installed binaries are left to their package manager.
+pub fn auto_update_ytdlp(binaries: &BinaryPaths, channel: &str) -> Result<String, String> {
+    let Some(path) = binaries.yt_dlp.as_deref() else {
+        return Err("yt-dlp binary not found.".to_string());
+    };
+    let mut cmd;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = path;
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .into_iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .unwrap_or("brew");
+        cmd = std::process::Command::new(brew);
+        cmd.args(["upgrade", "yt-dlp"]);
+        let _ = channel;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(managed_dir) = home_dir().map(|home| home.join(".ytDownloader")) else {
+            return Ok("Skipped yt-dlp auto-update: home directory is unavailable.".into());
+        };
+        if !path.starts_with(&managed_dir) {
+            return Ok("Skipped yt-dlp auto-update for a system or user-managed binary.".into());
+        }
+        cmd = std::process::Command::new(path);
+        cmd.args(["--update-to", channel]);
+    }
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to check yt-dlp updates: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let combined = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (true, true) => format!("yt-dlp exited with {}", out.status),
+    };
+    if out.status.success() {
+        Ok(combined)
+    } else {
+        Err(combined)
+    }
+}
+
 /// Returns the official release URL and target `~/.ytDownloader` binary path for `yt-dlp` on the given channel (`"nightly"`, `"stable"`, `"master"`).
 pub fn ytdlp_download_target_for_channel(channel: &str) -> Option<(&'static str, PathBuf)> {
     let dir = home_dir()?.join(".ytDownloader");
