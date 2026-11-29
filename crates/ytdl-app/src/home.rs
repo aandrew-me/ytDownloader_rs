@@ -3072,7 +3072,16 @@ impl HomeView {
                                     )
                                 })
                                 .when_some(failed_msg, |card, msg| {
-                                    card.child(div().text_xs().text_color(red).child(msg))
+                                    card.child(
+                                        div()
+                                            .w_full()
+                                            .max_h(px(112.))
+                                            .overflow_y_scroll()
+                                            .whitespace_normal()
+                                            .text_xs()
+                                            .text_color(red)
+                                            .child(msg),
+                                    )
                                 }),
                         )
                 }))
