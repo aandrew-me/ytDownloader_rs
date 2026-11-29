@@ -276,6 +276,7 @@ pub struct HomeView {
     show_error_details: bool,
     loaded_meta: Option<VideoMetadata>,
     meta_anim_epoch: u64,
+    meta_closing: bool,
     format_selection: FormatSelection,
     subtitle_options: Vec<SubtitleOption>,
     subtitles_badge: usize,
@@ -467,6 +468,7 @@ impl HomeView {
             show_error_details: false,
             loaded_meta: None,
             meta_anim_epoch: 0,
+            meta_closing: false,
             format_selection: FormatSelection::default(),
             subtitle_options: Vec::new(),
             subtitles_badge: 0,
@@ -573,6 +575,7 @@ impl HomeView {
 
     fn start_fetch(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.is_fetching = true;
+        self.meta_closing = false;
         self.error_message = None;
         self.show_error_details = false;
         self.loaded_meta = None;
@@ -670,6 +673,7 @@ impl HomeView {
         self.subtitle_options = sub_opts;
 
         self.loaded_meta = Some(meta);
+        self.meta_closing = false;
         self.meta_anim_epoch = self.meta_anim_epoch.wrapping_add(1);
         self.rebuild_format_selectors(window, cx);
     }
@@ -1750,7 +1754,7 @@ impl HomeView {
                         div()
                             .id("paste-url-hero")
                             .test_support()
-                            .cursor_pointer()
+                            .when(!self.is_fetching, |hero| hero.cursor_pointer())
                             .px_7()
                             .py_3()
                             .rounded(px(16.))
@@ -1761,12 +1765,15 @@ impl HomeView {
                                 linear_color_stop(hsla(0x34d399), 0.),
                                 linear_color_stop(hsla(0x059669), 1.),
                             ))
-                            .hover(|s| {
-                                s.bg(linear_gradient(
-                                    135.,
-                                    linear_color_stop(green, 0.),
-                                    linear_color_stop(green_dark, 1.),
-                                ))
+                            .when(self.is_fetching, |hero| hero.bg(box_main))
+                            .when(!self.is_fetching, |hero| {
+                                hero.hover(|s| {
+                                    s.bg(linear_gradient(
+                                        135.,
+                                        linear_color_stop(green, 0.),
+                                        linear_color_stop(green_dark, 1.),
+                                    ))
+                                })
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.is_fetching {
@@ -2030,14 +2037,15 @@ impl HomeView {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let white: Hsla = rgb(0xffffff).into();
+        let meta_closing = self.meta_closing;
 
         let has_video = !self.format_selection.video_options.is_empty();
         let has_audio = !self.format_selection.audio_options.is_empty();
 
         v_flex()
             .w_full()
-            .p_5()
-            .gap_4()
+            .p_6()
+            .gap_5()
             .rounded(px(15.))
             .border_1()
             .border_color(border)
@@ -2051,8 +2059,23 @@ impl HomeView {
                         .with_size(Size::XSmall)
                         .icon(IconName::Close)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.loaded_meta = None;
+                            if this.meta_closing {
+                                return;
+                            }
+                            this.meta_closing = true;
+                            this.meta_anim_epoch = this.meta_anim_epoch.wrapping_add(1);
                             cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(220))
+                                    .await;
+                                let _ = this.update(cx, |view, cx| {
+                                    view.loaded_meta = None;
+                                    view.meta_closing = false;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         })),
                 ),
             )
@@ -2290,18 +2313,20 @@ impl HomeView {
                             .bg(box_toggle)
                             .child(
                                 div()
+                                    .w_full()
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(fg)
+                                    .text_center()
                                     .child(tr_or(tr, "extractAudio", "Extract Audio")),
                             )
                             .child(
-                                h_flex()
+                                v_flex()
                                     .w_full()
-                                    .gap_3()
+                                    .gap_2()
                                     .child(
                                         v_flex()
-                                            .flex_1()
+                                            .w_full()
                                             .gap_1()
                                             .child(
                                                 div()
@@ -2313,7 +2338,7 @@ impl HomeView {
                                     )
                                     .child(
                                         v_flex()
-                                            .flex_1()
+                                            .w_full()
                                             .gap_1()
                                             .child(
                                                 div()
@@ -2325,7 +2350,7 @@ impl HomeView {
                                     ),
                             )
                             .child(
-                                h_flex().justify_end().child(action_pill_btn(
+                                h_flex().w_full().justify_center().child(action_pill_btn(
                                     "extract-audio-btn",
                                     tr_or(tr, "extract", "Extract"),
                                     AppIcon::DownloadCloud,
@@ -2351,7 +2376,11 @@ impl HomeView {
                 ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
                 Animation::new(Duration::from_millis(220))
                     .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(8. * (1.0 - delta))),
+                move |el, delta| {
+                    let progress = if meta_closing { 1.0 - delta } else { delta };
+                    el.opacity(0.2 + 0.8 * progress)
+                        .mt(px(8. * (1.0 - progress)))
+                },
             )
     }
 
