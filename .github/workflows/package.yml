@@ -2,6 +2,27 @@ name: Package desktop app
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_x64:
+        description: Windows x64
+        type: boolean
+        default: true
+      linux_x64:
+        description: Linux x64
+        type: boolean
+        default: true
+      linux_arm64:
+        description: Linux ARM64
+        type: boolean
+        default: true
+      macos_arm64:
+        description: macOS ARM64
+        type: boolean
+        default: true
+      macos_x64:
+        description: macOS x64
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
@@ -16,28 +37,35 @@ jobs:
         include:
           - target: windows-x64
             os: windows-latest
+            dispatch_input: windows_x64
           - target: linux-x64
             os: ubuntu-24.04
+            dispatch_input: linux_x64
           - target: linux-arm64
             os: ubuntu-24.04-arm
+            dispatch_input: linux_arm64
           - target: macos-arm64
             os: macos-latest
+            dispatch_input: macos_arm64
           - target: macos-x64
             os: macos-15-intel
+            dispatch_input: macos_x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
 
       - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
 
       - name: Install Linux build dependencies
-        if: startsWith(matrix.target, 'linux-')
+        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
 
       - name: Download Windows tools
-        if: matrix.target == 'windows-x64'
+        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && matrix.target == 'windows-x64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -49,7 +77,7 @@ jobs:
           Copy-Item 'ffmpeg_win64/*' "$bin/ffmpeg/bin" -Recurse -Force
 
       - name: Download Linux tools
-        if: startsWith(matrix.target, 'linux-')
+        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
         shell: bash
         run: |
           set -euo pipefail
@@ -66,7 +94,7 @@ jobs:
           patchelf --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
 
       - name: Download macOS tools
-        if: startsWith(matrix.target, 'macos-')
+        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'macos-')
         shell: bash
         run: |
           set -euo pipefail
@@ -81,9 +109,11 @@ jobs:
           done
 
       - name: Build Rust app
+        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
         run: cargo build --release -p ytdl-app
 
       - name: Assemble portable package
+        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
         shell: bash
         run: |
           set -euo pipefail
@@ -95,7 +125,26 @@ jobs:
           cd dist
           if [[ '${{ matrix.target }}' == windows-* ]]; then 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}"; else tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}"; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
         with:
           name: ${{ matrix.target }}
           path: dist/${{ matrix.target }}.*
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: '*'
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "$GITHUB_REF_NAME"
