@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex,
+    Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex,
 };
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
@@ -252,6 +252,7 @@ impl SearchView {
                             .icon(IconName::Copy)
                             .label(copy_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()));
                                 let msg = tr_or(
                                     &this.state.read(cx).translations,
@@ -269,13 +270,11 @@ impl SearchView {
 
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, title, search_label, searching_label, no_results_label) = {
+        let (palette, searching_label, no_results_label) = {
             let st = self.state.read(cx);
             let tr = &st.translations;
             (
                 *palette_for(&st.config.theme),
-                tr_or(tr, "youtubeSearch", "YouTube Search").to_string(),
-                tr_or(tr, "searchButton", "Search").to_string(),
                 tr_or(tr, "searching", "Searching...").to_string(),
                 tr_or(tr, "noResultsFound", "No results found").to_string(),
             )
@@ -283,7 +282,6 @@ impl Render for SearchView {
 
         let bg = hsla(palette.background);
         let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let green = hsla(palette.green_btn);
@@ -310,48 +308,40 @@ impl Render for SearchView {
                     .child(
                         h_flex_dir(cx)
                             .w_full()
+                            .max_w(px(650.))
+                            .mx_auto()
+                            .h(px(64.))
+                            .px(px(4.))
                             .items_center()
-                            .justify_between()
-                            .child(div().text_lg().font_semibold().child(title))
-                            .when(!self.results.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(px(6.))
-                                        .bg(box_main)
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(format!("{} results", self.results.len())),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .items_center()
-                            .gap_2p5()
+                            .gap_2()
+                            .rounded(px(999.))
+                            .border_2()
+                            .border_color(hsla(palette.blue_btn).opacity(0.32))
+                            .bg(box_main)
                             .child(
                                 div()
-                                    .flex_1()
-                                    .child(
-                                        Input::new(&self.query_input)
-                                            .cleanable(true)
-                                            .prefix(IconName::Search),
-                                    ),
+                                    .id("yt-search-submit")
+                                    .w(px(56.))
+                                    .h(px(56.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(999.))
+                                    .bg(hsla(palette.blue_btn))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
+                                    .child(Icon::new(IconName::Search).size(px(24.)).text_color(white())),
                             )
                             .child(
-                                Button::new("yt-search-submit")
-                                    .primary()
-                                    .with_size(Size::Medium)
-                                    .icon(IconName::Search)
-                                    .label(search_label)
-                                    .disabled(self.is_searching)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_search(cx);
-                                    })),
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.query_input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .h(px(60.))
+                                        .text_size(px(20.)),
+                                ),
                             ),
                     )
                     .when_some(self.toast.as_ref(), |col, msg| {
