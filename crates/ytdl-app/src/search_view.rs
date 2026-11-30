@@ -310,6 +310,7 @@ impl Render for SearchView {
                             .w_full()
                             .max_w(px(650.))
                             .mx_auto()
+                            .mt(px(16.))
                             .h(px(64.))
                             .px(px(4.))
                             .items_center()
@@ -414,12 +415,19 @@ impl Render for SearchView {
                                         .gap_2()
                                         .py_10()
                                         .text_color(muted)
+                                        .when(!self.has_searched, |col| {
+                                            col.text_color(muted.opacity(0.5))
+                                        })
                                         .child(Icon::new(LucideIcon::Search).size(px(44.)))
                                         .child(
                                             div()
                                                 .text_base()
                                                 .font_semibold()
-                                                .text_color(fg)
+                                                .text_color(if self.has_searched {
+                                                    fg
+                                                } else {
+                                                    fg.opacity(0.68)
+                                                })
                                                 .child(if self.has_searched {
                                                     no_results_label
                                                 } else {
