@@ -11,6 +11,7 @@ mod logs_view;
 mod playlist_view;
 mod prefs_view;
 mod search_view;
+mod sidebar;
 mod smooth_scroll;
 mod themes;
 mod tray;
@@ -28,14 +29,13 @@ use assets::{AppAssets, AppIcon, register_app_fonts};
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Bounds, Context, ElementId, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use ytdl_core::binaries::{
@@ -51,6 +51,7 @@ use logs_view::LogsView;
 use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
 use search_view::{SearchEvent, SearchView};
+use sidebar::app_sidebar;
 use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
@@ -86,6 +87,7 @@ struct MainShell {
     state: Entity<AppState>,
     active_page: NavPage,
     nav_anim_epoch: u64,
+    sidebar_anim_epoch: u64,
     home: Entity<HomeView>,
     search_view: Entity<SearchView>,
     playlist_view: Entity<PlaylistView>,
@@ -338,6 +340,7 @@ impl MainShell {
             state,
             active_page: NavPage::Home,
             nav_anim_epoch: 0,
+            sidebar_anim_epoch: 0,
             home,
             search_view,
             playlist_view,
@@ -413,129 +416,45 @@ impl Render for MainShell {
         let logs_label = st.translations.t("logs").to_string();
         let prefs_label = st.translations.t("preferences").to_string();
         let about_label = st.translations.t("about").to_string();
-        let menu = if collapsed {
-            SidebarMenu::new().gap_5()
-        } else {
-            SidebarMenu::new().gap_3()
+        let nav_items = [
+            (home_label, AppIcon::NavHome, NavPage::Home),
+            (search_label, AppIcon::NavSearch, NavPage::Search),
+            (playlist_label, AppIcon::NavPlaylist, NavPage::Playlist),
+            (compressor_label, AppIcon::NavCompressor, NavPage::Compressor),
+            (history_label, AppIcon::NavHistory, NavPage::History),
+            (prefs_label, AppIcon::NavPreferences, NavPage::Preferences),
+            (logs_label, AppIcon::NavLogs, NavPage::Logs),
+            (about_label, AppIcon::NavAbout, NavPage::About),
+        ];
+        let mut menu = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .when(collapsed, |menu| menu.items_center());
+        for (label, icon, page) in nav_items {
+            let active = self.active_page == page;
+            let item = h_flex()
+                .id(format!("sidebar-{page:?}"))
+                .w_full()
+                .px(px(14.))
+                .py(px(10.))
+                .gap_3()
+                .items_center()
+                .rounded(px(10.))
+                .cursor_pointer()
+                .when(active, |item| item.bg(theme.sidebar_accent).text_color(theme.sidebar_foreground))
+                .when(!active, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
+                .when(collapsed, |item| item.w(px(44.)).h(px(44.)).p_0().justify_center())
+                .child(Icon::new(icon).size_5())
+                .when(!collapsed, |item| item.child(div().text_sm().font_medium().child(label)))
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
+            menu = menu.child(item);
         }
-            .child(
-                SidebarMenuItem::new(home_label)
-                    .icon(Icon::new(AppIcon::NavHome).size_5())
-                    .mt_2()
-                    .active(self.active_page == NavPage::Home)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Home, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Home, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(search_label)
-                    .icon(Icon::new(AppIcon::NavSearch).size_5())
-                    .active(self.active_page == NavPage::Search)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Search, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Search, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(playlist_label)
-                    .icon(Icon::new(AppIcon::NavPlaylist).size_5())
-                    .active(self.active_page == NavPage::Playlist)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Playlist, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Playlist, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(compressor_label)
-                    .icon(Icon::new(AppIcon::NavCompressor).size_5())
-                    .active(self.active_page == NavPage::Compressor)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Compressor, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Compressor, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(history_label)
-                    .icon(Icon::new(AppIcon::NavHistory).size_5())
-                    .active(self.active_page == NavPage::History)
-                    .font_medium()
-                    .when(self.active_page != NavPage::History, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::History, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(prefs_label)
-                    .icon(Icon::new(AppIcon::NavPreferences).size_5())
-                    .active(self.active_page == NavPage::Preferences)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Preferences, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Preferences, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(logs_label)
-                    .icon(Icon::new(AppIcon::NavLogs).size_5())
-                    .active(self.active_page == NavPage::Logs)
-                    .font_medium()
-                    .when(self.active_page != NavPage::Logs, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::Logs, window, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(about_label)
-                    .icon(Icon::new(AppIcon::NavAbout).size_5())
-                    .active(self.active_page == NavPage::About)
-                    .font_medium()
-                    .when(self.active_page != NavPage::About, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
-                    .py_3()
-                    .min_h_10()
-                    .when(collapsed, |item| item.px_5())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_page(NavPage::About, window, cx);
-                    })),
-            );
-
-        let sidebar = Sidebar::new("main-sidebar")
-            .collapsed(collapsed)
-            .header(
-                div().w_full().child(
+        let sidebar = app_sidebar(
+            collapsed,
+            self.sidebar_anim_epoch,
+            theme.sidebar,
+            theme.sidebar_border,
+            div().w_full().child(
                     h_flex_dir(cx)
                         .w_full()
                         .mt_2()
@@ -571,6 +490,7 @@ impl Render for MainShell {
                             Button::new("sidebar-collapse-btn")
                                 .ghost()
                                 .with_size(Size::Large)
+                                .cursor_pointer()
                                 .icon(
                                     Icon::new(if collapsed {
                                         AppIcon::SidebarOpen
@@ -585,20 +505,18 @@ impl Render for MainShell {
                                         st.config.sidebar_collapsed = !st.config.sidebar_collapsed;
                                         st.save();
                                     });
+                                    this.sidebar_anim_epoch = this.sidebar_anim_epoch.wrapping_add(1);
                                     cx.notify();
                                 })),
                         ),
                 ),
-            )
-            .child(menu)
-            .footer(
-                SidebarFooter::new().child(
+                menu,
                     v_flex()
                         .w_full()
                         .border_t_1()
                         .border_color(theme.sidebar_border)
-                        .pt_3()
-                        .gap_3()
+                        .pt(px(15.))
+                        .gap(px(8.))
                         .when(!collapsed, |col| {
                             col.child(
                                 v_flex()
@@ -611,7 +529,11 @@ impl Render for MainShell {
                                             .font_semibold()
                                             .child(theme_hdr),
                                     )
-                                    .child(Select::new(&self.theme_select).with_size(Size::Small)),
+                                    .child(
+                                        Select::new(&self.theme_select)
+                                            .with_size(Size::Small)
+                                            .cursor_pointer(),
+                                    ),
                             )
                         })
                         .when(collapsed, |col| {
@@ -638,7 +560,6 @@ impl Render for MainShell {
                                     })),
                             )
                         }),
-                ),
             );
 
         let downloading = st.ytdlp_download_progress;
@@ -647,35 +568,7 @@ impl Render for MainShell {
         div().relative().size_full().text_start(cx).child(h_flex_dir(cx)
             .size_full()
             .bg(theme.background)
-            .child(if collapsed {
-                div()
-                    .relative()
-                    .h_full()
-                    .w(px(64.))
-                    .bg(theme.sidebar)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(8.))
-                            .child(sidebar),
-                    )
-                    .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(9.))
-                        .bg(theme.sidebar)
-                        .border_r_1()
-                        .border_color(theme.sidebar_border),
-                    )
-                    .into_any_element()
-            } else {
-                sidebar.into_any_element()
-            })
+            .child(sidebar)
             .child(
                 div()
                     .id("shell-content")
@@ -696,7 +589,7 @@ impl Render for MainShell {
                     })
                     .with_animation(
                         ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
-                        Animation::new(Duration::from_millis(200))
+                        Animation::new(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS))
                             .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                         |el, delta| el.opacity(0.2 + 0.8 * delta).pt(px(8. * (1.0 - delta))),
                     ),

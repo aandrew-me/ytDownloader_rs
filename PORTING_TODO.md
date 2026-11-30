@@ -3,7 +3,7 @@
 Tracks features present in the reference Electron app (`../ytDownloader`) that are not yet ported or are deferred in `ytdownloader_rust`.
 
 ## UI Polish
-- [ ] **App-specific sidebar** — Replace the generic `gpui-kit` sidebar with a focused app component for the header, eight navigation items, collapse toggle, and theme footer; expose the collapse width and animation duration.
+- [x] **App-specific sidebar** — Replace the generic `gpui-kit` sidebar with a focused app component for the header, eight navigation items, collapse toggle, and theme footer; expose the collapse width and animation duration.
 
 ## OS & Desktop Shell Integrations
 - [x] **System tray (`closeToTray`)** — Tray icon/menu (Open, Paste video link, Download playlist, Quit) and hide-to-tray on window close (`../ytDownloader/main.js`, `crates/ytdl-app/src/main.rs`).
