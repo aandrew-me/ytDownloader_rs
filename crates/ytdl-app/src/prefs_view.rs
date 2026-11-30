@@ -5,31 +5,31 @@
 //!
 //! A search bar filters visible settings across all tabs.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, IndexPath, Sizable as _, Size, StyledExt as _, v_flex,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    img, prelude::FluentBuilder as _, px, rgb,
+    Animation, AnimationExt as _, AppContext as _, Context, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use ytdl_core::binaries::{
     AppUpdateStatus, check_app_update, download_ytdlp_for_channel, update_ytdlp,
 };
 use ytdl_core::config::{
-    AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, extract_domains_from_netscape,
-    parse_proxy_url, user_data_dir,
+    AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
+    extract_domains_from_netscape, parse_proxy_url,
 };
 use ytdl_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
-use ytdl_core::ytdlp::reveal_in_file_manager;
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir, probe_binaries};
 use crate::smooth_scroll::SmoothScrollElement as _;
@@ -228,13 +228,6 @@ fn cookie_items(tr: &Translations) -> Vec<ChoiceItem> {
     ]
 }
 
-fn binary_source_items(tr: &Translations) -> Vec<ChoiceItem> {
-    vec![
-        choice("bundled", tr.t_or("appBundled", "App bundled")),
-        choice("system", tr.t_or("systemPath", "System (PATH)")),
-    ]
-}
-
 fn quality_items(tr: &Translations) -> Vec<ChoiceItem> {
     vec![
         choice("4320", "8K (4320p)"),
@@ -294,6 +287,7 @@ fn is_custom_proxy_mode(mode: &str) -> bool {
 pub struct PrefsView {
     state: Entity<AppState>,
     active_tab: PrefsTab,
+    tab_anim_epoch: u64,
 
     // Search
     search_input: Entity<InputState>,
@@ -310,8 +304,6 @@ pub struct PrefsView {
     proxy_mode_select: Entity<SelectState<Vec<ChoiceItem>>>,
     cookie_source_select: Entity<SelectState<Vec<ChoiceItem>>>,
     browser_select: Entity<SelectState<Vec<ChoiceItem>>>,
-    ytdlp_source_select: Entity<SelectState<Vec<ChoiceItem>>>,
-    ffmpeg_source_select: Entity<SelectState<Vec<ChoiceItem>>>,
 
     // Inputs
     proxy_host_input: Entity<InputState>,
@@ -339,6 +331,7 @@ pub struct PrefsView {
     // yt-dlp update / channel download & async binary probe
     updating_ytdlp: bool,
     reloading_binaries: bool,
+    binary_probe_epoch: u64,
     ytdlp_update_status: Option<(String, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -390,7 +383,6 @@ impl PrefsView {
             choice("vivaldi", "Vivaldi"),
             choice("opera", "Opera"),
         ];
-        let binary_source_items = binary_source_items(&tr);
 
         // ----- selects -----
         let theme_select = make_select(theme_items, &cfg.theme, window, cx);
@@ -416,12 +408,6 @@ impl PrefsView {
         let cookie_source_select =
             make_select(cookie_items(&tr), cookie_source_val, window, cx);
         let browser_select = make_select(browser_items, &cfg.browser, window, cx);
-        let ytdlp_src_val = if cfg.ytdlp_source == "system" { "system" } else { "bundled" };
-        let ffmpeg_src_val = if cfg.ffmpeg_source == "system" { "system" } else { "bundled" };
-        let ytdlp_source_select =
-            make_select(binary_source_items.clone(), ytdlp_src_val, window, cx);
-        let ffmpeg_source_select =
-            make_select(binary_source_items, ffmpeg_src_val, window, cx);
 
         // ----- text inputs -----
         let parsed_proxy = parse_proxy_url(&cfg.proxy);
@@ -454,7 +440,9 @@ impl PrefsView {
             s
         });
         let custom_args_input = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).placeholder("--sponsorblock-remove all");
+            let mut s = TextareaState::new(window, cx)
+                .auto_grow(4, usize::MAX)
+                .placeholder("--sponsorblock-remove all");
             if !cfg.custom_yt_dlp_args.is_empty() {
                 s.set_value(cfg.custom_yt_dlp_args.clone(), window, cx);
             }
@@ -655,30 +643,6 @@ impl PrefsView {
                 cx.notify();
             }
         }));
-        subs.push(cx.subscribe(
-            &ytdlp_source_select,
-            |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
-                if let SelectEvent::Confirm(Some(val)) = ev {
-                    this.state.update(cx, |st, _| {
-                        st.config.ytdlp_source = val.clone();
-                        st.save();
-                    });
-                    this.reload_binaries_async(cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe(
-            &ffmpeg_source_select,
-            |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
-                if let SelectEvent::Confirm(Some(val)) = ev {
-                    this.state.update(cx, |st, _| {
-                        st.config.ffmpeg_source = val.clone();
-                        st.save();
-                    });
-                    this.reload_binaries_async(cx);
-                }
-            },
-        ));
 
         for proxy_field in [
             &proxy_host_input,
@@ -771,6 +735,7 @@ impl PrefsView {
         let mut view = Self {
             state,
             active_tab: PrefsTab::General,
+            tab_anim_epoch: 0,
             search_input,
             search_query: String::new(),
             theme_select,
@@ -783,8 +748,6 @@ impl PrefsView {
             proxy_mode_select,
             cookie_source_select,
             browser_select,
-            ytdlp_source_select,
-            ffmpeg_source_select,
             proxy_host_input,
             proxy_port_input,
             proxy_user_input,
@@ -804,6 +767,7 @@ impl PrefsView {
             app_update_status: None,
             updating_ytdlp: false,
             reloading_binaries: false,
+            binary_probe_epoch: 0,
             ytdlp_update_status: None,
             _subscriptions: subs,
         };
@@ -846,6 +810,8 @@ impl PrefsView {
 
     fn reload_binaries_async(&mut self, cx: &mut Context<Self>) {
         self.reloading_binaries = true;
+        self.binary_probe_epoch = self.binary_probe_epoch.wrapping_add(1);
+        let epoch = self.binary_probe_epoch;
         cx.notify();
         let (ytdlp_source, ytdlp_path, ffmpeg_source) = {
             let cfg = &self.state.read(cx).config;
@@ -861,6 +827,9 @@ impl PrefsView {
         cx.spawn(async move |this, cx| {
             let probed = task.await;
             let _ = this.update(cx, |view, cx| {
+                if view.binary_probe_epoch != epoch {
+                    return;
+                }
                 view.reloading_binaries = false;
                 view.state.update(cx, |st, _| {
                     st.apply_probed_binaries(probed);
@@ -1207,11 +1176,6 @@ impl PrefsView {
             .update(cx, |s, cx| s.set_items(proxy_mode_items(tr), window, cx));
         self.cookie_source_select
             .update(cx, |s, cx| s.set_items(cookie_items(tr), window, cx));
-        let bin_items = binary_source_items(tr);
-        self.ytdlp_source_select
-            .update(cx, |s, cx| s.set_items(bin_items.clone(), window, cx));
-        self.ffmpeg_source_select
-            .update(cx, |s, cx| s.set_items(bin_items, window, cx));
     }
 
     fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
@@ -1435,10 +1399,7 @@ impl Render for PrefsView {
                     .unwrap_or_else(|| not_found.clone())
             };
             let js_runtime = st.binaries.js_runtime.clone();
-            let js_ver = st
-                .js_runtime_version
-                .clone()
-                .unwrap_or_else(|| "Node.js".to_string());
+            let js_ver = st.js_runtime_version.clone().unwrap_or_else(|| not_found.clone());
             (
                 st.config.clone(),
                 st.resolved_proxy.clone(),
@@ -1455,8 +1416,9 @@ impl Render for PrefsView {
         };
 
         let searching = !self.search_query.is_empty();
+        let animate_tab = !searching && self.tab_anim_epoch != 0;
         let inactive_fg = theme.muted_foreground;
-        let active_bg = theme.accent;
+        let active_fg = theme.primary;
         let border = theme.border;
 
         let tab_general = PrefsTab::General.label(&tr);
@@ -1487,10 +1449,13 @@ impl Render for PrefsView {
                             .gap_2()
                             .child(
                                 div()
-                                    .flex_1()
+                                    .w_full()
+                                    .max_w(rems(20.))
                                     .min_w_0()
                                     .child(
                                         Input::new(&self.search_input)
+                                            .rounded_full()
+                                            .bg(theme.secondary)
                                             .cleanable(true)
                                             .prefix(IconName::Search),
                                     ),
@@ -1500,7 +1465,7 @@ impl Render for PrefsView {
                         h_flex_dir(cx)
                             .w_full()
                             .gap_1()
-                            .pb_3()
+                            .flex_wrap()
                             .border_b_1()
                             .border_color(border)
                             .children(PrefsTab::ALL.map(|tab| {
@@ -1510,19 +1475,27 @@ impl Render for PrefsView {
                                     .test_support()
                                     .cursor_pointer()
                                     .px_3()
-                                    .py_1p5()
-                                    .rounded(theme.radius)
-                                    .text_sm()
+                                    .py_2()
+                                    .border_b_2()
+                                    .border_color(border.opacity(0.))
+                                    .text_base()
                                     .font_medium()
-                                    .when(is_active, |d| d.bg(active_bg).text_color(white()))
+                                    .when(is_active, |d| {
+                                        d.border_color(active_fg)
+                                            .text_color(active_fg)
+                                            .font_semibold()
+                                    })
                                     .when(!is_active, |d| {
                                         d.text_color(inactive_fg).hover(|s| s.bg(theme.secondary))
                                     })
                                     .when(searching, |d| d.opacity(0.5))
                                     .child(tab.label(&tr))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_tab = tab;
-                                        cx.notify();
+                                        if this.active_tab != tab {
+                                            this.active_tab = tab;
+                                            this.tab_anim_epoch = this.tab_anim_epoch.wrapping_add(1);
+                                            cx.notify();
+                                        }
                                     }))
                             })),
                     ),
@@ -1538,8 +1511,9 @@ impl Render for PrefsView {
                         v_flex()
                             .size_full()
                             .p_5()
-                            .pt_3()
-                            .gap_4()
+                            .pt_8()
+                            .items_center()
+                            .gap_5()
                             .smooth_y_scrollbar()
                             // ═══════════ General tab ═══════════
                             .when(self.show_tab(PrefsTab::General), |root| {
@@ -1559,59 +1533,79 @@ impl Render for PrefsView {
                                     dl_label,
                                 ) {
                                     rows.push(
-                                        setting_row(
-                                            dl_label,
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(format!("{dl_cur} {}", cfg.download_path)),
-                                            Button::new("pref-pick-dir")
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .icon(IconName::FolderOpen)
-                                                .label(dl_btn.to_string())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pick_download_folder(cx);
-                                                })),
-                                            cx,
-                                        )
-                                        .into_any_element(),
+                                        section_card(dl_label, cx)
+                                            .child(div().w_full().border_t_1().border_color(border))
+                                            .child(
+                                                setting_row(
+                                                    dl_cur.trim(),
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.muted_foreground)
+                                                        .font_family("JetBrains Mono")
+                                                        .whitespace_normal()
+                                                        .child(cfg.download_path.clone()),
+                                                    Button::new("pref-pick-dir")
+                                                        .success()
+                                                        .icon(IconName::FolderOpen)
+                                                        .label(dl_btn.to_string())
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.pick_download_folder(cx);
+                                                        })),
+                                                    cx,
+                                                ),
+                                            ),
                                     );
                                 }
 
-                                let cfg_dir = user_data_dir();
-                                let cfg_dir_label =
-                                    tr.t_or("configLocation", "Config files location");
-                                let cfg_dir_btn =
-                                    tr.t_or("openConfigFolder", "Open Config Folder");
+                                let config_label = tr.t_or("configLocation", "Config file location");
+                                let open_config_label = tr.t_or("openConfigFile", "Open Config File");
                                 if self.matches_search(
-                                    "config files folder directory settings path userData ytdownloader.json cookies",
-                                    cfg_dir_label,
+                                    "open config file folder directory settings path userData ytdownloader.json",
+                                    config_label,
                                 ) {
-                                    let dir_str = cfg_dir.display().to_string();
+                                    let path = config_file_path();
                                     rows.push(
                                         setting_row(
-                                            cfg_dir_label,
+                                            config_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
-                                                .child(dir_str),
-                                            div().id("pref-open-config-dir").test_support().child(
-                                                Button::new("pref-open-config-dir-btn")
+                                                .child(path.display().to_string()),
+                                            div().id("pref-open-config-file").test_support().child(
+                                                Button::new("pref-open-config-file-btn")
                                                     .outline()
                                                     .with_size(Size::Small)
-                                                    .icon(IconName::FolderOpen)
-                                                    .label(cfg_dir_btn.to_string())
-                                                    .on_click(move |_, _, _| {
-                                                        let _ = std::fs::create_dir_all(&cfg_dir);
-                                                        let _ = reveal_in_file_manager(&cfg_dir);
-                                                    }),
+                                                    .label(open_config_label.to_string())
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        let state = this.state.read(cx);
+                                                        let config = state.config.clone();
+                                                        let error_label = state.translations.t_or(
+                                                            "openConfigFileError",
+                                                            "Could not open the config file",
+                                                        ).to_string();
+                                                        let path = path.clone();
+                                                        let task = cx.background_executor().spawn(async move {
+                                                            config.ensure_file_at(&path)?;
+                                                            open::that_detached(&path)
+                                                        });
+                                                        cx.spawn_in(window, async move |_, cx| {
+                                                            if let Err(err) = task.await {
+                                                                let _ = cx.update(|window, cx| {
+                                                                    window.push_notification(
+                                                                        Notification::new()
+                                                                            .with_type(NotificationType::Error)
+                                                                            .title(error_label)
+                                                                            .message(err.to_string()),
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        }).detach();
+                                                    })),
                                             ),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1624,8 +1618,7 @@ impl Render for PrefsView {
                                             div(),
                                             div().w(px(220.)).child(Select::new(&self.locale_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1640,8 +1633,7 @@ impl Render for PrefsView {
                                             div(),
                                             div().w(px(220.)).child(Select::new(&self.theme_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1658,7 +1650,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             zoom_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .child(zoom_sub.to_string()),
                                             div()
@@ -1667,8 +1659,7 @@ impl Render for PrefsView {
                                                 .w(px(220.))
                                                 .child(Select::new(&self.zoom_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1688,8 +1679,7 @@ impl Render for PrefsView {
                                                 .w(px(120.))
                                                 .child(Input::new(&self.max_downloads_input)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1709,7 +1699,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             cf_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
                                                 .child(cf_desc.to_string()),
@@ -1717,8 +1707,7 @@ impl Render for PrefsView {
                                                 .w(px(120.))
                                                 .child(Input::new(&self.fragments_input)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1744,8 +1733,7 @@ impl Render for PrefsView {
                                                     )),
                                             ),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1763,7 +1751,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             auto_scroll_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
                                                 .child(auto_scroll_desc.to_string()),
@@ -1782,8 +1770,7 @@ impl Render for PrefsView {
                                                     )),
                                             ),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1801,7 +1788,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             hk_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
                                                 .child(hk_desc.to_string()),
@@ -1820,8 +1807,7 @@ impl Render for PrefsView {
                                                     )),
                                             ),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
 
                                     let shortcut_label = tr.t_or("customizeHotkey", "Shortcut");
@@ -1853,8 +1839,7 @@ impl Render for PrefsView {
                                                 .rounded(theme.radius)
                                                 .border_1()
                                                 .border_color(rec_border)
-                                                .bg(theme.background)
-                                                .text_xs()
+                                                .text_sm()
                                                 .font_medium()
                                                 .text_center()
                                                 .child(rec_text)
@@ -1869,8 +1854,7 @@ impl Render for PrefsView {
                                                     },
                                                 )),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -1899,7 +1883,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             auto_upd_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
                                                 .child(auto_upd_sub.to_string()),
@@ -1933,7 +1917,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             upd_ch_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .whitespace_normal()
                                                 .child(upd_ch_sub.to_string()),
@@ -1957,7 +1941,7 @@ impl Render for PrefsView {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_sm()
                                                     .text_color(if *is_err {
                                                         theme.danger
                                                     } else {
@@ -2005,7 +1989,7 @@ impl Render for PrefsView {
                                 let mut out = root;
                                 if !rows.is_empty() {
                                     let title = if searching { tab_general.as_str() } else { "" };
-                                    out = out.child(section_card(title, cx).children(rows));
+                                    out = out.child(setting_cards(title, rows, cx));
                                 }
                                 if !update_rows.is_empty() {
                                     out = out.child(
@@ -2034,8 +2018,7 @@ impl Render for PrefsView {
                                                 .w(px(220.))
                                                 .child(Select::new(&self.quality_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
                                 let vc_label =
@@ -2050,8 +2033,7 @@ impl Render for PrefsView {
                                             div(),
                                             div().w(px(220.)).child(Select::new(&self.codec_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
                                 let af_label =
@@ -2068,8 +2050,7 @@ impl Render for PrefsView {
                                                 .w(px(220.))
                                                 .child(Select::new(&self.audio_format_select)),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
                                 let smf_label = tr.t_or(
@@ -2096,8 +2077,7 @@ impl Render for PrefsView {
                                                     },
                                                 )),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
                                 let et_label = tr.t_or("embedThumbnail", "Embed thumbnail");
@@ -2121,8 +2101,7 @@ impl Render for PrefsView {
                                                     },
                                                 )),
                                             cx,
-                                        )
-                                        .into_any_element(),
+                                        ),
                                     );
                                 }
 
@@ -2130,7 +2109,7 @@ impl Render for PrefsView {
                                     root
                                 } else {
                                     let title = if searching { tab_media.as_str() } else { "" };
-                                    root.child(section_card(title, cx).children(rows))
+                                    root.child(setting_cards(title, rows, cx))
                                 }
                             })
                             // ═══════════ Advanced tab ═══════════
@@ -2200,7 +2179,7 @@ impl Render for PrefsView {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .font_semibold()
                                                     .text_color(theme.foreground)
                                                     .child(title),
@@ -2223,7 +2202,6 @@ impl Render for PrefsView {
                                             .p_3()
                                             .gap_2()
                                             .rounded(theme.radius)
-                                            .bg(theme.background)
                                             .border_1()
                                             .border_color(theme.border)
                                             .child(
@@ -2232,7 +2210,7 @@ impl Render for PrefsView {
                                                     .gap_1p5()
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .font_medium()
                                                             .text_color(theme.muted_foreground)
                                                             .child(tags_lbl.to_string()),
@@ -2256,12 +2234,11 @@ impl Render for PrefsView {
                                                                         .rounded(theme.radius)
                                                                         .border_1()
                                                                         .border_color(theme.border)
-                                                                        .bg(theme.secondary)
                                                                         .hover(|s| {
                                                                             s.bg(theme.accent)
                                                                                 .text_color(white())
                                                                         })
-                                                                        .text_xs()
+                                                                        .text_sm()
                                                                         .font_family(
                                                                             "JetBrains Mono",
                                                                         )
@@ -2286,7 +2263,7 @@ impl Render for PrefsView {
                                                     .gap_1p5()
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .font_medium()
                                                             .text_color(theme.muted_foreground)
                                                             .child(presets_lbl.to_string()),
@@ -2401,52 +2378,30 @@ impl Render for PrefsView {
                                 if show_cookie_src || show_browser || show_netscape {
                                     let mut card = section_card("", cx);
                                     if show_cookie_src {
-                                        card = card.child(
+                                        card = card.child(setting_row(
+                                            cookie_label,
                                             h_flex_dir(cx)
-                                                .w_full()
+                                                .flex_wrap()
                                                 .items_center()
-                                                .justify_between()
-                                                .gap_4()
-                                                .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_start(cx)
-                                                        .gap_0p5()
-                                                        .child(
-                                                            h_flex_dir(cx)
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .flex_wrap()
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .text_color(theme.foreground)
-                                                                        .child(
-                                                                            cookie_label
-                                                                                .to_string(),
-                                                                        ),
-                                                                )
-                                                                .child(learn_more_button(
-                                                                    "learn-more-cookies",
-                                                                    &learn_more_lbl,
-                                                                    URL_LEARN_MORE_COOKIES,
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(theme.muted_foreground)
-                                                                .whitespace_normal()
-                                                                .child(cookie_desc.to_string()),
-                                                        ),
-                                                )
+                                                .gap_x_2()
                                                 .child(
                                                     div()
-                                                        .w(px(220.))
-                                                        .child(Select::new(&self.cookie_source_select)),
-                                                ),
-                                        );
+                                                        .min_w_0()
+                                                        .text_sm()
+                                                        .text_color(theme.muted_foreground)
+                                                        .whitespace_normal()
+                                                        .child(cookie_desc.to_string()),
+                                                )
+                                                .child(learn_more_button(
+                                                    "learn-more-cookies",
+                                                    &learn_more_lbl,
+                                                    URL_LEARN_MORE_COOKIES,
+                                                )),
+                                            div()
+                                                .w(px(220.))
+                                                .child(Select::new(&self.cookie_source_select)),
+                                            cx,
+                                        ));
                                     }
                                     if show_browser {
                                         card = card.child(setting_row(
@@ -2482,7 +2437,6 @@ impl Render for PrefsView {
                                                     .rounded(theme.radius)
                                                     .border_1()
                                                     .border_color(theme.border)
-                                                    .bg(theme.background)
                                                     .child(
                                                         h_flex_dir(cx)
                                                             .w_full()
@@ -2493,7 +2447,7 @@ impl Render for PrefsView {
                                                                 div()
                                                                     .flex_1()
                                                                     .min_w_0()
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .font_medium()
                                                                     .text_color(
                                                                         if domains.is_empty() {
@@ -2547,7 +2501,7 @@ impl Render for PrefsView {
                                                         .gap_2()
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .text_base()
                                                                 .font_semibold()
                                                                 .text_color(theme.foreground)
                                                                 .child(netscape_label.to_string()),
@@ -2597,14 +2551,14 @@ impl Render for PrefsView {
                                     let mut card = section_card(proxy_label, cx)
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .child(proxy_desc.to_string()),
                                         )
                                         .child(setting_row(
                                             proxy_type_label,
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .child(proxy_type_desc.to_string()),
                                             div()
@@ -2618,7 +2572,7 @@ impl Render for PrefsView {
                                             sys_lbl,
                                             div(),
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .font_family("JetBrains Mono")
                                                 .text_color(theme.muted_foreground)
                                                 .child(
@@ -2643,10 +2597,8 @@ impl Render for PrefsView {
                                                 .id("pref-custom-proxy-fields")
                                                 .test_support()
                                                 .w_full()
-                                                .pt_2()
+                                                .p_3()
                                                 .gap_2()
-                                                .border_t_1()
-                                                .border_color(theme.border)
                                                 .child(
                                                     h_flex_dir(cx)
                                                         .w_full()
@@ -2662,7 +2614,7 @@ impl Render for PrefsView {
                                                                 .gap_1()
                                                                 .child(
                                                                     div()
-                                                                        .text_xs()
+                                                                        .text_sm()
                                                                         .text_color(
                                                                             theme.muted_foreground,
                                                                         )
@@ -2702,32 +2654,37 @@ impl Render for PrefsView {
                                     ca_label,
                                 ) {
                                     out = out.child(
-                                        section_card("", cx)
-                                            .child(
-                                                h_flex_dir(cx)
-                                                    .w_full()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_sm()
-                                                            .font_semibold()
-                                                            .text_color(theme.foreground)
-                                                            .child(ca_label.to_string()),
-                                                    )
-                                                    .child(learn_more_button(
-                                                        "learn-more-ytdlp-args",
-                                                        &learn_more_lbl,
-                                                        URL_LEARN_MORE_YTDLP_ARGS,
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .h(px(84.))
-                                                    .child(Textarea::new(&self.custom_args_input)),
-                                            ),
+                                        section_card("", cx).child(
+                                            v_flex()
+                                                .p_3()
+                                                .gap_2()
+                                                .child(
+                                                    h_flex_dir(cx)
+                                                        .w_full()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .text_base()
+                                                                .font_semibold()
+                                                                .text_color(theme.foreground)
+                                                                .child(ca_label.to_string()),
+                                                        )
+                                                        .child(learn_more_button(
+                                                            "learn-more-ytdlp-args",
+                                                            &learn_more_lbl,
+                                                            URL_LEARN_MORE_YTDLP_ARGS,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("pref-custom-ytdlp-args")
+                                                        .test_support()
+                                                        .w_full()
+                                                        .child(Textarea::new(&self.custom_args_input)),
+                                                ),
+                                        ),
                                     );
                                 }
 
@@ -2736,17 +2693,14 @@ impl Render for PrefsView {
                             // ═══════════ Dependencies tab ═══════════
                             .when(self.show_tab(PrefsTab::Dependencies), |root| {
                                 let mut out = root;
-                                let dep_src_lbl = tr.t_or("dependencySource", "Source");
                                 let path_lbl = tr.t_or("path", "Path:");
-
-                                // 1. yt-dlp card
+                                let active_lbl = tr.t_or("active", "Active");
                                 let ytdlp_sub =
                                     tr.t_or("ytdlpSubtitle", "Video & audio download engine");
                                 if self.matches_search(
                                     "yt-dlp source channel nightly stable master version binary bundled system path update install download",
                                     ytdlp_sub,
                                 ) {
-                                    let locate_lbl = tr.t_or("locateBinary", "Browse for yt-dlp...");
                                     let update_lbl = if self.updating_ytdlp {
                                         tr.t_or("checking", "Checking...")
                                     } else if has_ytdlp {
@@ -2754,171 +2708,87 @@ impl Render for PrefsView {
                                     } else {
                                         tr.t_or("download", "Download")
                                     };
-                                    let channel_hdr = tr.t_or("ytDlpChannel", "Channel");
-                                    let active_lbl = tr.t_or("active", "Active");
-
                                     let mut card = section_card(if searching { &tab_deps } else { "" }, cx)
+                                        .p_6()
                                         .child(dep_card_header(
                                             Some("images/yt-dlp.png"),
                                             "yt-dlp",
-                                            &yt_ver,
+                                            Some(&yt_ver),
                                             ytdlp_sub,
                                             cx,
                                         ))
-                                        .child(setting_row(
-                                            dep_src_lbl,
-                                            div(),
+                                        .child(dep_binary_source(
+                                            "ytdlp",
+                                            &cfg.ytdlp_source,
+                                            |cfg| &mut cfg.ytdlp_source,
+                                            &tr,
+                                            cx,
+                                        ));
+                                    if cfg.ytdlp_source != "system" {
+                                        card = card.child(
+                                            v_flex()
+                                                .gap_2()
+                                                .child(dep_label(tr.t_or("ytDlpChannel", "Channel"), cx))
+                                                .children(YTDLP_CHANNELS.iter().map(
+                                                    |&(id, lbl_k, lbl_fb, desc_k, desc_fb)| {
+                                                        dep_choice(
+                                                            tr.t_or(lbl_k, lbl_fb),
+                                                            tr.t_or(desc_k, desc_fb),
+                                                            (cfg.ytdlp_channel == id)
+                                                                .then_some(active_lbl),
+                                                            cx,
+                                                        )
+                                                        .id(SharedString::from(format!(
+                                                            "pref-ytdlp-channel-{id}"
+                                                        )))
+                                                        .test_support()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.border_color(theme.primary))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.switch_ytdlp_channel(id, cx);
+                                                        }))
+                                                    },
+                                                )),
+                                        );
+                                    }
+                                    let status = self.ytdlp_update_status.as_ref().map(|(msg, is_err)| {
+                                        div()
+                                            .text_sm()
+                                            .text_color(if *is_err { theme.danger } else { theme.success })
+                                            .whitespace_normal()
+                                            .child(msg.clone())
+                                    });
+                                    out = out.child(
+                                        card.child(
                                             h_flex_dir(cx)
                                                 .gap_2()
                                                 .flex_wrap()
                                                 .child(
-                                                    div()
-                                                        .w(px(200.))
-                                                        .child(Select::new(&self.ytdlp_source_select)),
-                                                )
-                                                .child(
                                                     Button::new("pref-pick-ytdlp")
                                                         .outline()
                                                         .with_size(Size::Small)
-                                                        .label(locate_lbl.to_string())
+                                                        .label(tr.t_or("locateBinary", "Browse for yt-dlp...").to_string())
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pick_ytdlp_binary(cx);
                                                         })),
                                                 )
                                                 .child(
                                                     Button::new("pref-update-ytdlp")
-                                                        .outline()
+                                                        .primary()
                                                         .with_size(Size::Small)
                                                         .label(update_lbl.to_string())
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.run_ytdlp_update(cx);
                                                         })),
                                                 ),
-                                            cx,
-                                        ));
-
-                                    if cfg.ytdlp_source != "system" {
-                                        card = card.child(
-                                            v_flex()
-                                                .w_full()
-                                                .pt_2()
-                                                .gap_1p5()
-                                                .border_t_1()
-                                                .border_color(theme.border)
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .text_color(theme.muted_foreground)
-                                                        .child(channel_hdr.to_string()),
-                                                )
-                                                .children(YTDLP_CHANNELS.iter().map(
-                                                    |&(id, lbl_k, lbl_fb, desc_k, desc_fb)| {
-                                                        let selected = cfg.ytdlp_channel == id;
-                                                        let lbl = tr.t_or(lbl_k, lbl_fb);
-                                                        let desc = tr.t_or(desc_k, desc_fb);
-                                                        h_flex_dir(cx)
-                                                            .id(SharedString::from(format!(
-                                                                "pref-ytdlp-channel-{id}"
-                                                            )))
-                                                            .test_support()
-                                                            .cursor_pointer()
-                                                            .w_full()
-                                                            .p_2p5()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_3()
-                                                            .rounded(theme.radius)
-                                                            .border_1()
-                                                            .border_color(if selected {
-                                                                theme.primary
-                                                            } else {
-                                                                theme.border
-                                                            })
-                                                            .bg(if selected {
-                                                                theme.accent.opacity(0.2)
-                                                            } else {
-                                                                theme.background
-                                                            })
-                                                            .hover(|s| s.bg(theme.background))
-                                                            .child(
-                                                                v_flex()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .text_start(cx)
-                                                                    .gap_0p5()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .font_medium()
-                                                                            .child(lbl.to_string()),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(
-                                                                                theme
-                                                                                    .muted_foreground,
-                                                                            )
-                                                                            .whitespace_normal()
-                                                                            .child(
-                                                                                desc.to_string(),
-                                                                            ),
-                                                                    ),
-                                                            )
-                                                            .when(selected, |row| {
-                                                                row.child(
-                                                                    div()
-                                                                        .px_2()
-                                                                        .py_0p5()
-                                                                        .rounded(theme.radius)
-                                                                        .bg(theme.primary)
-                                                                        .text_color(white())
-                                                                        .text_xs()
-                                                                        .font_semibold()
-                                                                        .child(
-                                                                            active_lbl.to_string(),
-                                                                        ),
-                                                                )
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.switch_ytdlp_channel(
-                                                                        id, cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                    },
-                                                )),
-                                        );
-                                    }
-
-                                    if let Some((msg, is_err)) = &self.ytdlp_update_status {
-                                        card = card.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(if *is_err {
-                                                    theme.danger
-                                                } else {
-                                                    theme.success
-                                                })
-                                                .whitespace_normal()
-                                                .child(msg.clone()),
-                                        );
-                                    }
-
-                                    card = card.child(dep_card_footer(
-                                        path_lbl,
-                                        &yt_path,
-                                        "pref-link-ytdlp-github",
-                                        "yt-dlp/yt-dlp",
-                                        URL_YTDLP_GITHUB,
-                                        cx,
-                                    ));
-                                    out = out.child(card);
+                                        )
+                                        .children(status)
+                                        .child(dep_footer(path_lbl, &yt_path, Some((
+                                            "pref-link-ytdlp-github", "yt-dlp/yt-dlp", URL_YTDLP_GITHUB,
+                                        )), cx)),
+                                    );
                                 }
 
-                                // 2. ffmpeg & ffprobe card
                                 let ffmpeg_sub = tr.t_or(
                                     "ffmpegSubtitle",
                                     "Media converter, multiplexer & stream prober",
@@ -2927,58 +2797,53 @@ impl Render for PrefsView {
                                     "ffmpeg ffprobe source binary bundled system path media converter version",
                                     ffmpeg_sub,
                                 ) {
-                                    let ff_ver_lbl =
-                                        tr.t_or("ffmpegVersionLabel", "ffmpeg version");
-                                    let fp_ver_lbl =
-                                        tr.t_or("ffprobeVersionLabel", "ffprobe version");
-                                    let card = section_card("", cx)
-                                        .child(dep_card_header(
-                                            Some("images/ffmpeg.png"),
-                                            "ffmpeg & ffprobe",
-                                            &ff_ver,
-                                            ffmpeg_sub,
-                                            cx,
-                                        ))
-                                        .child(setting_row(
-                                            dep_src_lbl,
-                                            div(),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.ffmpeg_source_select)),
-                                            cx,
-                                        ))
-                                        .child(setting_row(
-                                            ff_ver_lbl,
-                                            div(),
-                                            div()
-                                                .text_xs()
-                                                .font_family("JetBrains Mono")
-                                                .text_color(theme.muted_foreground)
-                                                .child(ff_ver),
-                                            cx,
-                                        ))
-                                        .child(setting_row(
-                                            fp_ver_lbl,
-                                            div(),
-                                            div()
-                                                .text_xs()
-                                                .font_family("JetBrains Mono")
-                                                .text_color(theme.muted_foreground)
-                                                .child(fp_ver),
-                                            cx,
-                                        ))
-                                        .child(dep_card_footer(
-                                            path_lbl,
-                                            &ff_path,
-                                            "pref-link-ffmpeg-web",
-                                            "ffmpeg.org",
-                                            URL_FFMPEG_WEBSITE,
-                                            cx,
-                                        ));
-                                    out = out.child(card);
+                                    out = out.child(
+                                        section_card("", cx)
+                                            .p_6()
+                                            .child(dep_card_header(
+                                                Some("images/ffmpeg.png"),
+                                                "ffmpeg & ffprobe",
+                                                None,
+                                                ffmpeg_sub,
+                                                cx,
+                                            ))
+                                            .child(dep_binary_source(
+                                                "ffmpeg",
+                                                &cfg.ffmpeg_source,
+                                                |cfg| &mut cfg.ffmpeg_source,
+                                                &tr,
+                                                cx,
+                                            ))
+                                            .child(
+                                                v_flex()
+                                                    .rounded(theme.radius_lg)
+                                                    .bg(theme.muted)
+                                                    .p_4()
+                                                    .gap_2()
+                                                    .children([
+                                                        (tr.t_or("ffmpegVersionLabel", "ffmpeg version"), &ff_ver),
+                                                        (tr.t_or("ffprobeVersionLabel", "ffprobe version"), &fp_ver),
+                                                    ].map(|(label, version)| {
+                                                        h_flex_dir(cx)
+                                                            .justify_between()
+                                                            .flex_wrap()
+                                                            .gap_x_4()
+                                                            .child(div().text_sm()
+                                                                .text_color(theme.muted_foreground)
+                                                                .child(label.to_string()))
+                                                            .child(div().min_w_0().text_sm()
+                                                                .font_family("JetBrains Mono")
+                                                                .font_semibold()
+                                                                .whitespace_normal()
+                                                                .child(version.clone()))
+                                                    })),
+                                            )
+                                            .child(dep_footer(path_lbl, &ff_path, Some((
+                                                "pref-link-ffmpeg-web", "ffmpeg.org", URL_FFMPEG_WEBSITE,
+                                            )), cx)),
+                                    );
                                 }
 
-                                // 3. JS Runtime card
                                 let js_hdr = tr.t_or("jsRuntime", "JS Runtime");
                                 let js_sub = tr.t_or(
                                     "jsRuntimeSubtitle",
@@ -2988,77 +2853,62 @@ impl Render for PrefsView {
                                     "js runtime node deno javascript extractor",
                                     &format!("{js_hdr} {js_sub}"),
                                 ) {
-                                    let js_src =
-                                        tr.t_or("appBundledNode", "App bundled (Node.js)");
-                                    let js_desc = tr.t_or(
-                                        "builtinRuntimeDesc",
-                                        "Built-in runtime environment",
-                                    );
-                                    let active_lbl = tr.t_or("active", "Active");
-                                    let runtime_title = if js_runtime
-                                        .as_deref()
-                                        .is_some_and(|s| s.starts_with("deno:"))
-                                    {
-                                        "Deno"
+                                    let deno = js_runtime.as_deref().is_some_and(|s| s.starts_with("deno:"));
+                                    let runtime = if deno { "Deno" } else { "Node.js" };
+                                    let source = if js_runtime.is_none() {
+                                        tr.t_or("notFound", "Not found")
+                                    } else if deno {
+                                        runtime
                                     } else {
-                                        "Node.js"
+                                        tr.t_or("appBundledNode", "App bundled (Node.js)")
                                     };
-                                    let mut card = section_card("", cx)
-                                        .id("pref-js-runtime-card")
-                                        .test_support()
-                                        .child(dep_card_header(
-                                            None,
-                                            js_hdr,
-                                            &js_ver,
-                                            js_sub,
-                                            cx,
-                                        ))
-                                        .child(setting_row(
-                                            dep_src_lbl,
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(js_desc.to_string()),
-                                            h_flex_dir(cx)
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .child(format!("{runtime_title} • {js_src}")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded(theme.radius)
-                                                        .bg(theme.primary)
-                                                        .text_color(white())
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .child(active_lbl.to_string()),
-                                                ),
-                                            cx,
-                                        ));
-                                    if let Some(rt_path) = js_runtime {
-                                        card = card.child(
-                                            div()
-                                                .pt_2()
-                                                .border_t_1()
-                                                .border_color(theme.border)
-                                                .text_xs()
-                                                .font_family("JetBrains Mono")
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(format!("{path_lbl} {rt_path}")),
-                                        );
-                                    }
-                                    out = out.child(card);
+                                    out = out.child(
+                                        section_card("", cx)
+                                            .p_6()
+                                            .id("pref-js-runtime-card")
+                                            .test_support()
+                                            .child(dep_card_header(None, js_hdr, Some(&js_ver), js_sub, cx))
+                                            .child(
+                                                v_flex()
+                                                    .gap_1()
+                                                    .child(dep_label(tr.t_or("dependencySource", "Source"), cx))
+                                                    .child(
+                                                        h_flex_dir(cx)
+                                                            .p_1()
+                                                            .bg(theme.muted)
+                                                            .rounded(theme.radius_lg)
+                                                            .child(
+                                                                div().w_full().py_2().text_center()
+                                                                    .rounded(theme.radius)
+                                                                    .border_1().border_color(theme.primary.opacity(0.65))
+                                                                    .bg(theme.primary.opacity(0.16))
+                                                                    .text_color(theme.foreground)
+                                                                    .font_semibold()
+                                                                    .child(source.to_string()),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(dep_choice(
+                                                runtime,
+                                                tr.t_or("builtinRuntimeDesc", "Built-in runtime environment"),
+                                                js_runtime.as_ref().map(|_| active_lbl),
+                                                cx,
+                                            ))
+                                            .children(js_runtime.as_deref().map(|path| {
+                                                dep_footer(path_lbl, path, None, cx)
+                                            })),
+                                    );
                                 }
-
                                 out
-                            }),
+                            })
+                            .with_animation(
+                                ElementId::NamedInteger("prefs-tab-fade".into(), self.tab_anim_epoch),
+                                Animation::new(Duration::from_millis(180))
+                                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                                move |content, t| {
+                                    content.when(animate_tab, |el| el.opacity(0.35 + 0.65 * t))
+                                },
+                            ),
                     ),
             )
     }
@@ -3085,8 +2935,9 @@ fn section_card(title: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
     let theme = cx.theme();
     let card = v_flex()
         .w_full()
+        .max_w(rems(56.25))
         .p_4()
-        .gap_3()
+        .gap_4()
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
@@ -3097,7 +2948,7 @@ fn section_card(title: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
     } else {
         card.child(
             div()
-                .text_sm()
+                .text_base()
                 .font_semibold()
                 .text_color(theme.foreground)
                 .child(title.to_string()),
@@ -3105,37 +2956,49 @@ fn section_card(title: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
     }
 }
 
+fn setting_cards(title: &str, rows: Vec<gpui_kit::Div>, cx: &gpui_kit::App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    section_card(title, cx)
+        .p_0()
+        .border_0()
+        .bg(theme.background)
+        .gap_5()
+        .children(rows.into_iter().map(|row| row.bg(theme.secondary).p_5()))
+}
+
 fn setting_row(
     label: &str,
     description: impl IntoElement,
     control: impl IntoElement,
     cx: &gpui_kit::App,
-) -> impl IntoElement {
+) -> gpui_kit::Div {
     let theme = cx.theme();
     h_flex_dir(cx)
         .w_full()
+        .p_3()
+        .rounded(theme.radius_lg)
         .items_center()
         .justify_between()
-        .gap_4()
-        .pt_2()
-        .border_t_1()
-        .border_color(theme.border)
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
         .child(
             v_flex()
-                .flex_1()
+                .w(rems(14.))
+                .max_w_full()
+                .flex_grow(1.)
                 .min_w_0()
                 .text_start(cx)
                 .gap_0p5()
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.foreground)
+                        .text_base()
                         .whitespace_normal()
                         .child(label.to_string()),
                 )
                 .child(description),
         )
-        .child(control)
+        .child(div().min_w_0().max_w_full().child(control))
 }
 
 fn template_row(
@@ -3149,10 +3012,8 @@ fn template_row(
     let theme = cx.theme();
     v_flex()
         .w_full()
-        .pt_2()
+        .p_3()
         .gap_1p5()
-        .border_t_1()
-        .border_color(theme.border)
         .child(
             h_flex_dir(cx)
                 .w_full()
@@ -3161,7 +3022,7 @@ fn template_row(
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .text_color(theme.foreground)
                         .child(label.to_string()),
                 )
@@ -3195,63 +3056,207 @@ fn labeled_input(label: String, input: Input, cx: &gpui_kit::App) -> impl IntoEl
         .gap_1()
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(label),
         )
         .child(input)
 }
 
-fn dep_card_header(
-    icon_asset: Option<&'static str>,
+fn dep_label(label: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
+    div()
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(label.to_uppercase())
+}
+
+fn dep_binary_source(
+    id: &'static str,
+    current: &str,
+    field: fn(&mut AppConfig) -> &mut String,
+    tr: &Translations,
+    cx: &mut Context<PrefsView>,
+) -> gpui_kit::Div {
+    let theme = cx.theme().clone();
+    let selected = if current == "system" {
+        "system"
+    } else {
+        "bundled"
+    };
+    v_flex()
+        .gap_1()
+        .child(dep_label(tr.t_or("dependencySource", "Source"), cx))
+        .child(
+            h_flex_dir(cx)
+                .gap_1()
+                .p_1()
+                .rounded(theme.radius_lg)
+                .bg(theme.muted)
+                .children(
+                    [
+                        ("bundled", tr.t_or("appBundled", "App bundled")),
+                        ("system", tr.t_or("systemPath", "System (PATH)")),
+                    ]
+                    .map(|(source, label)| {
+                        let active = selected == source;
+                        let option_id = format!("pref-{id}-source-{source}");
+                        div()
+                            .id(SharedString::from(option_id.clone()))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Button::new(SharedString::from(format!("{option_id}-btn")))
+                                    .ghost()
+                                    .w_full()
+                                    .label(label.to_string())
+                                    .when(active, |button| {
+                                        button
+                                            .border_1()
+                                            .border_color(theme.primary.opacity(0.65))
+                                            .bg(theme.primary.opacity(0.16))
+                                            .text_color(theme.foreground)
+                                            .font_semibold()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !active {
+                                            this.state.update(cx, |st, _| {
+                                                *field(&mut st.config) = source.into();
+                                                st.save();
+                                            });
+                                            this.reload_binaries_async(cx);
+                                        }
+                                    })),
+                            )
+                    }),
+                ),
+        )
+}
+
+fn dep_choice(
     title: &str,
-    version: &str,
-    subtitle: &str,
+    description: &str,
+    active_label: Option<&str>,
     cx: &gpui_kit::App,
-) -> impl IntoElement {
+) -> gpui_kit::Div {
     let theme = cx.theme();
+    let active = active_label.is_some();
     h_flex_dir(cx)
-        .w_full()
         .items_center()
         .gap_3()
-        .when_some(icon_asset, |row, asset| {
-            row.child(img(asset).size(px(32.)).rounded(theme.radius))
+        .p_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(if active {
+            theme.primary.opacity(0.65)
+        } else {
+            theme.muted
         })
+        .bg(if active {
+            theme.primary.opacity(0.10)
+        } else {
+            theme.muted
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_6()
+                .flex_shrink_0()
+                .rounded_full()
+                .when(active, |dot| {
+                    dot.bg(theme.primary)
+                        .child(div().size_2().rounded_full().bg(white()))
+                }),
+        )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .text_start(cx)
                 .gap_0p5()
+                .child(div().text_base().font_semibold().child(title.to_string()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(description.to_string()),
+                ),
+        )
+        .when_some(active_label, |row, label| {
+            row.child(
+                div()
+                    .px_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.65))
+                    .bg(theme.primary.opacity(0.14))
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(label.to_string()),
+            )
+        })
+}
+
+fn dep_card_header(
+    icon_asset: Option<&'static str>,
+    title: &str,
+    version: Option<&str>,
+    subtitle: &str,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex_dir(cx)
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_11()
+                .flex_shrink_0()
+                .rounded(theme.radius_lg)
+                .map(|icon| match icon_asset {
+                    Some(asset) => icon.child(img(asset).size_11().rounded(theme.radius_lg)),
+                    None => icon
+                        .bg(theme.success)
+                        .text_color(white())
+                        .child(Icon::new(IconName::SquareTerminal)),
+                }),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .text_start(cx)
+                .gap_0p5()
                 .child(
                     h_flex_dir(cx)
                         .items_center()
-                        .gap_2()
+                        .gap_x_2()
                         .flex_wrap()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(theme.foreground)
-                                .child(title.to_string()),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_xs()
-                                .font_family("JetBrains Mono")
-                                .text_color(theme.muted_foreground)
-                                .child(version.to_string()),
-                        ),
+                        .child(div().text_lg().font_semibold().child(title.to_string()))
+                        .when_some(version, |row, version| {
+                            row.child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(theme.muted)
+                                    .text_sm()
+                                    .font_semibold()
+                                    .font_family("JetBrains Mono")
+                                    .whitespace_normal()
+                                    .child(version.to_string()),
+                            )
+                        }),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .text_color(theme.muted_foreground)
                         .whitespace_normal()
                         .child(subtitle.to_string()),
@@ -3259,43 +3264,33 @@ fn dep_card_header(
         )
 }
 
-fn dep_card_footer(
-    path_lbl: &str,
-    path_val: &str,
-    link_id: &'static str,
-    link_label: &'static str,
-    url: &'static str,
+fn dep_footer(
+    label: &str,
+    path: &str,
+    link: Option<(&'static str, &'static str, &'static str)>,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
     let theme = cx.theme();
     h_flex_dir(cx)
-        .w_full()
-        .pt_2()
         .items_center()
-        .justify_between()
-        .gap_3()
+        .gap_2()
+        .pt_3()
         .border_t_1()
         .border_color(theme.border)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_xs()
+                .text_start(cx)
+                .text_sm()
                 .font_family("JetBrains Mono")
                 .text_color(theme.muted_foreground)
                 .whitespace_normal()
-                .child(format!("{path_lbl} {path_val}")),
+                .child(format!("{label} {path}")),
         )
-        .child(
-            Button::new(link_id)
-                .link()
-                .with_size(Size::XSmall)
-                .icon(IconName::ExternalLink)
-                .label(link_label)
-                .on_click(move |_, _, cx| {
-                    cx.open_url(url);
-                }),
-        )
+        .when_some(link, |row, (id, label, url)| {
+            row.child(learn_more_button(id, label, url))
+        })
 }
 
 #[cfg(test)]
@@ -3307,7 +3302,10 @@ mod tests {
 
     use crate::assets::register_app_fonts;
 
-    fn open_prefs(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<PrefsView>) {
+    fn open_prefs(
+        cx: &mut TestAppContext,
+        width: f32,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<PrefsView>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_app_fonts(cx);
@@ -3315,7 +3313,7 @@ mod tests {
             apply_theme(&st.config.theme, cx);
             st.sync_layout_direction(cx);
             let state = cx.new(|_| st);
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1020.), px(760.)));
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(760.)));
             let (win, view) = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -3330,14 +3328,60 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn wraps_wide_controls_on_narrow_windows(cx: &mut TestAppContext) {
+        let (window, _) = open_prefs(cx, 420.);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let zoom = window.find("pref-zoom-select").bounds();
+            assert!(
+                zoom.left() < px(420.) - zoom.right(),
+                "wrapped zoom control should align to the left: {zoom:?}"
+            );
+            assert!(zoom.right() <= px(420.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn custom_ytdlp_args_resize_with_wrapped_text(cx: &mut TestAppContext) {
+        let (window, view) = open_prefs(cx, 1020.);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.search_query = "sponsorblock".into();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let initial_height = window.find("pref-custom-ytdlp-args").bounds().size.height;
+            let input = view.read(cx).custom_args_input.clone();
+            input.update(cx, |s, cx| {
+                s.set_value("--sponsorblock-remove all ".repeat(40), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("pref-custom-ytdlp-args").bounds().size.height > initial_height);
+
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("pref-custom-ytdlp-args").bounds().size.height,
+                initial_height
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn renders_all_tabs_learn_more_buttons_and_new_controls(cx: &mut TestAppContext) {
-        let (window, view) = open_prefs(cx);
+        let (window, view) = open_prefs(cx, 1020.);
 
         cx.update_window(window.into(), |_, window, cx| {
             // General tab
             window.render_frame(cx);
-            assert!(window.try_find("pref-open-config-dir").is_some());
-            assert!(window.try_find("pref-zoom-select").is_some());
+            let config_file = window.find("pref-open-config-file").bounds();
+            let zoom = window.find("pref-zoom-select").bounds();
+            assert_eq!(config_file.right(), zoom.right());
+            assert!(zoom.right() < px(960.), "settings exceeded the centered column: {zoom:?}");
             assert!(window.try_find("pref-close-tray").is_some());
             assert!(window.try_find("pref-auto-scroll").is_some());
             assert!(window.try_find("pref-global-hotkey").is_some());
@@ -3363,15 +3407,22 @@ mod tests {
             assert!(window.try_find("pref-custom-proxy-fields").is_some());
 
             // Dependencies tab: channels + JS runtime card
-            view.update(cx, |v, cx| {
-                v.active_tab = PrefsTab::Dependencies;
-                cx.notify();
-            });
+            window.click("prefs-tab-dependencies", cx);
             window.render_frame(cx);
+            assert_eq!(view.read(cx).tab_anim_epoch, 1);
             assert!(window.try_find("pref-ytdlp-channel-nightly").is_some());
             assert!(window.try_find("pref-ytdlp-channel-stable").is_some());
             assert!(window.try_find("pref-ytdlp-channel-master").is_some());
             assert!(window.try_find("pref-js-runtime-card").is_some());
+            window.click("prefs-tab-dependencies", cx);
+            assert_eq!(view.read(cx).tab_anim_epoch, 1);
+
+            window.click("pref-ytdlp-source-system", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).state.read(cx).config.ytdlp_source, "system");
+            assert!(window.try_find("pref-ytdlp-channel-nightly").is_none());
+            window.click("pref-ffmpeg-source-system", cx);
+            assert_eq!(view.read(cx).state.read(cx).config.ffmpeg_source, "system");
 
             // Template tag insertion & reset
             view.update(cx, |v, cx| {

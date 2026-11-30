@@ -1,6 +1,7 @@
 //! Application configuration and preferences persisted to `ytdownloader.json`.
 
 use std::env;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -302,6 +303,33 @@ impl AppConfig {
     pub fn is_rtl(&self) -> bool {
         self.right_to_left
             .unwrap_or_else(|| crate::i18n::is_rtl_locale(&self.locale))
+    }
+
+    /// Initialize the JSON file for a first-run user without replacing existing settings.
+    pub fn ensure_file_at(&self, path: &Path) -> io::Result<()> {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => return Ok(()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Config path is not a file",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, self).map_err(io::Error::other)?;
+        match file.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists && path.is_file() => Ok(()),
+            Err(err) => Err(err.error),
+        }
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
@@ -700,6 +728,31 @@ fn parse_windows_proxy_server(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializes_missing_config_without_replacing_existing_file() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("config").join("ytdownloader.json");
+        let config = AppConfig {
+            preferred_video_quality: 2160,
+            ..AppConfig::default()
+        };
+
+        config.ensure_file_at(&path).expect("initialize config");
+        assert_eq!(AppConfig::load_from(&path).preferred_video_quality, 2160);
+
+        let existing = r#"{"preferredVideoQuality":720,"unknown":true}"#;
+        std::fs::write(&path, existing).expect("write existing config");
+        config.ensure_file_at(&path).expect("keep existing config");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read existing config"),
+            existing
+        );
+        assert_eq!(
+            config.ensure_file_at(dir.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 
     #[test]
     fn preserves_unknown_electron_fields_on_roundtrip() {
