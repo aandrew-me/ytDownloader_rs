@@ -442,7 +442,14 @@ impl Render for MainShell {
                 .rounded(px(10.))
                 .cursor_pointer()
                 .when(active, |item| item.bg(theme.sidebar_accent).text_color(theme.sidebar_foreground))
-                .when(!active, |item| item.text_color(theme.sidebar_foreground.opacity(0.65)))
+                .when(!active, |item| {
+                    item.text_color(theme.sidebar_foreground.opacity(0.65))
+                        .hover(|style| {
+                            style
+                                .bg(theme.sidebar_accent.opacity(0.2))
+                                .text_color(theme.sidebar_foreground)
+                        })
+                })
                 .when(collapsed, |item| item.w(px(44.)).h(px(44.)).p_0().justify_center())
                 .child(Icon::new(icon).size_5())
                 .when(!collapsed, |item| item.child(div().text_sm().font_medium().child(label)))
