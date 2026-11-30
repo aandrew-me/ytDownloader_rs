@@ -933,8 +933,10 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         if path.is_file() {
-            Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
+            use std::os::windows::process::CommandExt;
+
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
                 .spawn()?;
         } else {
             let dir = if path.is_dir() {

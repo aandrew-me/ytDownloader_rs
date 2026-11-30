@@ -68,6 +68,7 @@ pub enum AppIcon {
     Music,
     Sliders,
     DownloadCloud,
+    Trash,
 }
 
 impl IconNamed for AppIcon {
@@ -89,6 +90,7 @@ impl IconNamed for AppIcon {
             Self::Music => "svg/music.svg",
             Self::Sliders => "svg/sliders.svg",
             Self::DownloadCloud => "svg/download-cloud.svg",
+            Self::Trash => "svg/trash.svg",
         }
         .into()
     }
@@ -151,6 +153,10 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     (
         "svg/folder.svg",
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>"#,
+    ),
+    (
+        "svg/trash.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14"/><path d="M9 6V4h6v2"/><path d="m17 6-.8 14H7.8L7 6"/><path d="M10 11v5M14 11v5"/></svg>"#,
     ),
     (
         "svg/video.svg",

@@ -447,8 +447,7 @@ impl PlaylistView {
             {
                 let _ = this.update(cx, |view, cx| {
                     view.state.update(cx, |st, _| {
-                        st.config.download_path = dir.to_string_lossy().into_owned();
-                        st.save();
+                        st.set_session_download_dir(dir);
                     });
                     cx.notify();
                 });
@@ -622,7 +621,11 @@ impl PlaylistView {
                         BatchMsg::Event(PlaylistBatchEvent::Progress(prog)) => {
                             if let Some(cur) = view.batch_items.first_mut() {
                                 if let Some(pct) = prog.percent {
-                                    cur.percent = pct;
+                                    if cur.percent >= 99.0 && pct < cur.percent {
+                                        cur.percent = pct;
+                                    } else {
+                                        cur.percent = cur.percent.max(pct);
+                                    }
                                 }
                                 let mut parts = Vec::new();
                                 if let Some(st) = prog.status {
@@ -925,7 +928,11 @@ impl PlaylistView {
                         match msg {
                             ItemMsg::Prog(ev) => {
                                 if let Some(pct) = ev.percent {
-                                    target.percent = pct;
+                                    if target.percent >= 99.0 && pct < target.percent {
+                                        target.percent = pct;
+                                    } else {
+                                        target.percent = target.percent.max(pct);
+                                    }
                                 }
                                 if let Some(st) = ev.status {
                                     target.status_text = st;
@@ -2603,7 +2610,7 @@ impl Render for PlaylistView {
             let tr = &st.translations;
             (
                 *palette_for(&st.config.theme),
-                st.config.download_path.clone(),
+                st.download_dir().to_string_lossy().into_owned(),
                 tr_or(tr, "batchPlaylist", "Batch (All)").to_string(),
                 tr_or(tr, "selectivePlaylist", "Selective (Pick Videos)").to_string(),
             )

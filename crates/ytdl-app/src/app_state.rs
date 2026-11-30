@@ -64,6 +64,7 @@ pub struct AppState {
     pub resolved_proxy: Option<String>,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_download_error: Option<String>,
+    session_download_dir: Option<PathBuf>,
     persist: bool,
 }
 
@@ -106,6 +107,7 @@ impl AppState {
             resolved_proxy: active_proxy,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
+            session_download_dir: None,
             persist: true,
         }
     }
@@ -127,6 +129,7 @@ impl AppState {
             resolved_proxy: None,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
+            session_download_dir: None,
             persist: false,
         }
     }
@@ -218,7 +221,13 @@ impl AppState {
     }
 
     pub fn download_dir(&self) -> PathBuf {
-        PathBuf::from(&self.config.download_path)
+        self.session_download_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.config.download_path))
+    }
+
+    pub fn set_session_download_dir(&mut self, path: PathBuf) {
+        self.session_download_dir = Some(path);
     }
 
     pub fn diagnostics(&self) -> SystemDiagnostics {
@@ -263,5 +272,17 @@ mod tests {
 
         let after = std::fs::read(&cfg_path).ok();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn session_download_dir_overrides_config_without_changing_it() {
+        let mut st = AppState::new_for_test();
+        let configured = st.config.download_path.clone();
+        let session = std::env::temp_dir().join("ytdl_session_downloads");
+
+        st.set_session_download_dir(session.clone());
+
+        assert_eq!(st.download_dir(), session);
+        assert_eq!(st.config.download_path, configured);
     }
 }

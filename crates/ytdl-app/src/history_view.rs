@@ -461,7 +461,7 @@ impl HistoryView {
                             )
                             .bg(red)
                             .with_size(Size::Small)
-                            .icon(IconName::Delete)
+                            .icon(Icon::new(AppIcon::Trash))
                             .label(delete_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pending_confirm = Some(PendingConfirm::DeleteItem {
@@ -694,7 +694,7 @@ impl Render for HistoryView {
                                     )
                                     .when(has_any_history, |b| b.bg(red))
                                     .with_size(Size::Medium)
-                                    .icon(IconName::Delete)
+                                    .icon(Icon::new(AppIcon::Trash))
                                     .label(clear_all_label.clone())
                                     .disabled(!has_any_history)
                                     .on_click(cx.listener(|this, _, _, cx| {

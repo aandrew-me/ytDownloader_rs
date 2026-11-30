@@ -774,8 +774,7 @@ impl HomeView {
             {
                 let _ = this.update(cx, |view, cx| {
                     view.state.update(cx, |st, _| {
-                        st.config.download_path = dir.to_string_lossy().into_owned();
-                        st.save();
+                        st.set_session_download_dir(dir);
                     });
                     cx.notify();
                 });
@@ -1444,7 +1443,11 @@ impl HomeView {
                         match msg {
                             Msg::Progress(ev) => {
                                 if let Some(pct) = ev.percent {
-                                    entry.percent = pct;
+                                    if entry.percent >= 99.0 && pct < entry.percent {
+                                        entry.percent = pct;
+                                    } else {
+                                        entry.percent = entry.percent.max(pct);
+                                    }
                                 }
                                 if let Some(status) = ev.status {
                                     entry.status_text = status;
@@ -1618,7 +1621,7 @@ impl HomeView {
         let st = self.state.read(cx);
         let tr = &st.translations;
         let auto_on = st.config.auto_download_on_paste;
-        let dir_label = truncate_middle(&st.config.download_path, 34);
+        let dir_label = truncate_middle(&st.download_dir().to_string_lossy(), 34);
         let box_main = hsla(palette.box_main);
         let box_toggle = hsla(palette.box_toggle);
         let box_toggle_on = hsla(palette.box_toggle_on);
@@ -1739,7 +1742,6 @@ impl HomeView {
         let box_main = hsla(palette.box_main);
         let border = hsla(palette.box_separation);
         let green = hsla(palette.green_btn);
-        let green_dark = hsla(palette.green_btn_bottom);
         let fg = hsla(palette.text);
         let white: Hsla = rgb(0xffffff).into();
 
@@ -1756,8 +1758,8 @@ impl HomeView {
                             .id("paste-url-hero")
                             .test_support()
                             .when(!self.is_fetching, |hero| hero.cursor_pointer())
-                            .px_7()
-                            .py_3()
+                            .px_6()
+                            .py_2()
                             .rounded(px(16.))
                             .shadow_md()
                             .font_family("Ubuntu")
@@ -1766,13 +1768,13 @@ impl HomeView {
                                 linear_color_stop(hsla(0x34d399), 0.),
                                 linear_color_stop(hsla(0x059669), 1.),
                             ))
-                            .when(self.is_fetching, |hero| hero.bg(box_main))
+                            .when(self.is_fetching, |hero| hero.bg(hsla(0x047652)))
                             .when(!self.is_fetching, |hero| {
                                 hero.hover(|s| {
                                     s.bg(linear_gradient(
                                         135.,
-                                        linear_color_stop(green, 0.),
-                                        linear_color_stop(green_dark, 1.),
+                                        linear_color_stop(hsla(0x2ebd8a), 0.),
+                                        linear_color_stop(hsla(0x05875f), 1.),
                                     ))
                                 })
                             })
@@ -2966,7 +2968,7 @@ impl HomeView {
                                             h_flex_dir(cx)
                                                 .items_center()
                                                 .gap_1()
-                                                .child(
+                                                .when(!matches!(&entry.status, DownloadStatus::Completed(_)), |actions| actions.child(
                                                     Button::new(("cmd-dl", entry_id))
                                                         .ghost()
                                                         .with_size(Size::XSmall)
@@ -2981,7 +2983,7 @@ impl HomeView {
                                                                 cx.notify();
                                                             }
                                                         })),
-                                                )
+                                                ))
                                                 .when(is_active, |btns| {
                                                     btns.child(
                                                         Button::new(("pause-dl", entry_id))
@@ -3004,13 +3006,24 @@ impl HomeView {
                                                 .when_some(completed_path, |btns, path| {
                                                     btns.child(
                                                         Button::new(("open-file", entry_id))
-                                                            .outline()
+                                                            .primary()
                                                             .with_size(Size::XSmall)
                                                             .icon(IconName::FolderOpen)
                                                             .label(open_file_label.clone())
                                                             .on_click(move |_, _, _| {
                                                                 let _ = reveal_in_file_manager(&path);
                                                             }),
+                                                    ).child(
+                                                        Button::new(("cmd-dl-completed", entry_id))
+                                                            .ghost()
+                                                            .with_size(Size::XSmall)
+                                                            .icon(IconName::SquareTerminal)
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if let Some(d) = this.downloads.iter_mut().find(|d| d.id == entry_id) {
+                                                                    d.show_command = !d.show_command;
+                                                                    cx.notify();
+                                                                }
+                                                            })),
                                                     )
                                                 })
                                                 .child(
@@ -3092,7 +3105,7 @@ impl HomeView {
                             Button::new("clear-downloads-btn")
                                 .outline()
                                 .with_size(Size::Small)
-                                .icon(IconName::Delete)
+                                .icon(Icon::new(AppIcon::Trash))
                                 .label(clear_label)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.downloads.retain(|d| {
@@ -3287,9 +3300,11 @@ fn keycap(label: &str) -> impl IntoElement {
     div()
         .px_2()
         .py_0p5()
-        .rounded(px(6.))
+        .rounded(px(12.))
         .bg(hsla(0xffffff).opacity(0.22))
-        .text_xs()
+        .border_b_4()
+        .border_color(hsla(0x047652))
+        .text_base()
         .font_semibold()
         .child(label.to_string())
 }
