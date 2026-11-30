@@ -20,7 +20,8 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 - [x] **RTL layout support (`rightToLeft`)** — Right-to-left layout mirroring for locales like `ar-SA` and `fa-IR`.
 - [ ] **Auto-scroll downloads (`autoScrollDownloads`)** — Preferences toggle and per-list auto-scroll toggle in Batch/Selective Playlist views (`../ytDownloader/html/index.html`).
 - [x] **Expanded Media audio format options** — Include `mp3`, `aac`, `wav`, `alac`, `flac` alongside `m4a`/`opus` in `crates/ytdl-app/src/prefs_view.rs`.
-- [ ] **Output template helpers** — Quick-insert tag chips (`%(title)s`, `%(uploader)s`, etc.), preset template buttons, per-field Reset buttons, and syntax highlighting (`../ytDownloader/html/index.html`, `../ytDownloader/src/preferences.js`).
+- [x] **Output template helpers** — Quick-insert tag chips (`%(title)s`, `%(uploader)s`, etc.), preset template buttons, and per-field Reset buttons.
+- [ ] **Output template syntax highlighting** — Highlight template tags in the filename template fields (`../ytDownloader/html/index.html`, `../ytDownloader/src/preferences.js`).
 - [x] **Structured Netscape cookie blocks & proxy fields** — Multi-block cookie editor (`+ Add Cookie Block`), `chromium`/`safari` browser options, structured proxy type/host/port/auth inputs, and "Learn more" links (`crates/ytdl-app/src/prefs_view.rs`).
 - [x] **Dependencies tab parity** — `yt-dlp` release channel picker (`nightly`/`stable`/`master` in `crates/ytdl-core/src/binaries.rs`), `ffprobe` version badge, JS Runtime (`Node.js`) card, and external links (`yt-dlp/yt-dlp`, `ffmpeg.org`).
 - [x] **Startup `yt-dlp` error fallback UI** — Retry / Browse / Use System / Download from GitHub / Quit actions if automatic startup `yt-dlp` download fails (`../ytDownloader/html/index.html`, `crates/ytdl-app/src/main.rs`).

@@ -1,9 +1,12 @@
 //! Video Compressor view (`html/index.html` `#view-compressor` & `src/compressor.js` equivalent).
 
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::process::Command;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
@@ -21,7 +24,7 @@ use ytdl_core::compressor::{
     CompressionQuality, CompressionSpec, HardwareEncoders, compress_file, probe_hardware_encoders,
 };
 use ytdl_core::i18n::Translations;
-use ytdl_core::logs::LogLevel;
+use ytdl_core::logs::{LogBuffer, LogLevel};
 use ytdl_core::utils::format_bytes;
 use ytdl_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 
@@ -170,6 +173,114 @@ fn encoder_options_for(hw: HardwareEncoders) -> Vec<SelectOpt> {
     items
 }
 
+fn probe_gpu_encoders(
+    binaries: &ytdl_core::binaries::BinaryPaths,
+    logs: &LogBuffer,
+) -> HardwareEncoders {
+    let ffmpeg = probe_hardware_encoders(binaries);
+    let mut available = HardwareEncoders::default();
+    let mut gpu_info = Vec::new();
+    let ffmpeg_names = [
+        (ffmpeg.qsv, "h264_qsv"),
+        (ffmpeg.hevc_qsv, "hevc_qsv"),
+        (ffmpeg.amf, "h264_amf"),
+        (ffmpeg.hevc_amf, "hevc_amf"),
+        (ffmpeg.nvenc, "h264_nvenc"),
+        (ffmpeg.hevc_nvenc, "hevc_nvenc"),
+        (ffmpeg.vaapi, "h264_vaapi"),
+        (ffmpeg.hevc_vaapi, "hevc_vaapi"),
+        (ffmpeg.videotoolbox, "h264_videotoolbox"),
+        (ffmpeg.hevc_videotoolbox, "hevc_videotoolbox"),
+    ]
+    .into_iter()
+    .filter_map(|(found, name)| found.then_some(name))
+    .collect::<Vec<_>>();
+    logs.push(
+        LogLevel::Info,
+        "compressor",
+        format!(
+            "FFmpeg hardware encoders: {}",
+            if ffmpeg_names.is_empty() { "none".to_string() } else { ffmpeg_names.join(", ") }
+        ),
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        gpu_info.push("Apple GPU (VideoToolbox selected by platform)".to_string());
+        available.videotoolbox = ffmpeg.videotoolbox;
+        available.hevc_videotoolbox = ffmpeg.hevc_videotoolbox;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let output = Command::new("powershell")
+            .creation_flags(0x0800_0000)
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
+            ])
+            .output();
+        let names = output
+            .as_ref()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default();
+        let lower_names = names.to_ascii_lowercase();
+        gpu_info.extend(names.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+        if lower_names.contains("nvidia") {
+            available.nvenc = ffmpeg.nvenc;
+            available.hevc_nvenc = ffmpeg.hevc_nvenc;
+        }
+        if lower_names.contains("advanced micro devices") || lower_names.contains("amd") {
+            available.amf = ffmpeg.amf;
+            available.hevc_amf = ffmpeg.hevc_amf;
+        }
+        if lower_names.contains("intel") {
+            available.qsv = ffmpeg.qsv;
+            available.hevc_qsv = ffmpeg.hevc_qsv;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+            let mut seen = std::collections::HashSet::new();
+            for entry in entries.flatten() {
+                let Ok(vendor) = std::fs::read_to_string(entry.path().join("device/vendor")) else {
+                    continue;
+                };
+                let vendor = vendor.trim();
+                if !seen.insert(vendor.to_string()) {
+                    continue;
+                }
+                match vendor {
+                    "0x10de" => {
+                        gpu_info.push("NVIDIA (PCI vendor 0x10de)".to_string());
+                        available.nvenc = ffmpeg.nvenc;
+                        available.hevc_nvenc = ffmpeg.hevc_nvenc;
+                    }
+                    "0x1002" | "0x8086" => {
+                        gpu_info.push(format!("{} (PCI vendor {vendor})", if vendor == "0x1002" { "AMD" } else { "Intel" }));
+                        available.vaapi = ffmpeg.vaapi;
+                        available.hevc_vaapi = ffmpeg.hevc_vaapi;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    logs.push(
+        LogLevel::Info,
+        "compressor",
+        format!(
+            "Detected GPUs: {}",
+            if gpu_info.is_empty() { "none".to_string() } else { gpu_info.join(", ") }
+        ),
+    );
+    available
+}
+
 fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
     let val = tr.t(key);
     if val == key { fallback } else { val }
@@ -250,9 +361,10 @@ impl CompressorView {
         });
 
         let binaries = state.read(cx).binaries.clone();
+        let logs = state.read(cx).logs.clone();
         let probe_task = cx
             .background_executor()
-            .spawn(async move { probe_hardware_encoders(&binaries) });
+            .spawn(async move { probe_gpu_encoders(&binaries, &logs) });
         let win_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let hw = probe_task.await;
@@ -604,7 +716,6 @@ impl Render for CompressorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
             palette,
-            title_label,
             drag_drop_label,
             choose_files_label,
             no_files_label,
@@ -630,7 +741,6 @@ impl Render for CompressorView {
             let (crf_desc_key, crf_desc_fallback) = Self::crf_description_key(self.crf_value);
             (
                 palette,
-                tr_or(tr, "compressor", "Compressor").to_string(),
                 tr_or(tr, "dragAndDropFiles", "Drag and drop file(s)").to_string(),
                 tr_or(tr, "chooseFiles", "Choose File(s)").to_string(),
                 tr_or(tr, "noFilesSelected", "No files selected").to_string(),
@@ -708,13 +818,19 @@ impl Render for CompressorView {
             .gap_4()
             .bg(bg)
             .text_color(fg)
+            .min_w_0()
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(1160.))
+                    .min_w_0()
+                    .max_w(px(980.))
                     .mx_auto()
+                    .p_5()
                     .gap_4()
-                    .child(div().text_lg().font_semibold().child(title_label))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(box_main)
                     .child(
                         v_flex()
                             .id("comp-drop-zone")
@@ -723,9 +839,9 @@ impl Render for CompressorView {
                             .gap_4()
                             .items_center()
                             .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
+                            .border_2()
+                            .border_color(fg.opacity(0.5))
+                            .bg(box_toggle)
                             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
                                 if this.is_compressing {
                                     return;
@@ -822,30 +938,35 @@ impl Render for CompressorView {
                                                 )
                                         })),
                                 )
-                            }),
+                            })
                     )
                     .child(
                         v_flex()
                             .w_full()
-                            .p_5()
+                            .px_2()
                             .gap_3()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
-                            .child(div().text_lg().font_semibold().child(quality_label))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .text_lg()
+                                    .font_semibold()
+                                    .child(quality_label),
+                            )
                             .child(
                                 h_flex_dir(cx)
                                     .w_full()
+                                    .min_w_0()
                                     .flex_wrap()
                                     .gap_2p5()
-                                    .children(presets.into_iter().enumerate().map(
+                                    .children(presets.iter().take(5).cloned().enumerate().map(
                                         |(idx, (kind, label, desc))| {
                                             let active = self.quality_preset == kind;
                                             v_flex()
                                                 .id(("comp-preset", idx))
                                                 .flex_1()
-                                                .min_w(px(150.))
+                                                .min_w(px(140.))
+                                                .h(px(88.))
                                                 .p_4()
                                                 .gap_1()
                                                 .rounded(px(12.))
@@ -877,6 +998,29 @@ impl Render for CompressorView {
                                         },
                                     )),
                             )
+                            .child({
+                                let (kind, label, desc) = presets[5].clone();
+                                let active = self.quality_preset == kind;
+                                v_flex()
+                                    .id("comp-preset-target-percent")
+                                    .w_full()
+                                    .h(px(72.))
+                                    .items_center()
+                                    .justify_center()
+                                    .p_3()
+                                    .gap_1()
+                                    .rounded(px(12.))
+                                    .border_1()
+                                    .border_color(if active { blue } else { border })
+                                    .bg(if active { box_toggle_on } else { box_toggle })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.quality_preset = kind;
+                                        cx.notify();
+                                    }))
+                                    .child(div().text_sm().font_semibold().text_color(if active { white() } else { fg }).child(label))
+                                    .child(div().text_xs().text_color(if active { white().opacity(0.85) } else { muted }).child(desc))
+                            })
                             .when(self.quality_preset == QualityPresetKind::Custom, |card| {
                                 card.child(
                                     v_flex()
@@ -939,12 +1083,8 @@ impl Render for CompressorView {
                     .child(
                         v_flex()
                             .w_full()
-                            .p_4()
+                            .px_2()
                             .gap_3()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
                             .child(
                                 h_flex_dir(cx)
                                     .w_full()
@@ -962,26 +1102,30 @@ impl Render for CompressorView {
                                             })),
                                     ),
                             )
-                            .when(self.advanced_open, |panel| {
-                                panel.child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .flex_wrap()
-                                        .gap_3()
-                                        .child(select_field(&fmt_label, &self.format_select))
-                                        .child(select_field(&enc_label, &self.encoder_select))
-                                        .child(select_field(&spd_label, &self.speed_select))
-                                        .child(select_field(&aud_label, &self.audio_select))
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w(px(220.))
-                                                .gap_1p5()
-                                                .child(div().text_xs().font_semibold().child(suffix_label))
-                                                .child(Input::new(&self.suffix_input)),
-                                        ),
-                                )
-                            }),
+                            .child(
+                                Collapsible::new()
+                                    .motion_id("comp-adv-panel")
+                                    .open(self.advanced_open)
+                                    .w_full()
+                                    .content(
+                                        h_flex_dir(cx)
+                                            .w_full()
+                                            .flex_wrap()
+                                            .gap_3()
+                                            .child(select_field(&fmt_label, &self.format_select))
+                                            .child(select_field(&enc_label, &self.encoder_select))
+                                            .child(select_field(&spd_label, &self.speed_select))
+                                            .child(select_field(&aud_label, &self.audio_select))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w(px(220.))
+                                                    .gap_1p5()
+                                                    .child(div().text_xs().font_semibold().child(suffix_label))
+                                                    .child(Input::new(&self.suffix_input)),
+                                            ),
+                                    ),
+                            ),
                     )
                     .child(
                         h_flex_dir(cx)
@@ -991,24 +1135,9 @@ impl Render for CompressorView {
                             .items_center()
                             .justify_between()
                             .gap_3()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
-                            .child(
-                                h_flex_dir(cx)
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        Switch::new("comp-same-dir")
-                                            .checked(self.same_folder)
-                                            .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                                this.same_folder = *val;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(div().text_xs().font_semibold().child(same_dir_label)),
-                            )
+                            .rounded(px(10.))
+                            .bg(box_toggle)
+                            .child(div().text_xs().font_semibold().child(same_dir_label))
                             .when(!self.same_folder, |row| {
                                 row.child(
                                     h_flex_dir(cx)
@@ -1026,7 +1155,15 @@ impl Render for CompressorView {
                                         )
                                         .child(div().text_xs().text_color(muted).child(custom_dir_display)),
                                 )
-                            }),
+                            })
+                            .child(
+                                Switch::new("comp-same-dir")
+                                    .checked(self.same_folder)
+                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                                        this.same_folder = *val;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .when_some(self.error_message.as_ref(), |col, msg| {
                         col.child(
