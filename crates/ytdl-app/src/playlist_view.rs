@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,11 +18,11 @@ use gpui_kit::component::{
     VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
-    App, AppContext as _, BoxShadow, Context, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rgb,
-    size,
+    Animation, AnimationExt as _, App, AppContext as _, BoxShadow, Context, ElementId, Entity,
+    FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, rgb, size,
 };
 use ytdl_core::history::HistoryItem;
 use ytdl_core::i18n::Translations;
@@ -109,7 +110,9 @@ const VIDEO_QUALITIES: &[(&str, &str)] = &[
     ("4320", "4320p (8K)"),
 ];
 
-const SELECTIVE_QUALITY_CYCLE: &[&str] = &["best", "4320", "2160", "1440", "1080", "720", "480", "360", "worst"];
+const SELECTIVE_QUALITY_CYCLE: &[&str] = &[
+    "best", "4320", "2160", "1440", "1080", "720", "480", "360", "worst",
+];
 const SELECTIVE_VIDEO_FMT_CYCLE: &[&str] = &["auto", "mp4", "mkv", "webm"];
 const SELECTIVE_AUDIO_EXT_CYCLE: &[&str] = &["mp3", "m4a", "opus", "wav", "flac", "alac"];
 
@@ -122,7 +125,11 @@ pub struct PlaylistView {
     batch_url: Option<String>,
     batch_media: MediaKind,
     batch_show_options: bool,
+    batch_options_closing: bool,
+    batch_options_anim_epoch: u64,
     batch_advanced_open: bool,
+    batch_advanced_closing: bool,
+    batch_advanced_anim_epoch: u64,
     batch_subtitles: bool,
     batch_is_downloading: bool,
     batch_cancel: Option<CancelHandle>,
@@ -227,10 +234,7 @@ impl PlaylistView {
         let pref_q = cfg.preferred_video_quality.to_string();
         let pref_audio = cfg.preferred_audio_format.clone();
 
-        let quality_opts: Vec<SelectOpt> = VIDEO_QUALITIES
-            .iter()
-            .map(|(v, l)| opt(v, l))
-            .collect();
+        let quality_opts: Vec<SelectOpt> = VIDEO_QUALITIES.iter().map(|(v, l)| opt(v, l)).collect();
         let batch_video_quality = make_select(quality_opts.clone(), &pref_q, window, cx);
         let batch_video_type = make_select(
             vec![opt("auto", "Auto"), opt("mp4", "MP4"), opt("webm", "WebM")],
@@ -294,9 +298,12 @@ impl PlaylistView {
             cx,
         );
 
-        let sub_q = cx.subscribe(&batch_video_quality, |_, _, _: &SelectEvent<Vec<SelectOpt>>, cx| {
-            cx.notify();
-        });
+        let sub_q = cx.subscribe(
+            &batch_video_quality,
+            |_, _, _: &SelectEvent<Vec<SelectOpt>>, cx| {
+                cx.notify();
+            },
+        );
 
         Self {
             state,
@@ -305,7 +312,11 @@ impl PlaylistView {
             batch_url: None,
             batch_media: MediaKind::Video,
             batch_show_options: false,
+            batch_options_closing: false,
+            batch_options_anim_epoch: 0,
             batch_advanced_open: false,
+            batch_advanced_closing: false,
+            batch_advanced_anim_epoch: 0,
             batch_subtitles: false,
             batch_is_downloading: false,
             batch_cancel: None,
@@ -355,6 +366,8 @@ impl PlaylistView {
         } else if !self.batch_is_downloading {
             self.batch_url = Some(trimmed);
             self.batch_show_options = true;
+            self.batch_options_closing = false;
+            self.batch_options_anim_epoch = self.batch_options_anim_epoch.wrapping_add(1);
             self.batch_error = None;
             self.batch_show_error_details = false;
             cx.notify();
@@ -364,6 +377,7 @@ impl PlaylistView {
     #[cfg(test)]
     pub(crate) fn set_batch_advanced_open_for_test(&mut self, open: bool, cx: &mut Context<Self>) {
         self.batch_advanced_open = open;
+        self.batch_advanced_closing = false;
         cx.notify();
     }
 
@@ -708,7 +722,13 @@ impl PlaylistView {
         let def_a = st.config.preferred_audio_format.clone();
 
         let task = cx.background_executor().spawn(async move {
-            fetch_playlist_metadata(&binaries, &raw_url, proxy.as_deref(), &cookie_args, Some(&logs))
+            fetch_playlist_metadata(
+                &binaries,
+                &raw_url,
+                proxy.as_deref(),
+                &cookie_args,
+                Some(&logs),
+            )
         });
 
         cx.spawn(async move |this, cx| {
@@ -740,7 +760,10 @@ impl PlaylistView {
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        view.state.read(cx).logs.push(LogLevel::Error, "playlist", &msg);
+                        view.state
+                            .read(cx)
+                            .logs
+                            .push(LogLevel::Error, "playlist", &msg);
                         view.selective_error = Some(msg);
                     }
                 }
@@ -913,9 +936,10 @@ impl PlaylistView {
                 let bins_c = binaries.clone();
                 let logs_c = logs.clone();
                 std::thread::spawn(move || {
-                    let res = run_download_with_logs(&bins_c, &spec, &cancel, Some(&logs_c), |ev| {
-                        let _ = tx.send_blocking(ItemMsg::Prog(ev));
-                    });
+                    let res =
+                        run_download_with_logs(&bins_c, &spec, &cancel, Some(&logs_c), |ev| {
+                            let _ = tx.send_blocking(ItemMsg::Prog(ev));
+                        });
                     let _ = tx.send_blocking(ItemMsg::Done(res));
                 });
 
@@ -948,9 +972,8 @@ impl PlaylistView {
                                         target.completed = true;
                                         view.selective_completed_count += 1;
 
-                                        let file_size = std::fs::metadata(&path)
-                                            .map(|m| m.len())
-                                            .unwrap_or(0);
+                                        let file_size =
+                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                                         let filename = path
                                             .file_name()
                                             .and_then(|n| n.to_str())
@@ -1106,11 +1129,7 @@ impl PlaylistView {
             )
     }
 
-    fn render_empty_state(
-        palette: ThemePalette,
-        title: String,
-        hint: String,
-    ) -> impl IntoElement {
+    fn render_empty_state(palette: ThemePalette, title: String, hint: String) -> impl IntoElement {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
@@ -1135,13 +1154,7 @@ impl PlaylistView {
                     .text_color(blue)
                     .child(Icon::new(AppIcon::DownloadCloud).size(px(38.))),
             )
-            .child(
-                div()
-                    .text_lg()
-                    .font_semibold()
-                    .text_color(fg)
-                    .child(title),
-            )
+            .child(div().text_lg().font_semibold().text_color(fg).child(title))
             .child(div().text_sm().text_color(muted).child(hint))
     }
 
@@ -1173,9 +1186,8 @@ impl PlaylistView {
         let blue = hsla(palette.blue_btn);
         let red = hsla(palette.red_btn);
 
-        let show_empty = !self.batch_show_options
-            && !self.batch_is_downloading
-            && self.batch_items.is_empty();
+        let show_empty =
+            !self.batch_show_options && !self.batch_is_downloading && self.batch_items.is_empty();
 
         let show_video_fmt = !matches!(sel_quality.as_str(), "best" | "worst");
 
@@ -1219,6 +1231,8 @@ impl PlaylistView {
                 col.child(Self::render_empty_state(palette, empty_title, empty_hint))
             })
             .when(self.batch_show_options, |col| {
+                let closing = self.batch_options_closing;
+                let anim_epoch = self.batch_options_anim_epoch;
                 let url_text = self.batch_url.clone().unwrap_or_default();
                 let link_label = tr_or(tr, "link", "Link:").to_string();
                 let batch_title = tr_or(tr, "batchPlaylist", "Batch (All)").to_string();
@@ -1306,8 +1320,23 @@ impl PlaylistView {
                                             s.bg(red).border_color(red).text_color(white())
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.batch_show_options = false;
+                                            this.batch_options_closing = true;
+                                            this.batch_options_anim_epoch =
+                                                this.batch_options_anim_epoch.wrapping_add(1);
                                             cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                cx.background_executor()
+                                                    .timer(Duration::from_millis(220))
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    if view.batch_options_closing {
+                                                        view.batch_show_options = false;
+                                                        view.batch_options_closing = false;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            })
+                                            .detach();
                                         }))
                                         .child(Icon::new(IconName::Close).size(px(16.))),
                                 ),
@@ -1431,6 +1460,7 @@ impl PlaylistView {
                                         h_flex_dir(cx)
                                             .w_full()
                                             .flex_wrap()
+                                            .items_stretch()
                                             .gap_4()
                                             .child(
                                                 v_flex()
@@ -1641,8 +1671,26 @@ impl PlaylistView {
                                         s.bg(blue.opacity(0.20)).border_color(blue)
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.batch_advanced_open = !this.batch_advanced_open;
-                                        cx.notify();
+                                        if this.batch_advanced_open && !this.batch_advanced_closing {
+                                            this.batch_advanced_closing = true;
+                                            this.batch_advanced_anim_epoch = this.batch_advanced_anim_epoch.wrapping_add(1);
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                cx.background_executor().timer(Duration::from_millis(220)).await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    if view.batch_advanced_closing {
+                                                        view.batch_advanced_open = false;
+                                                        view.batch_advanced_closing = false;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }).detach();
+                                        } else {
+                                            this.batch_advanced_open = true;
+                                            this.batch_advanced_closing = false;
+                                            this.batch_advanced_anim_epoch = this.batch_advanced_anim_epoch.wrapping_add(1);
+                                            cx.notify();
+                                        }
                                     }))
                                     .child(
                                         h_flex()
@@ -1663,8 +1711,11 @@ impl PlaylistView {
                                     ),
                             ),
                         )
-                        .when(self.batch_advanced_open, |card| {
+                        .when(self.batch_advanced_open || self.batch_advanced_closing, |card| {
+                            let closing = self.batch_advanced_closing;
+                            let anim_epoch = self.batch_advanced_anim_epoch;
                             card.child(
+                                div().child(
                                 v_flex()
                                     .id("pl-batch-advanced-panel")
                                     .test_support()
@@ -1684,6 +1735,7 @@ impl PlaylistView {
                                                 v_flex()
                                                     .flex_1()
                                                     .min_w(px(260.))
+                                                    .min_h(px(144.))
                                                     .p_4()
                                                     .gap_3()
                                                     .rounded(px(14.))
@@ -1796,6 +1848,7 @@ impl PlaylistView {
                                                     .id("pl-batch-subs-card")
                                                     .flex_1()
                                                     .min_w(px(260.))
+                                                .min_h(px(144.))
                                                     .p_4()
                                                     .items_center()
                                                     .justify_between()
@@ -1919,7 +1972,27 @@ impl PlaylistView {
                                             ),
                                     ),
                             )
-                        }),
+                            .with_animation(
+                                ElementId::NamedInteger("playlist-batch-advanced".into(), anim_epoch),
+                                Animation::new(Duration::from_millis(220))
+                                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                                move |el, delta| {
+                                    let progress = if closing { 1.0 - delta } else { delta };
+                                    el.opacity(0.2 + 0.8 * progress)
+                                        .mt(px(8. * (1.0 - progress)))
+                                },
+                            ))
+                        })
+                        .with_animation(
+                            ElementId::NamedInteger("playlist-batch-options".into(), anim_epoch),
+                            Animation::new(Duration::from_millis(220))
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                            move |el, delta| {
+                                let progress = if closing { 1.0 - delta } else { delta };
+                                el.opacity(0.2 + 0.8 * progress)
+                                    .mt(px(8. * (1.0 - progress)))
+                            },
+                        ),
                 )
             })
             .when(self.batch_is_downloading || !self.batch_items.is_empty(), |col| {
@@ -2090,8 +2163,16 @@ impl PlaylistView {
             .items_center()
             .rounded(px(8.))
             .border_1()
-            .border_color(if row.selected { border } else { border.opacity(0.45) })
-            .bg(if row.selected { box_main } else { box_main.opacity(0.6) })
+            .border_color(if row.selected {
+                border
+            } else {
+                border.opacity(0.45)
+            })
+            .bg(if row.selected {
+                box_main
+            } else {
+                box_main.opacity(0.6)
+            })
             .child(
                 Checkbox::new(("sel-cb", idx))
                     .checked(row.selected)
@@ -2200,10 +2281,8 @@ impl PlaylistView {
                                     .disabled(self.selective_is_downloading)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(item) = this.selective_entries.get_mut(idx) {
-                                            item.quality = cycle_value(
-                                                SELECTIVE_QUALITY_CYCLE,
-                                                &item.quality,
-                                            );
+                                            item.quality =
+                                                cycle_value(SELECTIVE_QUALITY_CYCLE, &item.quality);
                                         }
                                         cx.notify();
                                     })),
@@ -2234,10 +2313,8 @@ impl PlaylistView {
                                 .disabled(self.selective_is_downloading)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(item) = this.selective_entries.get_mut(idx) {
-                                        item.audio_ext = cycle_value(
-                                            SELECTIVE_AUDIO_EXT_CYCLE,
-                                            &item.audio_ext,
-                                        );
+                                        item.audio_ext =
+                                            cycle_value(SELECTIVE_AUDIO_EXT_CYCLE, &item.audio_ext);
                                     }
                                     cx.notify();
                                 })),
@@ -2634,17 +2711,19 @@ impl Render for PlaylistView {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
-                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                    && ev.keystroke.key.eq_ignore_ascii_case("v")
-                    && !this.batch_is_downloading
-                    && !this.selective_is_fetching
-                    && !this.selective_is_downloading
-                    && !this.any_input_focused(window, cx)
-                {
-                    this.paste_from_clipboard(cx);
-                }
-            }))
+            .on_key_down(
+                cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                    if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                        && ev.keystroke.key.eq_ignore_ascii_case("v")
+                        && !this.batch_is_downloading
+                        && !this.selective_is_fetching
+                        && !this.selective_is_downloading
+                        && !this.any_input_focused(window, cx)
+                    {
+                        this.paste_from_clipboard(cx);
+                    }
+                }),
+            )
             .child(
                 v_flex()
                     .w_full()
@@ -2743,9 +2822,7 @@ impl Render for PlaylistView {
                                     .text_color(muted)
                                     .cursor_pointer()
                                     .hover(move |s| {
-                                        s.border_color(blue)
-                                            .text_color(fg)
-                                            .bg(blue.opacity(0.08))
+                                        s.border_color(blue).text_color(fg).bg(blue.opacity(0.08))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pick_download_folder(cx);
@@ -2755,8 +2832,12 @@ impl Render for PlaylistView {
                             ),
                     )
                     .child(match self.mode {
-                        PlaylistMode::Batch => self.render_batch_section(palette, cx).into_any_element(),
-                        PlaylistMode::Selective => self.render_selective_section(palette, cx).into_any_element(),
+                        PlaylistMode::Batch => {
+                            self.render_batch_section(palette, cx).into_any_element()
+                        }
+                        PlaylistMode::Selective => self
+                            .render_selective_section(palette, cx)
+                            .into_any_element(),
                     }),
             );
 
