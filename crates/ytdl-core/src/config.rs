@@ -141,7 +141,11 @@ fn default_browser() -> String {
     "chrome".to_string()
 }
 fn default_ytdlp_source() -> String {
-    "bundled".to_string()
+    if cfg!(target_os = "freebsd") {
+        "system".to_string()
+    } else {
+        "bundled".to_string()
+    }
 }
 fn default_ytdlp_channel() -> String {
     "nightly".to_string()

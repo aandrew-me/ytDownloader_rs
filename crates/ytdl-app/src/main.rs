@@ -380,20 +380,25 @@ impl Render for MainShell {
                 "Preparing the bundled downloader…",
             )
             .to_string();
-        let dl_err_title = st
-            .translations
-            .t_or(
-                "errorFailedFileDownload",
-                "Failed to download necessary files. Please check your network and try again",
+        let (dl_err_title, dl_err_hint) = if cfg!(target_os = "freebsd") {
+            (
+                "yt-dlp is required",
+                "After installing the package, select Try again, then Use System yt-dlp.",
             )
-            .to_string();
-        let dl_err_hint = st
-            .translations
-            .t_or(
-                "downloadFailedHint",
-                "Could not download yt-dlp automatically. You can retry, select an existing binary, or download manually.",
+        } else {
+            (
+                st.translations.t_or(
+                    "errorFailedFileDownload",
+                    "Failed to download necessary files. Please check your network and try again",
+                ),
+                st.translations.t_or(
+                    "downloadFailedHint",
+                    "Could not download yt-dlp automatically. You can retry, select an existing binary, or download manually.",
+                ),
             )
-            .to_string();
+        };
+        let dl_err_title = dl_err_title.to_string();
+        let dl_err_hint = dl_err_hint.to_string();
         let retry_lbl = st.translations.t_or("tryAgain", "Try again").to_string();
         let browse_lbl = st
             .translations
@@ -704,16 +709,16 @@ impl Render for MainShell {
                                     .items_center()
                                     .justify_between()
                                     .pt_1()
-                                    .child(
-                                        Button::new("ytdlp-github-btn")
+                                    .when(!cfg!(target_os = "freebsd"), |row| {
+                                        row.child(Button::new("ytdlp-github-btn")
                                             .link()
                                             .with_size(Size::Small)
                                             .icon(IconName::ExternalLink)
                                             .label(github_lbl)
                                             .on_click(|_, _, cx| {
                                                 cx.open_url("https://github.com/yt-dlp/yt-dlp/releases");
-                                            }),
-                                    )
+                                            }))
+                                    })
                                     .child(
                                         Button::new("ytdlp-quit-btn")
                                             .link()

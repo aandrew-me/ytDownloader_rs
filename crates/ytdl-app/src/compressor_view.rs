@@ -179,7 +179,7 @@ fn probe_gpu_encoders(
 ) -> HardwareEncoders {
     let ffmpeg = probe_hardware_encoders(binaries);
     let mut available = HardwareEncoders::default();
-    let mut gpu_info = Vec::new();
+    let mut gpu_info = Vec::<String>::new();
     let ffmpeg_names = [
         (ffmpeg.qsv, "h264_qsv"),
         (ffmpeg.hevc_qsv, "hevc_qsv"),

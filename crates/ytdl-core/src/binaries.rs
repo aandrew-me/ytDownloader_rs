@@ -293,6 +293,9 @@ pub fn auto_update_ytdlp(binaries: &BinaryPaths, channel: &str) -> Result<String
 
 /// Returns the official release URL and target `~/.ytDownloader` binary path for `yt-dlp` on the given channel (`"nightly"`, `"stable"`, `"master"`).
 pub fn ytdlp_download_target_for_channel(channel: &str) -> Option<(&'static str, PathBuf)> {
+    if cfg!(target_os = "freebsd") {
+        return None;
+    }
     let dir = home_dir()?.join(".ytDownloader");
     #[cfg(windows)]
     let (url, bin) = match channel {
@@ -367,8 +370,13 @@ pub fn download_ytdlp_for_channel_with_progress(
     channel: &str,
     mut progress: impl FnMut(f32),
 ) -> Result<PathBuf, String> {
-    let (url, dest) = ytdlp_download_target_for_channel(channel)
-        .ok_or_else(|| "Unable to determine user home directory for ~/.ytDownloader.".to_string())?;
+    let (url, dest) = ytdlp_download_target_for_channel(channel).ok_or_else(|| {
+        if cfg!(target_os = "freebsd") {
+            "Install yt-dlp with `pkg install yt-dlp` and make sure it is on PATH.".to_string()
+        } else {
+            "Unable to determine user home directory for ~/.ytDownloader.".to_string()
+        }
+    })?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
@@ -576,10 +584,8 @@ fn resolve_yt_dlp(
         }
     }
 
-    // Match the desktop app's source selection: PATH is only authoritative
-    // when the user explicitly selected the system source. Bundled mode must
-    // resolve to the managed app binary (or trigger its download at startup).
-    if source == "system" {
+    // FreeBSD also falls back to PATH for settings saved with the bundled source.
+    if source == "system" || cfg!(target_os = "freebsd") {
         find_yt_dlp_in_path()
     } else {
         None
@@ -722,6 +728,15 @@ mod tests {
             assert!(url.contains("yt-dlp-master-builds"));
         }
         assert_eq!(parse_semver_tuple("v1.2.3-beta.1"), Some((1, 2, 3)));
+    }
+
+    #[cfg(target_os = "freebsd")]
+    #[test]
+    fn freebsd_uses_the_packaged_downloader() {
+        assert_eq!(crate::config::AppConfig::default().ytdlp_source, "system");
+        assert!(ytdlp_download_target().is_none());
+        let error = download_ytdlp_to_appdata().expect_err("FreeBSD uses the system package");
+        assert!(error.contains("pkg install yt-dlp"));
     }
 
     #[test]
