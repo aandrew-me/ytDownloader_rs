@@ -248,6 +248,7 @@ impl EventEmitter<HomeEvent> for HomeView {}
 pub struct HomeView {
     state: Entity<AppState>,
     mode: HomeMode,
+    mode_anim_epoch: u64,
     active_tab: MediaTab,
     preset_is_video: bool,
 
@@ -445,6 +446,7 @@ impl HomeView {
         Self {
             state,
             mode: HomeMode::Single,
+            mode_anim_epoch: 0,
             active_tab: MediaTab::Video,
             preset_is_video: true,
             last_url: String::new(),
@@ -1644,7 +1646,7 @@ impl HomeView {
                 h_flex_dir(cx)
                     .p_1()
                     .gap_1()
-                    .rounded(px(12.))
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(box_toggle)
                     .bg(box_main)
@@ -1655,8 +1657,10 @@ impl HomeView {
                         box_toggle_on,
                         fg,
                         muted,
+                        self.mode_anim_epoch,
                         cx.listener(|this, _, _, cx| {
                             this.mode = HomeMode::Single;
+                            this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
                             this.error_message = None;
                             cx.notify();
                         }),
@@ -1668,8 +1672,10 @@ impl HomeView {
                         box_toggle_on,
                         fg,
                         muted,
+                        self.mode_anim_epoch,
                         cx.listener(|this, _, _, cx| {
                             this.mode = HomeMode::Multiple;
+                            this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
                             this.loaded_meta = None;
                             this.error_message = None;
                             cx.notify();
@@ -1680,8 +1686,8 @@ impl HomeView {
                 div()
                     .id("auto-mode-btn")
                     .cursor_pointer()
-                    .px_3()
-                    .py_1p5()
+                    .px(px(14.))
+                    .py(px(7.))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if auto_on { blue } else { box_toggle })
@@ -1690,7 +1696,7 @@ impl HomeView {
                     } else {
                         box_main
                     })
-                    .text_xs()
+                    .text_size(px(13.))
                     .font_semibold()
                     .text_color(if auto_on { blue } else { muted })
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1712,9 +1718,9 @@ impl HomeView {
                 div()
                     .id("home-path-picker")
                     .cursor_pointer()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(10.))
+                    .px(px(16.))
+                    .py(px(7.))
+                    .rounded(px(20.))
                     .border_1()
                     .border_color(border)
                     .bg(box_main)
@@ -1726,9 +1732,9 @@ impl HomeView {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .text_xs()
+                            .text_size(px(13.))
                             .text_color(fg)
-                            .child(Icon::new(AppIcon::Folder).size(px(14.)))
+                            .child(Icon::new(AppIcon::Folder).size(px(16.)))
                             .child(dir_label),
                     ),
             )
@@ -1927,6 +1933,12 @@ impl HomeView {
                         }),
                 )
             })
+            .with_animation(
+                ElementId::NamedInteger("home-input-mode".into(), self.mode_anim_epoch),
+                Animation::new(Duration::from_millis(220))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, progress| el.opacity(0.2 + 0.8 * progress).mt(px(6. * (1.0 - progress))),
+            )
     }
 
     fn render_preset_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1963,6 +1975,7 @@ impl HomeView {
                         box_toggle_on,
                         fg,
                         muted,
+                        self.mode_anim_epoch,
                         cx.listener(|this, _, window, cx| {
                             this.set_preset_kind(true, window, cx);
                         }),
@@ -1974,6 +1987,7 @@ impl HomeView {
                         box_toggle_on,
                         fg,
                         muted,
+                        self.mode_anim_epoch,
                         cx.listener(|this, _, window, cx| {
                             this.set_preset_kind(false, window, cx);
                         }),
@@ -3207,24 +3221,30 @@ fn mode_pill_btn(
     active_bg: Hsla,
     fg: Hsla,
     muted: Hsla,
+    animation_epoch: u64,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)
         .cursor_pointer()
-        .px_3p5()
-        .py_1()
+        .px(px(22.))
+        .py_2()
         .rounded(px(8.))
         .bg(if active {
             active_bg
         } else {
             gpui_kit::transparent_black()
         })
-        .text_xs()
+        .text_size(px(14.))
         .font_semibold()
         .text_color(if active { fg } else { muted })
         .on_click(on_click)
         .child(label)
+        .with_animation(
+            ElementId::NamedInteger(format!("{id}-active").into(), animation_epoch),
+            Animation::new(Duration::from_millis(180)),
+            |el, progress| el.opacity(0.75 + 0.25 * progress),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
