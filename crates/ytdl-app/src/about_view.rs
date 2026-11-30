@@ -94,7 +94,6 @@ impl Render for AboutView {
             strings;
 
         let bg = hsla(palette.background);
-        let box_main = hsla(palette.box_main);
         let box_toggle = hsla(palette.box_toggle);
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
@@ -105,7 +104,6 @@ impl Render for AboutView {
             .size_full()
             .p_6()
             .items_center()
-            .justify_center()
             .bg(bg)
             .text_color(fg)
             .child(
@@ -114,13 +112,12 @@ impl Render for AboutView {
                     .max_w(px(760.))
                     .p_6()
                     .gap_5()
-                    .items_center()
+                    .items_start()
                     .rounded(px(14.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
+                    .bg(bg)
                     .child(
                         h_flex_dir(cx)
+                            .w_full()
                             .items_center()
                             .gap_3()
                             .child(
@@ -154,9 +151,9 @@ impl Render for AboutView {
                     )
                     .child(
                         div()
+                            .w_full()
                             .text_sm()
                             .text_color(muted)
-                            .text_center()
                             .child(tagline),
                     )
                     .child(
@@ -193,7 +190,6 @@ impl Render for AboutView {
                     .child(
                         h_flex_dir(cx)
                             .flex_wrap()
-                            .justify_center()
                             .gap_3()
                             .child(
                                 Button::new("about-github-btn")
