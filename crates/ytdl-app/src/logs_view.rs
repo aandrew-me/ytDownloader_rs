@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px,
+    Render, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use ytdl_core::logs::{LogLevel, build_github_issue_url, build_issue_markdown, format_logs_text};
 
@@ -26,7 +26,6 @@ impl Render for LogsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (
-            diag,
             entries,
             title,
             entries_label,
@@ -36,13 +35,10 @@ impl Render for LogsView {
             empty_label,
             logs_copied_msg,
             opening_gh_msg,
-            app_label,
-            os_label,
         ) = {
             let st = self.state.read(cx);
             let tr = &st.translations;
             (
-                st.diagnostics(),
                 st.logs.snapshot(),
                 tr.t_or("logs", "Logs").to_string(),
                 tr.t_or("entries", "entries").to_string(),
@@ -52,8 +48,6 @@ impl Render for LogsView {
                 tr.t_or("noLogsYet", "No logs recorded yet.").to_string(),
                 tr.t_or("logsCopied", "Logs copied to clipboard!").to_string(),
                 tr.t_or("openingGithub", "Opening GitHub Issues...").to_string(),
-                tr.t_or("app", "App").to_string(),
-                tr.t_or("os", "OS").to_string(),
             )
         };
 
@@ -143,23 +137,6 @@ impl Render for LogsView {
                             ),
                     ),
             )
-            .child(
-                h_flex_dir(cx)
-                    .w_full()
-                    .flex_wrap()
-                    .gap_3()
-                    .p_3()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    .text_xs()
-                    .child(diag_item(&app_label, format!("v{}", diag.version), None, cx))
-                    .child(diag_item(&os_label, diag.platform, None, cx))
-                    .child(diag_item("yt-dlp", diag.yt_dlp_path, Some("images/yt-dlp.png"), cx))
-                    .child(diag_item("FFmpeg", diag.ffmpeg_path, Some("images/ffmpeg.png"), cx))
-                    .child(diag_item("JS Runtime", diag.js_runtime_path, None, cx)),
-            )
             .when_some(self.toast.as_ref(), |this, msg| {
                 this.child(
                     div()
@@ -195,7 +172,7 @@ impl Render for LogsView {
                                 .child(empty_label),
                         )
                     })
-                    .children(entries.iter().rev().enumerate().map(|(idx, entry)| {
+                    .children(entries.iter().enumerate().map(|(idx, entry)| {
                         let level_color = match entry.level {
                             LogLevel::Info => theme.info,
                             LogLevel::Warn => theme.warning,
@@ -242,33 +219,4 @@ impl Render for LogsView {
                     })),
             )
     }
-}
-
-fn diag_item(
-    label: &str,
-    value: String,
-    icon_path: Option<&'static str>,
-    cx: &gpui_kit::App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .min_w_0()
-        .max_w_full()
-        .items_center()
-        .gap_1p5()
-        .when_some(icon_path, |row, p| row.child(img(p).size(px(14.)).flex_shrink_0()))
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_semibold()
-                .text_color(theme.foreground)
-                .child(format!("{label}:")),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .whitespace_normal()
-                .text_color(theme.muted_foreground)
-                .child(value),
-        )
 }

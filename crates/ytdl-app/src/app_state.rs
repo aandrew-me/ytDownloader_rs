@@ -88,10 +88,14 @@ impl AppState {
             LogLevel::Info,
             "app",
             format!(
-                "Initialized ytDownloader v{} (locale: {}, yt-dlp: {}, proxy: {})",
+                "Initialized ytDownloader v{} (OS: {} ({}), locale: {}, yt-dlp: {}, FFmpeg: {}, JS Runtime: {}, proxy: {})",
                 env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
                 translations.locale,
-                probed.ytdlp_version.as_deref().unwrap_or("not found"),
+                probed.ytdlp_version.as_deref().unwrap_or("version unavailable"),
+                probed.ffmpeg_version.as_deref().unwrap_or("version unavailable"),
+                probed.js_runtime_version.as_deref().unwrap_or("version unavailable"),
                 active_proxy.as_deref().unwrap_or("direct")
             ),
         );

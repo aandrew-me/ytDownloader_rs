@@ -39,10 +39,10 @@ jobs:
             os: windows-latest
             dispatch_input: windows_x64
           - target: linux-x64
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             dispatch_input: linux_x64
           - target: linux-arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             dispatch_input: linux_arm64
           - target: macos-arm64
             os: macos-latest
@@ -69,12 +69,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # GPUI needs the Windows SDK shader compiler for release builds.
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -LiteralPath $sdkBin -Directory |
+            Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'fxc.exe was not found in the Windows SDK.' }
+          "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
+
           $bin = 'crates/ytdl-app/resources/bin'
-          New-Item -ItemType Directory -Force "$bin/ffmpeg/bin" | Out-Null
+          New-Item -ItemType Directory -Force "$bin/ffmpeg" | Out-Null
           curl.exe -fsSL 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
-          curl.exe -fsSL 'https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/ffmpeg_win64.zip' -o ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath .
-          Copy-Item 'ffmpeg_win64/*' "$bin/ffmpeg/bin" -Recurse -Force
+          curl.exe -fsSL 'https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-win64-gpl-shared-6.1-lto.zip' -o ffmpeg.zip
+          tar.exe -xf ffmpeg.zip -C "$bin/ffmpeg" --strip-components=1
 
       - name: Download Linux tools
         if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
@@ -82,16 +92,15 @@ jobs:
         run: |
           set -euo pipefail
           bin=crates/ytdl-app/resources/bin
-          mkdir -p "$bin/ffmpeg/bin"
-          if [ '${{ matrix.target }}' = linux-arm64 ]; then arch=arm64; nodearch=arm64; else arch=amd64; nodearch=x64; fi
+          mkdir -p "$bin/ffmpeg"
+          if [ '${{ matrix.target }}' = linux-arm64 ]; then ffarch=linuxarm64; nodearch=arm64; else ffarch=linux64; nodearch=x64; fi
           curl -fsSL "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
           tar -xJf node.tar.xz -C "$bin" --strip-components=2 "node-v22.22.3-linux-${nodearch}/bin/node"
-          curl -fsSL "https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/ffmpeg_linux_${arch}.tar.xz" -o ffmpeg.tar.xz
-          tar -xf ffmpeg.tar.xz
-          cp -a "ffmpeg_linux_${arch}/." "$bin/ffmpeg/"
+          curl -fsSL "https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-${ffarch}-gpl-shared-6.1-lto.tar.xz" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz -C "$bin/ffmpeg" --strip-components=1
           chmod +x "$bin/node" "$bin/ffmpeg/bin/ffmpeg" "$bin/ffmpeg/bin/ffprobe"
-          patchelf --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
-          patchelf --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
+          patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
+          patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
 
       - name: Download macOS tools
         if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'macos-')
@@ -110,7 +119,7 @@ jobs:
 
       - name: Build Rust app
         if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
-        run: cargo build --release -p ytdl-app
+        run: cargo build --locked --release -p ytdl-app
 
       - name: Assemble portable package
         if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
@@ -119,9 +128,14 @@ jobs:
           set -euo pipefail
           package="dist/${{ matrix.target }}"
           mkdir -p "$package"
-          if [[ '${{ matrix.target }}' == windows-* ]]; then cp target/release/ytdl-app.exe "$package/"; else cp target/release/ytdl-app "$package/"; fi
+          exe=""
+          if [[ '${{ matrix.target }}' == windows-* ]]; then exe=".exe"; fi
+          cp "target/release/ytdl-app$exe" "$package/"
           cp -a crates/ytdl-app/resources/bin/. "$package/"
           cp crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt "$package/"
+          "$package/node$exe" --version
+          "$package/ffmpeg/bin/ffmpeg$exe" -version
+          "$package/ffmpeg/bin/ffprobe$exe" -version
           cd dist
           if [[ '${{ matrix.target }}' == windows-* ]]; then 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}"; else tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}"; fi
 
@@ -130,9 +144,10 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: dist/${{ matrix.target }}.*
+          if-no-files-found: error
 
   draft-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -147,4 +162,4 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "$GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME"

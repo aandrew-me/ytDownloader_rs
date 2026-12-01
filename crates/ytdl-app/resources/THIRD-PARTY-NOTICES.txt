@@ -10,9 +10,10 @@ attribution notices are available at https://github.com/nodejs/node/blob/main/LI
 
 FFmpeg and FFprobe
 ------------------
-FFmpeg and FFprobe are downloaded from the aandrew-me/ffmpeg-builds v8 release
-during CI packaging for the target operating system and architecture. Check the
-source release for the exact build version and applicable license terms.
+Windows and Linux bundles use FFmpeg and FFprobe from the FFmpeg 6.1 GPL shared
+builds at https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/tag/latest.
+macOS bundles use the builds at https://github.com/aandrew-me/ffmpeg-builds/releases/tag/v8.
+Check the source release for the exact build version and applicable license terms.
 See https://ffmpeg.org/legal.html and https://ffmpeg.org/ for FFmpeg licensing
 and source information.
 

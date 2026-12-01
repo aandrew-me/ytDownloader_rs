@@ -328,16 +328,31 @@ pub fn ytdlp_download_target_for_channel(channel: &str) -> Option<(&'static str,
         ),
     };
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let (url, bin) = match channel {
-        "stable" => (
+    let (url, bin) = match (
+        channel,
+        cfg!(all(target_os = "linux", target_arch = "aarch64")),
+    ) {
+        ("stable", true) => (
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64",
+            "ytdlp",
+        ),
+        ("master", true) => (
+            "https://github.com/yt-dlp/yt-dlp-master-builds/releases/latest/download/yt-dlp_linux_aarch64",
+            "ytdlp",
+        ),
+        (_, true) => (
+            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux_aarch64",
+            "ytdlp",
+        ),
+        ("stable", false) => (
             "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
             "ytdlp",
         ),
-        "master" => (
+        ("master", false) => (
             "https://github.com/yt-dlp/yt-dlp-master-builds/releases/latest/download/yt-dlp_linux",
             "ytdlp",
         ),
-        _ => (
+        (_, false) => (
             "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux",
             "ytdlp",
         ),

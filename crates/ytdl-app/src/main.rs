@@ -1077,6 +1077,11 @@ mod ui_tests {
             shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, window, cx));
             shell.read(cx).state.read(cx).logs.push(
                 ytdl_core::logs::LogLevel::Info,
+                "app",
+                "App initialized",
+            );
+            shell.read(cx).state.read(cx).logs.push(
+                ytdl_core::logs::LogLevel::Info,
                 "ytdlp",
                 "This is a very long diagnostic log line with lots of arguments --format bestvideo+bestaudio --merge-output-format mp4 https://www.youtube.com/watch?v=dQw4w9WgXcQ that must wrap cleanly inside the log viewer without pushing the header buttons off-screen",
             );
@@ -1088,7 +1093,9 @@ mod ui_tests {
                 report_bounds.right() <= px(1020.),
                 "report button overflowed window: {report_bounds:?}"
             );
-            let msg_bounds = window.find(("log-msg", 0usize)).bounds();
+            let first_msg_bounds = window.find(("log-msg", 0usize)).bounds();
+            let msg_bounds = window.find(("log-msg", 1usize)).bounds();
+            assert!(first_msg_bounds.top() < msg_bounds.top());
             assert!(
                 msg_bounds.right() <= px(1020.) && msg_bounds.size.height > px(24.),
                 "long log line failed to wrap inside viewport: {msg_bounds:?}"
