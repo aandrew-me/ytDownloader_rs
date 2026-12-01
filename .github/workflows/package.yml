@@ -147,7 +147,11 @@ jobs:
           if-no-files-found: error
 
   draft-release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.windows_x64 &&
+        inputs.linux_x64 && inputs.linux_arm64 && inputs.macos_arm64 && inputs.macos_x64))
     needs: package
     runs-on: ubuntu-latest
     permissions:
