@@ -47,6 +47,8 @@ pub fn probe_binaries(
 
 pub enum AppStateEvent {
     SyncTray,
+    SyncHotkey,
+    SetHotkeyPaused(bool),
 }
 
 impl EventEmitter<AppStateEvent> for AppState {}

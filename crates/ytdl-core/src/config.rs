@@ -162,7 +162,7 @@ fn default_theme() -> String {
 fn default_zoom_level() -> String {
     "1".to_string()
 }
-fn default_hotkey_accelerator() -> String {
+pub fn default_hotkey_accelerator() -> String {
     if cfg!(target_os = "macos") {
         "Cmd+Shift+D".to_string()
     } else {

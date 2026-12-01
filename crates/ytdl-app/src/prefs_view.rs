@@ -320,7 +320,7 @@ pub struct PrefsView {
     last_template_field: TemplateField,
     cookie_blocks: Vec<CookieBlockEntry>,
 
-    // Global hotkey recorder (shortcut: recording UI persists accelerator; OS global-hotkey crate registration deferred per AGENTS.md)
+    // Global hotkey recorder
     hotkey_focus: FocusHandle,
     recording_hotkey: bool,
 
@@ -728,6 +728,9 @@ impl PrefsView {
         subs.push(cx.on_blur(&hotkey_focus, window, |this, _, cx| {
             if this.recording_hotkey {
                 this.recording_hotkey = false;
+                this.state.update(cx, |_, cx| {
+                    cx.emit(AppStateEvent::SetHotkeyPaused(false));
+                });
                 cx.notify();
             }
         }));
@@ -1027,6 +1030,9 @@ impl PrefsView {
         let key = ev.keystroke.key.as_str();
         if key == "escape" {
             self.recording_hotkey = false;
+            self.state.update(cx, |_, cx| {
+                cx.emit(AppStateEvent::SetHotkeyPaused(false));
+            });
             cx.notify();
             return;
         }
@@ -1071,6 +1077,7 @@ impl PrefsView {
             "pageup" => "PageUp".to_string(),
             "pagedown" => "PageDown".to_string(),
             "insert" => "Insert".to_string(),
+            "+" => "Plus".to_string(),
             other if other.len() == 1 => other.to_uppercase(),
             other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
                 other.to_uppercase()
@@ -1085,9 +1092,10 @@ impl PrefsView {
         parts.push(mapped);
         let accelerator = parts.join("+");
         self.recording_hotkey = false;
-        self.state.update(cx, |st, _| {
+        self.state.update(cx, |st, cx| {
             st.config.global_hotkey_accelerator = accelerator;
             st.save();
+            cx.emit(AppStateEvent::SetHotkeyPaused(false));
         });
         cx.notify();
     }
@@ -1784,32 +1792,6 @@ impl Render for PrefsView {
                                     "global hotkey shortcut keyboard paste focus",
                                     &format!("{hk_label} {hk_desc}"),
                                 ) {
-                                    rows.push(
-                                        setting_row(
-                                            hk_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(hk_desc.to_string()),
-                                            div().id("pref-global-hotkey").test_support().child(
-                                                Switch::new("pref-global-hotkey-sw")
-                                                    .checked(cfg.global_hotkey_enabled)
-                                                    .on_click(cx.listener(
-                                                        |this, checked: &bool, _, cx| {
-                                                            this.state.update(cx, |st, _| {
-                                                                st.config.global_hotkey_enabled =
-                                                                    *checked;
-                                                                st.save();
-                                                            });
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            ),
-                                            cx,
-                                        ),
-                                    );
-
                                     let shortcut_label = tr.t_or("customizeHotkey", "Shortcut");
                                     let rec_text = if self.recording_hotkey {
                                         tr.t_or("hotkeyRecording", "Press keys...").to_string()
@@ -1825,36 +1807,93 @@ impl Render for PrefsView {
                                         theme.border
                                     };
                                     rows.push(
-                                        setting_row(
-                                            shortcut_label,
-                                            div(),
-                                            div()
-                                                .id("pref-hotkey-recorder")
-                                                .test_support()
-                                                .track_focus(&self.hotkey_focus)
-                                                .cursor_pointer()
-                                                .px_3()
-                                                .py_1p5()
-                                                .min_w(px(150.))
-                                                .rounded(theme.radius)
-                                                .border_1()
-                                                .border_color(rec_border)
-                                                .text_sm()
-                                                .font_medium()
-                                                .text_center()
-                                                .child(rec_text)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.recording_hotkey = true;
-                                                    this.hotkey_focus.focus(window, cx);
-                                                    cx.notify();
-                                                }))
-                                                .on_key_down(cx.listener(
-                                                    |this, ev: &KeyDownEvent, _, cx| {
-                                                        this.handle_hotkey_key_down(ev, cx);
-                                                    },
-                                                )),
-                                            cx,
-                                        ),
+                                        v_flex()
+                                            .w_full()
+                                            .rounded(theme.radius_lg)
+                                            .gap_4()
+                                            .child(
+                                                setting_row(
+                                                    hk_label,
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.muted_foreground)
+                                                        .whitespace_normal()
+                                                        .child(hk_desc.to_string()),
+                                                    div()
+                                                        .id("pref-global-hotkey")
+                                                        .test_support()
+                                                        .child(
+                                                            Switch::new("pref-global-hotkey-sw")
+                                                                .checked(cfg.global_hotkey_enabled)
+                                                                .on_click(cx.listener(
+                                                                    |this, checked: &bool, _, cx| {
+                                                                        this.state.update(
+                                                                            cx,
+                                                                            |st, cx| {
+                                                                                st.config
+                                                                                    .global_hotkey_enabled =
+                                                                                    *checked;
+                                                                                st.save();
+                                                                                cx.emit(
+                                                                                    AppStateEvent::SyncHotkey,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                        cx.notify();
+                                                                    },
+                                                                )),
+                                                        ),
+                                                    cx,
+                                                )
+                                                .p_0(),
+                                            )
+                                            .child(
+                                                setting_row(
+                                                    shortcut_label,
+                                                    div(),
+                                                    div()
+                                                        .id("pref-hotkey-recorder")
+                                                        .test_support()
+                                                        .track_focus(&self.hotkey_focus)
+                                                        .cursor_pointer()
+                                                        .px_3()
+                                                        .py_1p5()
+                                                        .min_w(px(150.))
+                                                        .rounded(theme.radius)
+                                                        .border_1()
+                                                        .border_color(rec_border)
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .text_center()
+                                                        .child(rec_text)
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.recording_hotkey = true;
+                                                                this.hotkey_focus
+                                                                    .focus(window, cx);
+                                                                this.state.update(cx, |_, cx| {
+                                                                    cx.emit(
+                                                                        AppStateEvent::SetHotkeyPaused(
+                                                                            true,
+                                                                        ),
+                                                                    );
+                                                                });
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .on_key_down(cx.listener(
+                                                            |this, ev: &KeyDownEvent, _, cx| {
+                                                                this.handle_hotkey_key_down(ev, cx);
+                                                            },
+                                                        )),
+                                                    cx,
+                                                )
+                                                .p_0()
+                                                .pt_3()
+                                                .rounded_none()
+                                                .border_t_1()
+                                                .border_color(theme.border.opacity(0.4)),
+                                            ),
                                     );
                                 }
 
@@ -3467,5 +3506,81 @@ mod tests {
             assert_eq!(selected_proxy_choice(&custom_http), "http");
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn hotkey_recorder_captures_cancels_and_emits_sync_events(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (window, view) = open_prefs(cx, 1020.);
+        let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let events_sub = events.clone();
+
+        cx.update(|cx| {
+            let state = view.read(cx).state.clone();
+            cx.subscribe(&state, move |_, ev: &AppStateEvent, _| {
+                let tag = match ev {
+                    AppStateEvent::SyncTray => "sync_tray",
+                    AppStateEvent::SyncHotkey => "sync_hotkey",
+                    AppStateEvent::SetHotkeyPaused(true) => "pause",
+                    AppStateEvent::SetHotkeyPaused(false) => "unpause",
+                };
+                events_sub.borrow_mut().push(tag);
+            })
+            .detach();
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            // Narrow the list via search so the hotkey rows are visible inside the test viewport.
+            view.update(cx, |v, cx| {
+                v.search_query = "global hotkey".into();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let initial_accel = view
+                .read(cx)
+                .state
+                .read(cx)
+                .config
+                .global_hotkey_accelerator
+                .clone();
+
+            // Click recorder -> pauses OS hotkey and enters recording mode.
+            window.click("pref-hotkey-recorder", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).recording_hotkey);
+
+            // Escape cancels without changing saved accelerator and unpauses.
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+            window.render_frame(cx);
+            assert!(!view.read(cx).recording_hotkey);
+            assert_eq!(
+                view.read(cx).state.read(cx).config.global_hotkey_accelerator,
+                initial_accel
+            );
+
+            // Record Ctrl+Shift+K -> saves new accelerator and unpauses.
+            window.click("pref-hotkey-recorder", cx);
+            window.render_frame(cx);
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-shift-k").unwrap(), cx);
+            window.render_frame(cx);
+            assert!(!view.read(cx).recording_hotkey);
+            assert_eq!(
+                view.read(cx).state.read(cx).config.global_hotkey_accelerator,
+                "Ctrl+Shift+K"
+            );
+
+            // Toggle switch -> emits SyncHotkey.
+            window.click("pref-global-hotkey-sw", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).state.read(cx).config.global_hotkey_enabled);
+        })
+        .unwrap();
+
+        assert_eq!(
+            *events.borrow(),
+            vec!["pause", "unpause", "pause", "unpause", "sync_hotkey"]
+        );
     }
 }

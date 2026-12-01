@@ -6,6 +6,7 @@ mod assets;
 mod compressor_view;
 mod history_view;
 mod home;
+mod hotkey;
 mod http_img;
 mod logs_view;
 mod playlist_view;
@@ -47,6 +48,7 @@ use ytdl_core::logs::LogLevel;
 use compressor_view::CompressorView;
 use history_view::HistoryView;
 use home::{HomeEvent, HomeView};
+use hotkey::HotkeyController;
 use logs_view::LogsView;
 use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
@@ -762,6 +764,7 @@ struct TrayAppRuntime {
     state: Entity<AppState>,
     active_window: Rc<RefCell<Option<ActiveWindow>>>,
     tray: Rc<RefCell<TrayController>>,
+    hotkey: Rc<RefCell<HotkeyController>>,
     quitting: Arc<AtomicBool>,
 }
 
@@ -824,6 +827,7 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
                 }
                 CloseBehavior::QuitApp => {
                     rt_close.quitting.store(true, Ordering::Release);
+                    rt_close.hotkey.borrow_mut().shutdown();
                     rt_close.tray.borrow_mut().shutdown();
                     *rt_close.active_window.borrow_mut() = None;
                     cx.quit();
@@ -843,14 +847,11 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     });
 }
 
-fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
-    if matches!(action, TrayAction::Quit) {
-        runtime.quitting.store(true, Ordering::Release);
-        runtime.tray.borrow_mut().shutdown();
-        cx.quit();
-        return;
-    }
-
+fn focus_main_window(
+    runtime: &TrayAppRuntime,
+    cx: &mut gpui_kit::App,
+    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
+) {
     if runtime.active_window.borrow().is_none() {
         open_main_window(runtime, cx);
     }
@@ -865,17 +866,72 @@ fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui
     }
     let _ = active.handle.update(cx, |_, window, cx| {
         window.activate_window();
-        active.shell.update(cx, |shell, cx| match action {
-            TrayAction::ShowWindow | TrayAction::Quit => {}
-            TrayAction::PasteVideoLink => {
-                shell.switch_page(NavPage::Home, window, cx);
-                shell.home.update(cx, |home, cx| home.paste_and_fetch(window, cx));
-            }
-            TrayAction::OpenPlaylist => {
-                shell.switch_page(NavPage::Playlist, window, cx);
-            }
-        });
+        active.shell.update(cx, |shell, cx| on_ready(shell, window, cx));
     });
+}
+
+fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    if matches!(action, TrayAction::Quit) {
+        runtime.quitting.store(true, Ordering::Release);
+        runtime.hotkey.borrow_mut().shutdown();
+        runtime.tray.borrow_mut().shutdown();
+        cx.quit();
+        return;
+    }
+
+    focus_main_window(runtime, cx, |shell, window, cx| match action {
+        TrayAction::ShowWindow | TrayAction::Quit => {}
+        TrayAction::PasteVideoLink => {
+            shell.switch_page(NavPage::Home, window, cx);
+            shell.home.update(cx, |home, cx| home.paste_and_fetch(window, cx));
+        }
+        TrayAction::OpenPlaylist => {
+            shell.switch_page(NavPage::Playlist, window, cx);
+        }
+    });
+}
+
+fn apply_hotkey_trigger(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    focus_main_window(runtime, cx, |shell, window, cx| {
+        shell.switch_page(NavPage::Home, window, cx);
+        if let Some(url) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            shell
+                .home
+                .update(cx, |home, cx| home.open_video_url(url, window, cx));
+        }
+    });
+}
+
+fn sync_hotkey_with_state(
+    runtime: &TrayAppRuntime,
+    paused: Option<bool>,
+    cx: &mut gpui_kit::App,
+) {
+    let (enabled, accel) = {
+        let cfg = &runtime.state.read(cx).config;
+        (cfg.global_hotkey_enabled, cfg.global_hotkey_accelerator.clone())
+    };
+    let res = {
+        let mut controller = runtime.hotkey.borrow_mut();
+        match paused {
+            Some(p) => controller.set_paused(p, enabled, &accel),
+            None => controller.sync(enabled, &accel),
+        }
+    };
+    match res {
+        Ok(Some(reg)) => runtime.state.read(cx).logs.push(
+            LogLevel::Info,
+            "hotkey",
+            format!("Registered global hotkey: {reg}"),
+        ),
+        Ok(None) => {}
+        Err(err) => runtime.state.read(cx).logs.push(LogLevel::Warn, "hotkey", err),
+    }
 }
 
 fn main() {
@@ -907,37 +963,58 @@ fn main() {
         let state = cx.new(|_| state_val);
 
         let (tray, tray_rx) = TrayController::new(initial_tray_enabled, initial_tray_labels);
+        let (hotkey, hotkey_rx) = HotkeyController::new();
         let runtime = TrayAppRuntime {
             state: state.clone(),
             active_window: Rc::new(RefCell::new(None)),
             tray: Rc::new(RefCell::new(tray)),
+            hotkey: Rc::new(RefCell::new(hotkey)),
             quitting: Arc::new(AtomicBool::new(false)),
         };
 
         open_main_window(&runtime, cx);
+        sync_hotkey_with_state(&runtime, None, cx);
 
         let rt_sync = runtime.clone();
-        cx.subscribe(&state, move |_, ev: &AppStateEvent, cx| {
-            let AppStateEvent::SyncTray = ev;
-            let st = rt_sync.state.read(cx);
-            rt_sync.tray.borrow_mut().set_enabled(
-                st.config.close_to_tray,
-                TrayLabels::from_translations(&st.translations),
-            );
+        cx.subscribe(&state, move |_, ev: &AppStateEvent, cx| match ev {
+            AppStateEvent::SyncTray => {
+                let st = rt_sync.state.read(cx);
+                rt_sync.tray.borrow_mut().set_enabled(
+                    st.config.close_to_tray,
+                    TrayLabels::from_translations(&st.translations),
+                );
+            }
+            AppStateEvent::SyncHotkey => sync_hotkey_with_state(&rt_sync, None, cx),
+            AppStateEvent::SetHotkeyPaused(paused) => {
+                sync_hotkey_with_state(&rt_sync, Some(*paused), cx);
+            }
         })
         .detach();
 
         let rt_quit = runtime.clone();
         cx.on_app_quit(move |_| {
             rt_quit.quitting.store(true, Ordering::Release);
+            rt_quit.hotkey.borrow_mut().shutdown();
             rt_quit.tray.borrow_mut().shutdown();
             async {}
         })
         .detach();
 
+        let rt_tray = runtime.clone();
         cx.spawn(async move |cx| {
             while let Ok(action) = tray_rx.recv().await {
-                cx.update(|cx| apply_tray_action(action, &runtime, cx));
+                cx.update(|cx| apply_tray_action(action, &rt_tray, cx));
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            while let Ok(id) = hotkey_rx.recv().await {
+                cx.update(|cx| {
+                    if runtime.hotkey.borrow().is_active_id(id) {
+                        apply_hotkey_trigger(&runtime, cx);
+                    }
+                });
             }
         })
         .detach();

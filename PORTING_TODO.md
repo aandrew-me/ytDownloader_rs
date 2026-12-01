@@ -7,7 +7,7 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 
 ## OS & Desktop Shell Integrations
 - [x] **System tray (`closeToTray`)** — Tray icon/menu (Open, Paste video link, Download playlist, Quit) and hide-to-tray on window close (`../ytDownloader/main.js`, `crates/ytdl-app/src/main.rs`).
-- [ ] **Global hotkey (`globalHotkeyEnabled` / `globalHotkeyAccelerator`)** — Global shortcut registration and shortcut recorder UI to focus window and paste clipboard URL (`../ytDownloader/main.js`, `../ytDownloader/src/preferences.js`, `crates/ytdl-app/src/main.rs`).
+- [x] **Global hotkey (`globalHotkeyEnabled` / `globalHotkeyAccelerator`)** — Global shortcut registration and shortcut recorder UI to focus window and paste clipboard URL (`../ytDownloader/main.js`, `../ytDownloader/src/preferences.js`, `crates/ytdl-app/src/main.rs`, `crates/ytdl-app/src/hotkey.rs`).
 - [ ] **Second-instance window-focus IPC** — Focus/restore existing window on relaunch instead of exiting on lock contention (`crates/ytdl-core/src/config.rs`, `crates/ytdl-app/src/main.rs`).
 - [ ] **In-app app auto-updater (`autoUpdate`, `updateChannel`)** — Startup/manual update checks, Stable/Beta channel selector, progress modal, and quit-and-install (`../ytDownloader/main.js`; Rust currently links to GitHub Releases in `crates/ytdl-app/src/about_view.rs`).
 - [ ] **Taskbar progress bar** — Mirror active download progress onto the OS taskbar (`mainWindow.setProgressBar` in `../ytDownloader/main.js`).
