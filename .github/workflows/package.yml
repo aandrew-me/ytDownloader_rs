@@ -1,71 +1,85 @@
-name: Package desktop app
+name: Build and Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      windows_x64:
-        description: Windows x64
-        type: boolean
-        default: true
-      linux_x64:
-        description: Linux x64
-        type: boolean
-        default: true
-      linux_arm64:
-        description: Linux ARM64
-        type: boolean
-        default: true
-      macos_arm64:
-        description: macOS ARM64
-        type: boolean
-        default: true
-      macos_x64:
-        description: macOS x64
-        type: boolean
-        default: true
   push:
-    tags: ["v*"]
+    branches: [release]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  create-draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create or reuse draft release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          tag="v$version"
+          ref="refs/tags/$tag"
+          matches=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          if [[ -n "$matches" ]]; then
+            tagged_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : tag) }' <<< "$matches")
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "$tag points to a different commit. Update the workspace version before releasing." >&2
+              exit 1
+            fi
+          fi
+
+          if draft_target=$(gh release view "$tag" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish'); then
+            if [[ -z "$draft_target" || ( -z "$matches" && "$draft_target" != "$GITHUB_SHA" ) ]]; then
+              echo "$tag already has a published release or a draft targeting a different commit." >&2
+              exit 1
+            fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes "Automated build artifacts."
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: create-draft
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: windows-x64
             os: windows-latest
-            dispatch_input: windows_x64
           - target: linux-x64
             os: ubuntu-22.04
-            dispatch_input: linux_x64
           - target: linux-arm64
             os: ubuntu-22.04-arm
-            dispatch_input: linux_arm64
           - target: macos-arm64
             os: macos-latest
-            dispatch_input: macos_arm64
           - target: macos-x64
             os: macos-15-intel
-            dispatch_input: macos_x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
-        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
 
       - name: Install Linux build dependencies
-        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
+        if: startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
 
       - name: Download Windows tools
-        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && matrix.target == 'windows-x64'
+        if: matrix.target == 'windows-x64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -87,7 +101,7 @@ jobs:
           tar.exe -xf ffmpeg.zip -C "$bin/ffmpeg" --strip-components=1
 
       - name: Download Linux tools
-        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
+        if: startsWith(matrix.target, 'linux-')
         shell: bash
         run: |
           set -euo pipefail
@@ -103,7 +117,7 @@ jobs:
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
 
       - name: Download macOS tools
-        if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'macos-')
+        if: startsWith(matrix.target, 'macos-')
         shell: bash
         run: |
           set -euo pipefail
@@ -118,11 +132,9 @@ jobs:
           done
 
       - name: Build Rust app
-        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
         run: cargo build --locked --release -p ytdl-app
 
       - name: Assemble portable package
-        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
         shell: bash
         run: |
           set -euo pipefail
@@ -139,31 +151,9 @@ jobs:
           cd dist
           if [[ '${{ matrix.target }}' == windows-* ]]; then 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}"; else tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}"; fi
 
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]
-        with:
-          name: ${{ matrix.target }}
-          path: dist/${{ matrix.target }}.*
-          if-no-files-found: error
-
-  draft-release:
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') &&
-      (github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' && inputs.windows_x64 &&
-        inputs.linux_x64 && inputs.linux_arm64 && inputs.macos_arm64 && inputs.macos_x64))
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          pattern: '*'
-          merge-multiple: true
-
-      - name: Create draft release
+      - name: Upload package to draft release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME"
+          RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" dist/${{ matrix.target }}.* --repo "$GITHUB_REPOSITORY" --clobber
