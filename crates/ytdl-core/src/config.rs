@@ -102,6 +102,8 @@ pub struct AppConfig {
     pub filename_template_video: String,
     #[serde(default = "default_media_filename_format")]
     pub filename_template_audio: String,
+    #[serde(default = "default_window_mode")]
+    pub default_window: String,
     /// Preserves unknown fields (such as Electron `bounds` / `isMaximized`).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -172,6 +174,9 @@ pub fn default_hotkey_accelerator() -> String {
 fn default_update_channel() -> String {
     "stable".to_string()
 }
+fn default_window_mode() -> String {
+    "video".to_string()
+}
 fn deserialize_zoom_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let val = Option::<Value>::deserialize(deserializer)?;
     Ok(match val {
@@ -229,6 +234,7 @@ impl Default for AppConfig {
             filename_format: default_filename_format(),
             filename_template_video: default_media_filename_format(),
             filename_template_audio: default_media_filename_format(),
+            default_window: default_window_mode(),
             extra: Map::new(),
         }
     }
@@ -771,6 +777,7 @@ mod tests {
         assert_eq!(cfg.saved_window_bounds(), Some((10.0, 20.0, 900.0, 640.0)));
         assert!(cfg.is_window_maximized());
         cfg.preferred_video_quality = 2160;
+        cfg.default_window = "audio".to_string();
         cfg.set_window_bounds(50.0, 60.0, 1100.0, 800.0);
         cfg.set_window_maximized(false);
         cfg.save_to(&path).expect("save config");
@@ -779,6 +786,8 @@ mod tests {
         assert_eq!(reloaded.saved_window_bounds(), Some((50.0, 60.0, 1100.0, 800.0)));
         assert!(!reloaded.is_window_maximized());
         assert_eq!(reloaded.preferred_video_quality, 2160);
+        assert_eq!(reloaded.default_window, "audio");
+        assert_eq!(AppConfig::default().default_window, "video");
         assert!(!AppConfig::default().is_window_maximized());
         let _ = std::fs::remove_dir_all(&dir);
     }

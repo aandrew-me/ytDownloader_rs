@@ -25,4 +25,4 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 - [x] **Structured Netscape cookie blocks & proxy fields** — Multi-block cookie editor (`+ Add Cookie Block`), `chromium`/`safari` browser options, structured proxy type/host/port/auth inputs, and "Learn more" links (`crates/ytdl-app/src/prefs_view.rs`).
 - [x] **Dependencies tab parity** — `yt-dlp` release channel picker (`nightly`/`stable`/`master` in `crates/ytdl-core/src/binaries.rs`), `ffprobe` version badge, JS Runtime (`Node.js`) card, and external links (`yt-dlp/yt-dlp`, `ffmpeg.org`).
 - [x] **Startup `yt-dlp` error fallback UI** — Retry / Browse / Use System / Download from GitHub / Quit actions if automatic startup `yt-dlp` download fails (`../ytDownloader/html/index.html`, `crates/ytdl-app/src/main.rs`).
-- [ ] **Persist active Video/Audio tab (`defaultWindow`)** — Remember the last-selected Video vs Audio tab in `crates/ytdl-app/src/home.rs` (`../ytDownloader/src/index.js`).
+- [x] **Persist active Video/Audio tab (`defaultWindow`)** — Remember the last-selected Video vs Audio tab in `crates/ytdl-app/src/home.rs` (`../ytDownloader/src/index.js`).

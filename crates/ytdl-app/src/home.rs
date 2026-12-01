@@ -185,6 +185,23 @@ enum MediaTab {
     Audio,
 }
 
+impl MediaTab {
+    fn from_config(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("audio") {
+            Self::Audio
+        } else {
+            Self::Video
+        }
+    }
+
+    fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DownloadStatus {
     Queued,
@@ -447,7 +464,7 @@ impl HomeView {
             state,
             mode: HomeMode::Single,
             mode_anim_epoch: 0,
-            active_tab: MediaTab::Video,
+            active_tab: MediaTab::from_config(&cfg.default_window),
             preset_is_video: true,
             last_url: String::new(),
             batch_input,
@@ -492,6 +509,18 @@ impl HomeView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
         self.focus_handle.focus(window, cx);
+    }
+
+    fn set_active_tab(&mut self, tab: MediaTab, cx: &mut Context<Self>) {
+        if self.active_tab == tab {
+            return;
+        }
+        self.active_tab = tab;
+        self.state.update(cx, |st, _| {
+            st.config.default_window = tab.as_config_str().to_string();
+            st.save();
+        });
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -2111,8 +2140,7 @@ impl HomeView {
                         border,
                         fg,
                         cx.listener(|this, _, _, cx| {
-                            this.active_tab = MediaTab::Video;
-                            cx.notify();
+                            this.set_active_tab(MediaTab::Video, cx);
                         }),
                     ))
                     .child(media_toggle_card(
@@ -2125,8 +2153,7 @@ impl HomeView {
                         border,
                         fg,
                         cx.listener(|this, _, _, cx| {
-                            this.active_tab = MediaTab::Audio;
-                            cx.notify();
+                            this.set_active_tab(MediaTab::Audio, cx);
                         }),
                     )),
             )
@@ -3373,5 +3400,20 @@ fn format_fetch_error(err: &YtdlError) -> String {
             "Invalid URL. Copy or enter a valid http:// or https:// link.".to_string()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaTab;
+
+    #[test]
+    fn media_tab_maps_default_window_config_values() {
+        assert_eq!(MediaTab::from_config("video"), MediaTab::Video);
+        assert_eq!(MediaTab::from_config("audio"), MediaTab::Audio);
+        assert_eq!(MediaTab::from_config("AUDIO"), MediaTab::Audio);
+        assert_eq!(MediaTab::from_config("unknown"), MediaTab::Video);
+        assert_eq!(MediaTab::Video.as_config_str(), "video");
+        assert_eq!(MediaTab::Audio.as_config_str(), "audio");
     }
 }
