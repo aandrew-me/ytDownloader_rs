@@ -660,6 +660,7 @@ fn detect_windows_registry_proxy() -> Option<String> {
     parse_windows_reg_proxy(&String::from_utf8_lossy(&out.stdout))
 }
 
+#[cfg(any(windows, test))]
 fn parse_windows_reg_proxy(stdout: &str) -> Option<String> {
     let mut enabled = false;
     let mut server: Option<String> = None;
@@ -692,6 +693,7 @@ fn parse_windows_reg_proxy(stdout: &str) -> Option<String> {
     server.as_deref().and_then(parse_windows_proxy_server)
 }
 
+#[cfg(any(windows, test))]
 fn parse_windows_proxy_server(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

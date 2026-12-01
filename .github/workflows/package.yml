@@ -62,7 +62,7 @@ jobs:
         if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
+          sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
 
       - name: Download Windows tools
         if: (github.event_name != 'workflow_dispatch' || inputs[matrix.dispatch_input]) && matrix.target == 'windows-x64'
