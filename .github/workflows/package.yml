@@ -102,8 +102,8 @@ jobs:
 
           $bin = 'crates/ytdl-app/resources/bin'
           New-Item -ItemType Directory -Force "$bin/ffmpeg" | Out-Null
-          curl.exe -fsSL 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
-          curl.exe -fsSL 'https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-win64-gpl-shared-6.1-lto.zip' -o ffmpeg.zip
+          curl.exe -fsSL --retry 3 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
+          curl.exe -fsSL --retry 3 'https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-win64-gpl-shared-6.1-lto.zip' -o ffmpeg.zip
           tar.exe -xf ffmpeg.zip -C "$bin/ffmpeg" --strip-components=1
 
       - name: Download Linux tools
@@ -114,9 +114,9 @@ jobs:
           bin=crates/ytdl-app/resources/bin
           mkdir -p "$bin/ffmpeg"
           if [ '${{ matrix.target }}' = linux-arm64 ]; then ffarch=linuxarm64; nodearch=arm64; else ffarch=linux64; nodearch=x64; fi
-          curl -fsSL "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
+          curl -fsSL --retry 3 "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
           tar -xJf node.tar.xz -C "$bin" --strip-components=2 "node-v22.22.3-linux-${nodearch}/bin/node"
-          curl -fsSL "https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-${ffarch}-gpl-shared-6.1-lto.tar.xz" -o ffmpeg.tar.xz
+          curl -fsSL --retry 3 "https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-${ffarch}-gpl-shared-6.1-lto.tar.xz" -o ffmpeg.tar.xz
           tar -xf ffmpeg.tar.xz -C "$bin/ffmpeg" --strip-components=1
           chmod +x "$bin/node" "$bin/ffmpeg/bin/ffmpeg" "$bin/ffmpeg/bin/ffprobe"
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
@@ -130,10 +130,10 @@ jobs:
           bin=crates/ytdl-app/resources/bin
           mkdir -p "$bin/ffmpeg/bin"
           if [ '${{ matrix.target }}' = macos-arm64 ]; then arch=arm64; nodearch=arm64; else arch=amd64; nodearch=x64; fi
-          curl -fsSL "https://nodejs.org/dist/v22.22.3/node-v22.22.3-darwin-${nodearch}.tar.gz" -o node.tar.gz
+          curl -fsSL --retry 3 "https://nodejs.org/dist/v22.22.3/node-v22.22.3-darwin-${nodearch}.tar.gz" -o node.tar.gz
           tar -xzf node.tar.gz -C "$bin" --strip-components=2 "node-v22.22.3-darwin-${nodearch}/bin/node"
           for tool in ffmpeg ffprobe; do
-            curl -fsSL "https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/${tool}_macos_${arch}" -o "$bin/ffmpeg/bin/$tool"
+            curl -fsSL --retry 3 "https://github.com/aandrew-me/ffmpeg-builds/releases/download/v8/${tool}_macos_${arch}" -o "$bin/ffmpeg/bin/$tool"
             chmod +x "$bin/ffmpeg/bin/$tool"
           done
 
