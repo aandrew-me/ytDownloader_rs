@@ -10,7 +10,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::select::{Select, SelectItem, SelectState};
+use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
@@ -20,8 +20,8 @@ use gpui_kit::component::{
     StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, BoxShadow, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, radians, rgb,
@@ -92,6 +92,10 @@ impl VideoSelectOption {
             size: size.to_string(),
         }
     }
+
+    fn is_compact(&self) -> bool {
+        self.codec.is_empty() && self.bitrate.is_empty()
+    }
 }
 
 impl SelectItem for VideoSelectOption {
@@ -106,16 +110,89 @@ impl SelectItem for VideoSelectOption {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let compact = self.is_compact();
+
         h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_2()
-            .child(div().w(px(58.)).truncate().child(self.quality.clone()))
-            .child(div().w(px(52.)).truncate().child(self.container.clone()))
-            .child(div().w(px(62.)).truncate().child(self.codec.clone()))
-            .child(div().w(px(84.)).truncate().child(self.bitrate.clone()))
-            .child(div().flex_1().min_w_0().truncate().child(self.size.clone()))
+            .child(
+                div()
+                    .w(px(58.))
+                    .when(compact, |col| col.flex_1().min_w_0())
+                    .truncate()
+                    .child(self.quality.clone()),
+            )
+            .child(
+                div()
+                    .w(px(52.))
+                    .when(compact, |col| col.flex_1().min_w_0().text_center())
+                    .truncate()
+                    .child(self.container.clone()),
+            )
+            .when(!compact, |row| {
+                row.child(div().w(px(62.)).truncate().child(self.codec.clone()))
+                    .child(div().w(px(84.)).truncate().child(self.bitrate.clone()))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(compact, |col| col.text_right())
+                    .truncate()
+                    .child(self.size.clone())
+                    .id("video-format-size")
+                    .test_support(),
+            )
+    }
+}
+
+#[derive(Default)]
+struct VideoFormatItems(Vec<VideoSelectOption>);
+
+impl SelectDelegate for VideoFormatItems {
+    type Item = VideoSelectOption;
+
+    fn items_count(&self, section: usize) -> usize {
+        self.0.items_count(section)
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        self.0.item(ix)
+    }
+
+    fn position<V: PartialEq>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SelectItem<Value = V>,
+    {
+        SelectDelegate::position(&self.0, value)
+    }
+
+    fn render_item(
+        &self,
+        _: IndexPath,
+        item: &Self::Item,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        // The default label wrapper shrinks to its text width inside the dropdown.
+        item.is_compact().then(|| {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(item.render(window, cx))
+                .child(
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .when(!checked, |icon| icon.invisible()),
+                )
+                .into_any_element()
+        })
     }
 }
 
@@ -298,7 +375,7 @@ pub struct HomeView {
     end_time_input: Entity<InputState>,
     range_slider: Entity<SliderState>,
 
-    video_select: Entity<SelectState<Vec<VideoSelectOption>>>,
+    video_select: Entity<SelectState<VideoFormatItems>>,
     audio_for_video_select: Entity<SelectState<Vec<AudioSelectOption>>>,
     audio_select: Entity<SelectState<Vec<AudioSelectOption>>>,
     output_format_select: Entity<SelectState<Vec<SelectOption>>>,
@@ -386,7 +463,7 @@ impl HomeView {
         });
 
         let video_select =
-            cx.new(|cx| SelectState::new(Vec::<VideoSelectOption>::new(), None, window, cx));
+            cx.new(|cx| SelectState::new(VideoFormatItems::default(), None, window, cx));
         let audio_for_video_select =
             cx.new(|cx| SelectState::new(Vec::<AudioSelectOption>::new(), None, window, cx));
         let audio_select =
@@ -781,7 +858,7 @@ impl HomeView {
             .collect();
 
         self.video_select.update(cx, |s, cx| {
-            s.set_items(video_items, window, cx);
+            s.set_items(VideoFormatItems(video_items), window, cx);
             s.set_selected_index(
                 sel.default_video_index.map(|i| IndexPath::default().row(i)),
                 window,
@@ -4058,7 +4135,44 @@ fn format_fetch_error(err: &YtdlError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::MediaTab;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn compact_video_format_size_uses_the_dropdown_width(cx: &mut TestAppContext) {
+        struct VideoPicker(Entity<SelectState<VideoFormatItems>>);
+
+        impl Render for VideoPicker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(440.)).child(Select::new(&self.0))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let option =
+                VideoSelectOption::from_format_label("1080p • mp4 • ~166.81 MB", "137".into());
+            VideoPicker(cx.new(|cx| {
+                SelectState::new(VideoFormatItems(vec![option]), None, window, cx)
+            }))
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("input", cx);
+            window.render_frame(cx);
+
+            let input = window.find("input").bounds();
+            let size = window.find("video-format-size").bounds();
+            assert!(
+                size.size.width >= px(100.),
+                "file size column is too narrow: {size:?}"
+            );
+            assert!(
+                size.right() > input.right() - px(64.),
+                "file size column is too far from the right edge: {size:?}"
+            );
+        });
+    }
 
     #[test]
     fn media_tab_maps_default_window_config_values() {

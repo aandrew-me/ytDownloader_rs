@@ -38,7 +38,7 @@ pub struct AppConfig {
     pub preferred_video_codec: String,
     #[serde(default = "default_audio_format")]
     pub preferred_audio_format: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub show_more_formats: bool,
     #[serde(default = "default_true")]
     pub embed_thumbnail: bool,
@@ -202,7 +202,7 @@ impl Default for AppConfig {
             preferred_video_quality: default_video_quality(),
             preferred_video_codec: default_video_codec(),
             preferred_audio_format: default_audio_format(),
-            show_more_formats: false,
+            show_more_formats: true,
             embed_thumbnail: true,
             max_active_downloads: default_max_downloads(),
             concurrent_fragments: default_concurrent_fragments(),
@@ -751,11 +751,14 @@ mod tests {
         };
 
         config.ensure_file_at(&path).expect("initialize config");
-        assert_eq!(AppConfig::load_from(&path).preferred_video_quality, 2160);
+        let initialized = AppConfig::load_from(&path);
+        assert_eq!(initialized.preferred_video_quality, 2160);
+        assert!(initialized.show_more_formats);
 
-        let existing = r#"{"preferredVideoQuality":720,"unknown":true}"#;
+        let existing = r#"{"preferredVideoQuality":720,"showMoreFormats":false,"unknown":true}"#;
         std::fs::write(&path, existing).expect("write existing config");
         config.ensure_file_at(&path).expect("keep existing config");
+        assert!(!AppConfig::load_from(&path).show_more_formats);
         assert_eq!(
             std::fs::read_to_string(&path).expect("read existing config"),
             existing
@@ -775,6 +778,7 @@ mod tests {
             .expect("write fixture");
 
         let mut cfg = AppConfig::load_from(&path);
+        assert!(cfg.show_more_formats);
         assert!(cfg.extra.contains_key("bounds"));
         assert_eq!(cfg.saved_window_bounds(), Some((10.0, 20.0, 900.0, 640.0)));
         assert!(cfg.is_window_maximized());
