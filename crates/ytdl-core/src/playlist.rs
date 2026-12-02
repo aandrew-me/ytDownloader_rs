@@ -10,8 +10,8 @@ use crate::binaries::BinaryPaths;
 use crate::logs::{LogBuffer, LogLevel};
 use crate::utils::{build_codec_filter, format_time};
 use crate::ytdlp::{
-    CancelHandle, ProgressEvent, YtdlError, download_output_lines, new_command, parse_ytdlp_line,
-    validate_url,
+    CancelHandle, ProgressEvent, YtdlError, check_download_status, download_output_lines,
+    log_download_error, new_command, parse_ytdlp_line, validate_url,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -619,8 +619,11 @@ pub fn run_batch_playlist(
     logs: Option<&LogBuffer>,
     mut on_event: impl FnMut(PlaylistBatchEvent),
 ) -> Result<(), YtdlError> {
-    validate_url(&spec.url)?;
-    let yt_dlp = binaries.yt_dlp.as_deref().ok_or(YtdlError::YtDlpNotFound)?;
+    validate_url(&spec.url).map_err(|err| log_download_error(logs, err))?;
+    let yt_dlp = binaries
+        .yt_dlp
+        .as_deref()
+        .ok_or_else(|| log_download_error(logs, YtdlError::YtDlpNotFound))?;
     let args = build_batch_playlist_args(binaries, spec);
 
     if let Some(log) = logs {
@@ -636,7 +639,8 @@ pub fn run_batch_playlist(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|err| log_download_error(logs, err))?;
 
     cancel.set_pid(child.id());
 
@@ -673,16 +677,12 @@ pub fn run_batch_playlist(
         if cancel.is_cancelled() {
             break;
         }
-        if is_err {
-            if let Some(log) = logs {
-                log.push(LogLevel::Warn, "yt-dlp", &line);
-            }
-        } else if let Some(ev) = parse_batch_playlist_line(&line) {
+        if !is_err && let Some(ev) = parse_batch_playlist_line(&line) {
             on_event(ev);
         }
     }
 
-    let status = child.wait()?;
+    let status = child.wait().map_err(|err| log_download_error(logs, err))?;
     if let Some(h) = stdout_handle {
         let _ = h.join();
     }
@@ -693,15 +693,7 @@ pub fn run_batch_playlist(
     if cancel.is_cancelled() {
         return Err(YtdlError::Cancelled);
     }
-    if !status.success() {
-        let msg = stderr_text.trim();
-        return Err(YtdlError::ProcessFailed(if msg.is_empty() {
-            format!("yt-dlp exited with status {status}")
-        } else {
-            msg.to_string()
-        }));
-    }
-    Ok(())
+    check_download_status(status, &stderr_text, logs)
 }
 
 #[cfg(test)]

@@ -1,8 +1,10 @@
 //! Homepage view: faithful GPUI port of `html/index.html` `#view-home` & `src/renderer.js`.
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::{Button as BaseButton, Dialog, DialogBackdrop, DialogPopup, SelectableText};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,7 +24,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, ElementId,
     Entity, EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, SpringAnimation, SpringConfig,
+    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, radians, rgb,
 };
@@ -311,7 +313,8 @@ struct DownloadEntry {
     is_batch: bool,
     spec: DownloadSpec,
     command_preview: String,
-    removing: bool,
+    exit_started_at: Option<Instant>,
+    height: Rc<Cell<Pixels>>,
     status_text: String,
     speed_text: String,
     percent: f32,
@@ -420,7 +423,9 @@ impl HomeView {
     pub(crate) fn active_download_percents(&self) -> impl Iterator<Item = f32> + '_ {
         self.downloads
             .iter()
-            .filter(|entry| !entry.removing && entry.status == DownloadStatus::Running)
+            .filter(|entry| {
+                entry.exit_started_at.is_none() && entry.status == DownloadStatus::Running
+            })
             .map(|entry| entry.percent)
     }
 
@@ -1489,7 +1494,8 @@ impl HomeView {
                 is_batch,
                 spec,
                 command_preview,
-                removing: false,
+                exit_started_at: None,
+                height: Rc::default(),
                 status_text: if can_start_now {
                     "Preparing...".into()
                 } else {
@@ -1544,7 +1550,8 @@ impl HomeView {
                 is_batch: false,
                 spec,
                 command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
-                removing: false,
+                exit_started_at: None,
+                height: Rc::default(),
                 status_text: "Downloading 45%".into(),
                 speed_text: "2.4 MiB/s".into(),
                 percent: 45.0,
@@ -1709,11 +1716,6 @@ impl HomeView {
                                     Err(err) => {
                                         let msg = err.to_string();
                                         entry.status_text = "Failed".into();
-                                        view.state.read(cx).logs.push(
-                                            LogLevel::Error,
-                                            "download",
-                                            &msg,
-                                        );
                                         entry.status = DownloadStatus::Failed(msg);
                                     }
                                 }
@@ -1722,11 +1724,11 @@ impl HomeView {
                                     && !view
                                         .downloads
                                         .iter()
-                                        .any(|d| !d.removing && matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
+                                        .any(|d| d.exit_started_at.is_none() && matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
                                     && view
                                         .downloads
                                         .iter()
-                                        .any(|d| !d.removing && matches!(d.status, DownloadStatus::Completed(_)))
+                                        .any(|d| d.exit_started_at.is_none() && matches!(d.status, DownloadStatus::Completed(_)))
                                 {
                                     cx.quit();
                                 }
@@ -1745,7 +1747,9 @@ impl HomeView {
 
     fn retry_download(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(entry) = self.downloads.iter_mut().find(|entry| {
-            entry.id == id && !entry.removing && matches!(entry.status, DownloadStatus::Failed(_))
+            entry.id == id
+                && entry.exit_started_at.is_none()
+                && matches!(entry.status, DownloadStatus::Failed(_))
         }) else {
             return;
         };
@@ -3011,12 +3015,13 @@ impl HomeView {
         matches: impl Fn(&DownloadEntry) -> bool,
         cx: &mut Context<Self>,
     ) {
+        let started_at = cx.background_executor().now();
         let ids: HashSet<_> = self
             .downloads
             .iter_mut()
-            .filter(|entry| !entry.removing && matches(entry))
+            .filter(|entry| entry.exit_started_at.is_none() && matches(entry))
             .map(|entry| {
-                entry.removing = true;
+                entry.exit_started_at = Some(started_at);
                 entry.id
             })
             .collect();
@@ -3029,7 +3034,9 @@ impl HomeView {
             self.downloads.retain(|entry| !ids.contains(&entry.id));
         } else {
             cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(DOWNLOAD_EXIT).await;
+                let remaining =
+                    DOWNLOAD_EXIT.saturating_sub(cx.background_executor().now() - started_at);
+                cx.background_executor().timer(remaining).await;
                 let _ = view.update(cx, |this, cx| {
                     this.downloads.retain(|entry| !ids.contains(&entry.id));
                     cx.notify();
@@ -3309,11 +3316,21 @@ impl HomeView {
                 DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
             )
         });
+        let now = cx.background_executor().now();
+        let row_gap = window.rem_size() * 0.75;
+        if !cx.reduce_motion()
+            && self.downloads.iter().any(|entry| {
+                entry
+                    .exit_started_at
+                    .is_some_and(|start| now - start < DOWNLOAD_EXIT)
+            })
+        {
+            window.request_animation_frame();
+        }
 
         v_flex()
             .w_full()
             .flex_1()
-            .gap_3()
             .when(
                 self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching,
                 |this| {
@@ -3345,11 +3362,11 @@ impl HomeView {
                 },
             )
             .when(!self.downloads.is_empty(), |this| {
-                this.children(self.downloads.iter().map(|entry| {
+                this.children(self.downloads.iter().enumerate().map(|(index, entry)| {
                     let entry_id = entry.id;
                     let cancel = entry.cancel.clone();
                     let thumb_url = entry.thumbnail.clone();
-                    let removing = entry.removing;
+                    let removing = entry.exit_started_at.is_some();
                     let has_remote_thumb = is_http_url(&thumb_url);
                     let completed_path = match &entry.status {
                         DownloadStatus::Completed(p) => Some(p.clone()),
@@ -3470,6 +3487,7 @@ impl HomeView {
                         .id(("dl-card", entry_id))
                         .test_support()
                         .relative()
+                        .flex_shrink_0()
                         .w_full()
                         .max_w(px(900.))
                         .mx_auto()
@@ -3782,15 +3800,29 @@ impl HomeView {
                                 }),
                         )
                         .children(summary_dismiss);
-                    if removing {
-                        card.with_animation(
-                            ("download-exit", entry_id),
-                            Animation::new(DOWNLOAD_EXIT).with_easing(|t| t * t * (3. - 2. * t)),
-                            |card, progress| card.opacity(1. - progress).top(px(-8. * progress)),
-                        )
-                        .into_any_element()
+                    let gap = if index + 1 < self.downloads.len() || has_clearable {
+                        row_gap
                     } else {
-                        card.into_any_element()
+                        px(0.)
+                    };
+                    let row = v_flex().w_full().flex_shrink_0();
+                    if let Some(started_at) = entry.exit_started_at {
+                        let t =
+                            ((now - started_at).as_secs_f32() / DOWNLOAD_EXIT.as_secs_f32()).min(1.);
+                        let remaining = 1. - t * t * (3. - 2. * t);
+                        row.h(entry.height.get() * remaining)
+                            .mb(gap * remaining)
+                            .overflow_hidden()
+                            .child(card.opacity(remaining))
+                    } else {
+                        let height = entry.height.clone();
+                        row.mb(gap)
+                            .on_children_prepainted(move |bounds, _, _| {
+                                if let Some(card) = bounds.first() {
+                                    height.set(card.size.height);
+                                }
+                            })
+                            .child(card)
                     }
                 }))
                 .when(has_clearable, |col| {

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -813,7 +813,58 @@ pub fn run_download(
     run_download_with_logs(binaries, spec, cancel, None, on_progress)
 }
 
-/// Runs a download synchronously while recording command and stderr lines into `LogBuffer`.
+pub(crate) fn log_download_error(
+    logs: Option<&LogBuffer>,
+    error: impl Into<YtdlError>,
+) -> YtdlError {
+    let error = error.into();
+    if let Some(log) = logs {
+        log.push(LogLevel::Error, "yt-dlp", error.to_string());
+    }
+    error
+}
+
+pub(crate) fn check_download_status(
+    status: ExitStatus,
+    stderr: &str,
+    logs: Option<&LogBuffer>,
+) -> Result<(), YtdlError> {
+    let msg = stderr.trim();
+    if let Some(log) = logs {
+        let lines = || msg.split(['\r', '\n']).map(str::trim);
+        let mut logged_error = false;
+        for line in lines().filter(|line| line.starts_with("ERROR:")) {
+            log.push(LogLevel::Error, "yt-dlp", line);
+            logged_error = true;
+        }
+        if !status.success() && !logged_error {
+            let detail = lines().rev().find(|line| {
+                !line.is_empty()
+                    && !line.starts_with('[')
+                    && !line.starts_with("WARNING:")
+                    && !line.starts_with("frame=")
+                    && !line.starts_with("size=")
+            });
+            let message = match detail {
+                Some(detail) => format!("yt-dlp exited with status {status}: {detail}"),
+                None => format!("yt-dlp exited with status {status}"),
+            };
+            log.push(LogLevel::Error, "yt-dlp", message);
+        }
+    }
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(YtdlError::ProcessFailed(if msg.is_empty() {
+            format!("yt-dlp exited with status {status}")
+        } else {
+            msg.to_string()
+        }))
+    }
+}
+
+/// Runs a download synchronously while recording the command and errors into `LogBuffer`.
 pub fn run_download_with_logs(
     binaries: &BinaryPaths,
     spec: &DownloadSpec,
@@ -821,7 +872,10 @@ pub fn run_download_with_logs(
     logs: Option<&LogBuffer>,
     mut on_progress: impl FnMut(ProgressEvent),
 ) -> Result<PathBuf, YtdlError> {
-    let yt_dlp = binaries.yt_dlp.as_deref().ok_or(YtdlError::YtDlpNotFound)?;
+    let yt_dlp = binaries
+        .yt_dlp
+        .as_deref()
+        .ok_or_else(|| log_download_error(logs, YtdlError::YtDlpNotFound))?;
     let prepared = build_download_args(binaries, spec);
 
     if let Some(log) = logs {
@@ -837,7 +891,8 @@ pub fn run_download_with_logs(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|err| log_download_error(logs, err))?;
 
     cancel.set_pid(child.id());
 
@@ -879,9 +934,6 @@ pub fn run_download_with_logs(
             break;
         }
         if is_err {
-            if let Some(log) = logs {
-                log.push(LogLevel::Warn, "yt-dlp", &line);
-            }
             if is_trim && let Some(ev) = parse_ffmpeg_trim_line(&line, target_dur) {
                 on_progress(ev);
             }
@@ -893,7 +945,7 @@ pub fn run_download_with_logs(
         }
     }
 
-    let status = child.wait()?;
+    let status = child.wait().map_err(|err| log_download_error(logs, err))?;
     if let Some(h) = stdout_handle {
         let _ = h.join();
     }
@@ -914,14 +966,7 @@ pub fn run_download_with_logs(
         return Err(YtdlError::Cancelled);
     }
 
-    if !status.success() {
-        let msg = stderr_text.trim();
-        return Err(YtdlError::ProcessFailed(if msg.is_empty() {
-            format!("yt-dlp exited with status {status}")
-        } else {
-            msg.to_string()
-        }));
-    }
+    check_download_status(status, &stderr_text, logs)?;
 
     let final_str = printed_path
         .or(detected_path)
@@ -976,6 +1021,33 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_logs_keep_errors_and_skip_routine_output() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let logs = LogBuffer::new();
+        let progress = "[download] 50%\rframe=120 time=00:00:15.00 speed=2x\n[debug] Finished";
+        assert!(check_download_status(ExitStatus::from_raw(0), progress, Some(&logs)).is_ok());
+        assert!(logs.is_empty());
+
+        let stderr = format!("{progress}\nERROR: HTTP Error 403: Forbidden");
+        assert!(check_download_status(ExitStatus::from_raw(256), &stderr, Some(&logs)).is_err());
+        let entries = logs.snapshot();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].level, LogLevel::Error);
+        assert_eq!(entries[0].message, "ERROR: HTTP Error 403: Forbidden");
+
+        logs.clear();
+        let stderr = format!("{progress}\nConnection refused\n[debug] Closing connection");
+        assert!(check_download_status(ExitStatus::from_raw(256), &stderr, Some(&logs)).is_err());
+        let entries = logs.snapshot();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].message.ends_with(": Connection refused"));
+    }
 
     #[test]
     fn download_output_continues_after_non_utf8_bytes() {

@@ -1616,6 +1616,44 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn dismissing_a_home_download_moves_the_next_card_during_the_animation(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        let lower_card = ("dl-card", 9999_u64);
+        let original_top = cx
+            .update_window(window.into(), |_, window, cx| {
+                shell.read(cx).home.clone().update(cx, |home, cx| {
+                    home.push_test_download("Lower download", "", true, cx);
+                    home.push_test_download("Upper download", "", true, cx);
+                });
+                window.render_frame(cx);
+                let top = window.find(lower_card).bounds().top();
+                window.click(("dismiss-dl", 10000_u64), cx);
+                top
+            })
+            .unwrap();
+
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(80));
+        let halfway_top = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find(("dl-card", 10000_u64)).is_some());
+                window.find(lower_card).bounds().top()
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 10000_u64)).is_none());
+            let final_top = window.find(lower_card).bounds().top();
+            assert!(final_top < halfway_top && halfway_top < original_top);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn failed_download_shows_error_details_and_queues_retry(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx);
         let message = format!(
