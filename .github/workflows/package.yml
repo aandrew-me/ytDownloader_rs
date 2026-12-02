@@ -5,6 +5,10 @@ on:
     branches: [release]
   workflow_dispatch:
 
+concurrency:
+  group: release-packages
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -42,7 +46,10 @@ jobs:
               exit 1
             fi
           else
-            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes "Automated build artifacts."
+            flags=()
+            if [[ "${version%%+*}" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" \
+              --notes "Automated build artifacts." "${flags[@]}"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -143,6 +150,8 @@ jobs:
           done
 
       - name: Build Rust app
+        env:
+          YTDL_UPDATE_PUBLIC_KEY: ${{ !startsWith(matrix.target, 'macos-') && vars.YTDL_UPDATE_PUBLIC_KEY || '' }}
         run: cargo build --locked --release -p ytdl-app
 
       - name: Assemble portable package
@@ -170,11 +179,22 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           case '${{ matrix.target }}' in
             windows-*) formats=nsis; unset NSISDIR ;;
-            macos-*) formats=dmg ;;
+            macos-*)
+              formats=dmg
+              if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then
+                unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              fi
+              ;;
             linux-*)
               formats=deb,appimage
               export APPIMAGE_EXTRACT_AND_RUN=1
@@ -196,6 +216,8 @@ jobs:
               config = tomllib.load(file)
           config.pop('before-packaging-command')
           config['version'] = os.environ['RELEASE_TAG'].removeprefix('v')
+          if os.environ.get('APPLE_SIGNING_IDENTITY') and os.sys.platform == 'darwin':
+              config['macos']['signing-identity'] = os.environ['APPLE_SIGNING_IDENTITY']
           print(json.dumps(config))
           PY
           cargo packager --formats "$formats" --config packager-ci.json --out-dir dist/native
@@ -213,3 +235,34 @@ jobs:
             linux-*) assets+=(dist/native/*.deb dist/native/*.AppImage) ;;
           esac
           gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  sign-update:
+    needs: [create-draft, package]
+    if: vars.YTDL_UPDATE_PUBLIC_KEY != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate the update manifest
+        run: |
+          gh release download "$RELEASE_TAG" --dir update-assets \
+            --pattern '*-setup.exe' --pattern '*.AppImage'
+          python3 scripts/update_manifest.py "$RELEASE_TAG" update-assets > updater.json
+          cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Sign and upload the manifest to the draft
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.YTDL_UPDATE_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.YTDL_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          : "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:?Configure the update signing key}"
+          cargo packager signer sign updater.json
+          gh release upload "$RELEASE_TAG" updater.json updater.json.sig --clobber

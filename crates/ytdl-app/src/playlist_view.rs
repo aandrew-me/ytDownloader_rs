@@ -229,6 +229,10 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
 }
 
 impl PlaylistView {
+    pub fn has_active_downloads(&self) -> bool {
+        self.batch_is_downloading || self.selective_is_downloading
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = state.read(cx).config.clone();
         let pref_q = cfg.preferred_video_quality.to_string();

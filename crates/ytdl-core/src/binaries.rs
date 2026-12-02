@@ -123,91 +123,6 @@ pub fn js_runtime_version(spec: &str) -> Option<String> {
     }
 }
 
-/// App release check outcome against GitHub Releases.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AppUpdateStatus {
-    UpToDate,
-    Available { version: String, url: String },
-}
-
-fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let core = clean.split('-').next().unwrap_or(clean);
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
-}
-
-/// Checks GitHub Releases for a newer app version (`"stable"` or `"beta"` channel).
-pub fn check_app_update(current_version: &str, channel: &str) -> Result<AppUpdateStatus, String> {
-    let api_url = if channel == "beta" {
-        "https://api.github.com/repos/aandrew-me/ytDownloader/releases?per_page=10"
-    } else {
-        "https://api.github.com/repos/aandrew-me/ytDownloader/releases/latest"
-    };
-    let mut cmd = std::process::Command::new("curl");
-    cmd.args([
-        "-fsSL",
-        "--max-time",
-        "15",
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-H",
-        "User-Agent: ytDownloader",
-        api_url,
-    ])
-    .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to run curl: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("curl exited with {}", out.status)
-        } else {
-            err
-        });
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Invalid GitHub API JSON: {e}"))?;
-    let release = if json.is_array() {
-        json.as_array()
-            .and_then(|arr| arr.iter().find(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false)))
-            .ok_or_else(|| "No releases found.".to_string())?
-    } else {
-        &json
-    };
-    let tag = release
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let html_url = release
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/aandrew-me/ytDownloader/releases")
-        .to_string();
-    let Some(remote) = parse_semver_tuple(tag) else {
-        return Ok(AppUpdateStatus::UpToDate);
-    };
-    let current = parse_semver_tuple(current_version).unwrap_or((0, 0, 0));
-    if remote > current {
-        Ok(AppUpdateStatus::Available {
-            version: tag.to_string(),
-            url: html_url,
-        })
-    } else {
-        Ok(AppUpdateStatus::UpToDate)
-    }
-}
-
 /// Runs `yt-dlp -U` to self-update the configured `yt-dlp` binary.
 pub fn update_ytdlp(binaries: &BinaryPaths) -> Result<String, String> {
     let Some(path) = binaries.yt_dlp.as_deref() else {
@@ -742,7 +657,6 @@ mod tests {
         if let Some((url, _)) = ytdlp_download_target_for_channel("master") {
             assert!(url.contains("yt-dlp-master-builds"));
         }
-        assert_eq!(parse_semver_tuple("v1.2.3-beta.1"), Some((1, 2, 3)));
     }
 
     #[cfg(target_os = "freebsd")]

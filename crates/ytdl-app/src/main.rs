@@ -16,6 +16,7 @@ mod sidebar;
 mod smooth_scroll;
 mod themes;
 mod tray;
+mod updater;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -29,9 +30,11 @@ use app_state::{AppState, AppStateEvent, h_flex_dir};
 use assets::{AppAssets, AppIcon, register_app_fonts};
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Bounds, Context, ElementId, Entity,
@@ -335,6 +338,7 @@ impl MainShell {
             this.switch_page(NavPage::Playlist, window, cx);
         });
 
+        let update_sub = cx.observe(&state, |_, _, cx| cx.notify());
         home.update(cx, |h, cx| h.focus(window, cx));
 
         Self {
@@ -352,7 +356,7 @@ impl MainShell {
             about_view,
             theme_select,
             system_ytdlp: None,
-            _subs: vec![sub, search_sub, playlist_sub],
+            _subs: vec![sub, search_sub, playlist_sub, update_sub],
         }
     }
 }
@@ -416,6 +420,13 @@ impl Render for MainShell {
         let logs_label = st.translations.t("logs").to_string();
         let prefs_label = st.translations.t("preferences").to_string();
         let about_label = st.translations.t("about").to_string();
+        let app_update_label = st.app_update.offer().map(|offer| {
+            format!(
+                "{} · v{}",
+                st.translations.t_or("updateAvailable", "Update available"),
+                offer.release.version,
+            )
+        });
         let nav_items = [
             (home_label, AppIcon::NavHome, NavPage::Home),
             (search_label, AppIcon::NavSearch, NavPage::Search),
@@ -577,14 +588,25 @@ impl Render for MainShell {
             .bg(theme.background)
             .child(sidebar)
             .child(
-                div()
+                v_flex()
                     .id("shell-content")
                     .test_support()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
-                    .child(match self.active_page {
+                    .when_some(app_update_label.filter(|_| !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences), |col, label| {
+                        col.child(
+                            div().px_3().pt_2().child(
+                                Button::new("shell-app-update").link().with_size(Size::Small).label(label)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.switch_page(NavPage::Preferences, window, cx);
+                                        this.prefs_view.update(cx, |prefs, cx| prefs.show_updates(window, cx));
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(match self.active_page {
                         NavPage::Home => self.home.clone().into_any_element(),
                         NavPage::Search => self.search_view.clone().into_any_element(),
                         NavPage::Playlist => self.playlist_view.clone().into_any_element(),
@@ -593,7 +615,7 @@ impl Render for MainShell {
                         NavPage::Preferences => self.prefs_view.clone().into_any_element(),
                         NavPage::Logs => self.logs_view.clone().into_any_element(),
                         NavPage::About => self.about_view.clone().into_any_element(),
-                    })
+                    }))
                     .with_animation(
                         ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
                         Animation::new(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS))
@@ -893,6 +915,82 @@ fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui
     });
 }
 
+fn show_manual_app_update(
+    state: &Entity<AppState>,
+    version: &str,
+    url: String,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let tr = &state.read(cx).translations;
+    let title = format!(
+        "{} · v{version}",
+        tr.t_or("updateAvailable", "Update available"),
+    );
+    let detail = tr.t("appUpdateMacManual").to_owned();
+    let buttons = [
+        gpui_kit::PromptButton::ok(tr.t_or("openGithubReleases", "Download from GitHub").to_owned()),
+        gpui_kit::PromptButton::cancel(tr.t_or("later", "Later").to_owned()),
+    ];
+    let answer = window.prompt(gpui_kit::PromptLevel::Info, &title, Some(&detail), &buttons, cx);
+    cx.spawn(async move |cx| {
+        if matches!(answer.await, Ok(0)) {
+            cx.update(|cx| cx.open_url(&url));
+        }
+    })
+    .detach();
+}
+
+fn install_app_update(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    let active = runtime.active_window.borrow().clone();
+    let Some(active) = active else {
+        return;
+    };
+    let shell = active.shell.read(cx);
+    if shell.home.read(cx).has_active_downloads()
+        || shell.playlist_view.read(cx).has_active_downloads()
+        || shell.compressor_view.read(cx).has_active_compression()
+        || runtime.state.read(cx).ytdlp_download_progress.is_some()
+    {
+        let label = runtime
+            .state
+            .read(cx)
+            .translations
+            .t_or(
+                "appUpdateWaitForJobs",
+                "Finish or cancel active downloads and compression jobs before installing the update.",
+            )
+            .to_owned();
+        let _ = active.handle.update(cx, |_, window, cx| {
+            window.push_notification(
+                Notification::new()
+                    .with_type(NotificationType::Warning)
+                    .message(label),
+                cx,
+            );
+        });
+        return;
+    }
+    let started = runtime.state.update(cx, |state, cx| {
+        if !matches!(state.app_update, updater::Status::Ready(..)) {
+            return false;
+        }
+        let updater::Status::Ready(_, dir) = std::mem::take(&mut state.app_update) else {
+            return false;
+        };
+        if let Err(error) = updater::start_installer(dir) {
+            state.app_update = updater::Status::Error(error);
+            cx.notify();
+            return false;
+        }
+        state.save();
+        true
+    });
+    if started {
+        apply_tray_action(TrayAction::Quit, runtime, cx);
+    }
+}
+
 fn apply_hotkey_trigger(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     focus_main_window(runtime, cx, |shell, window, cx| {
         shell.switch_page(NavPage::Home, window, cx);
@@ -937,6 +1035,21 @@ fn sync_hotkey_with_state(
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let mut startup_update_error = None;
+    if let Some(arg) = args.next() {
+        if arg == updater::APPLY_ARG {
+            if let Some(dir) = args.next()
+                && let Err(error) = updater::apply_staged(&PathBuf::from(dir))
+            {
+                eprintln!("{error}");
+            }
+            return;
+        }
+        if arg == updater::ERROR_ARG {
+            startup_update_error = args.next().map(|arg| arg.to_string_lossy().into_owned());
+        }
+    }
     let Some(_instance_lock) = acquire_single_instance_lock() else {
         eprintln!("ytDownloader is already running.");
         return;
@@ -952,10 +1065,15 @@ fn main() {
     // Clicking the macOS Dock icon while hidden routes through the same tray restore flow.
     app.on_reopen(|_| tray::request_show_window());
 
-    app.run(|cx| {
+    app.run(move |cx| {
         gpui_kit::init(cx);
         register_app_fonts(cx);
-        let state_val = AppState::load();
+        let mut state_val = AppState::load();
+        let show_update_error = startup_update_error.is_some();
+        if let Some(error) = startup_update_error {
+            state_val.logs.push(LogLevel::Error, "updater", error.clone());
+            state_val.app_update = updater::Status::Error(error);
+        }
         let theme_id = state_val.config.theme.clone();
         let initial_tray_enabled = state_val.config.close_to_tray;
         let initial_tray_labels = TrayLabels::from_translations(&state_val.translations);
@@ -975,6 +1093,11 @@ fn main() {
         };
 
         open_main_window(&runtime, cx);
+        if show_update_error {
+            focus_main_window(&runtime, cx, |shell, window, cx| {
+                shell.switch_page(NavPage::Preferences, window, cx);
+            });
+        }
         sync_hotkey_with_state(&runtime, None, cx);
 
         let rt_sync = runtime.clone();
@@ -990,8 +1113,20 @@ fn main() {
             AppStateEvent::SetHotkeyPaused(paused) => {
                 sync_hotkey_with_state(&rt_sync, Some(*paused), cx);
             }
+            AppStateEvent::InstallAppUpdate => install_app_update(&rt_sync, cx),
+            AppStateEvent::ShowManualAppUpdate { version, url } => {
+                let active = rt_sync.active_window.borrow().clone();
+                if let Some(active) = active {
+                    let _ = active.handle.update(cx, |_, window, cx| {
+                        show_manual_app_update(&rt_sync.state, version, url.clone(), window, cx);
+                    });
+                }
+            }
         })
         .detach();
+        if !show_update_error && state.read(cx).config.auto_update {
+            updater::check(&state, cx);
+        }
 
         let rt_quit = runtime.clone();
         cx.on_app_quit(move |_| {
@@ -1052,6 +1187,34 @@ mod ui_tests {
             .expect("open test MainShell window");
             (win.downcast::<Root>().expect("Root window"), shell)
         })
+    }
+
+    #[gpui_kit::test]
+    fn manual_update_popup_opens_only_the_chosen_release(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        let url = format!("{}/tag/v1.2.3", ytdl_core::updater::RELEASES);
+        let show_popup = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let state = shell.read(cx).state.clone();
+                window
+                    .update(cx, |_, window, cx| {
+                        show_manual_app_update(&state, "1.2.3", url.clone(), window, cx);
+                    })
+                    .unwrap();
+            });
+        };
+        show_popup(cx);
+        let (title, detail) = cx.pending_prompt().expect("update popup");
+        assert!(title.contains("v1.2.3"));
+        assert!(detail.contains("install the new version manually"));
+        cx.simulate_prompt_answer("Later");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+
+        show_popup(cx);
+        cx.simulate_prompt_answer("Download from GitHub");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some(url.as_str()));
     }
 
     #[gpui_kit::test]

@@ -7,5 +7,6 @@ pub mod history;
 pub mod i18n;
 pub mod logs;
 pub mod playlist;
+pub mod updater;
 pub mod utils;
 pub mod ytdlp;

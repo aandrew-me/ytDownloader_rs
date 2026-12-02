@@ -291,6 +291,10 @@ fn white() -> Hsla {
 }
 
 impl CompressorView {
+    pub fn has_active_compression(&self) -> bool {
+        self.is_compressing
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let crf_slider = cx.new(|_| {
             SliderState::new()

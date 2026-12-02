@@ -341,6 +341,16 @@ pub struct HomeView {
 }
 
 impl HomeView {
+    pub fn has_active_downloads(&self) -> bool {
+        self.is_batch_running
+            || self.downloads.iter().any(|entry| {
+                matches!(
+                    entry.status,
+                    DownloadStatus::Queued | DownloadStatus::Running | DownloadStatus::Paused
+                )
+            })
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = state.read(cx).config.clone();
 

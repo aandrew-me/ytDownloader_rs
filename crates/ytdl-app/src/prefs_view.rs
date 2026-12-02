@@ -7,7 +7,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::base::{Disableable as _, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::{Notification, NotificationType};
@@ -22,9 +22,7 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
-use ytdl_core::binaries::{
-    AppUpdateStatus, check_app_update, download_ytdlp_for_channel, update_ytdlp,
-};
+use ytdl_core::binaries::{download_ytdlp_for_channel, update_ytdlp};
 use ytdl_core::config::{
     AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
     extract_domains_from_netscape, parse_proxy_url,
@@ -34,6 +32,7 @@ use ytdl_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir, probe_binaries};
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
+use crate::updater::{self, Status as AppUpdateStatus};
 
 const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
 const DEFAULT_AUDIO_TEMPLATE: &str = "%(title)s.%(ext)s";
@@ -324,10 +323,6 @@ pub struct PrefsView {
     hotkey_focus: FocusHandle,
     recording_hotkey: bool,
 
-    // App update check
-    checking_app_update: bool,
-    app_update_status: Option<(String, Option<String>, bool)>,
-
     // yt-dlp update / channel download & async binary probe
     updating_ytdlp: bool,
     reloading_binaries: bool,
@@ -550,11 +545,15 @@ impl PrefsView {
             &update_channel_select,
             |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
                 if let SelectEvent::Confirm(Some(val)) = ev {
-                    this.state.update(cx, |st, _| {
-                        st.config.update_channel = val.clone();
-                        st.save();
+                    this.state.update(cx, |st, cx| {
+                        if st.config.update_channel != *val {
+                            st.config.update_channel = val.clone();
+                            st.app_update_epoch = st.app_update_epoch.wrapping_add(1);
+                            st.app_update = AppUpdateStatus::Idle;
+                            st.save();
+                            cx.notify();
+                        }
                     });
-                    cx.notify();
                 }
             },
         ));
@@ -735,6 +734,7 @@ impl PrefsView {
             }
         }));
 
+        subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
         let mut view = Self {
             state,
             active_tab: PrefsTab::General,
@@ -766,8 +766,6 @@ impl PrefsView {
             cookie_blocks: Vec::new(),
             hotkey_focus,
             recording_hotkey: false,
-            checking_app_update: false,
-            app_update_status: None,
             updating_ytdlp: false,
             reloading_binaries: false,
             binary_probe_epoch: 0,
@@ -1100,60 +1098,153 @@ impl PrefsView {
         cx.notify();
     }
 
-    fn check_for_app_updates(&mut self, cx: &mut Context<Self>) {
-        if self.checking_app_update {
-            return;
-        }
-        self.checking_app_update = true;
-        let (channel, checking_lbl) = {
-            let st = self.state.read(cx);
-            (
-                st.config.update_channel.clone(),
-                st.translations
-                    .t_or("checkingForUpdates", "Checking for updates...")
-                    .to_string(),
-            )
-        };
-        self.app_update_status = Some((checking_lbl, None, false));
+    pub fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_tab = PrefsTab::General;
+        self.search_query.clear();
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
+    }
 
-        let current = env!("CARGO_PKG_VERSION").to_string();
-        let task = cx
-            .background_executor()
-            .spawn(async move { check_app_update(&current, &channel) });
-
-        cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |view, cx| {
-                view.checking_app_update = false;
-                let tr = &view.state.read(cx).translations;
-                view.app_update_status = Some(match res {
-                    Ok(AppUpdateStatus::UpToDate) => (
-                        tr.t_or("upToDate", "You're on the latest version").to_string(),
-                        None,
-                        false,
-                    ),
-                    Ok(AppUpdateStatus::Available { version, url }) => (
-                        format!(
-                            "{}: {version}",
-                            tr.t_or("updateAvailable", "Update available")
-                        ),
-                        Some(url),
-                        false,
-                    ),
-                    Err(err) => (
-                        format!(
-                            "{}: {err}",
-                            tr.t_or("updateCheckFailed", "Failed to check for updates")
-                        ),
-                        None,
-                        true,
-                    ),
-                });
-                cx.notify();
+    fn app_update_row(&self, tr: &Translations, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let st = self.state.read(cx);
+        let status = &st.app_update;
+        let offer = status.offer();
+        let phase = match status {
+            AppUpdateStatus::Idle => String::new(),
+            AppUpdateStatus::Checking => tr
+                .t_or("checkingForUpdates", "Checking for updates…")
+                .into(),
+            AppUpdateStatus::UpToDate => tr.t_or("upToDate", "You're on the latest version").into(),
+            AppUpdateStatus::Available(offer) => {
+                format!(
+                    "{} · v{}",
+                    tr.t_or("updateAvailable", "Update available"),
+                    offer.release.version
+                )
+            }
+            AppUpdateStatus::Downloading(_, percent) => {
+                format!(
+                    "{} · {percent}%",
+                    tr.t_or("downloadingUpdate", "Downloading update")
+                )
+            }
+            AppUpdateStatus::Ready(_, _) => tr
+                .t_or(
+                    "updateDownloadedReady",
+                    "Update downloaded and ready to install",
+                )
+                .into(),
+            AppUpdateStatus::Error(error) => {
+                format!(
+                    "{} ({error})",
+                    tr.t_or("appUpdateFailed", "App update failed")
+                )
+            }
+        };
+        let is_error = matches!(status, AppUpdateStatus::Error(_));
+        let can_download =
+            matches!(status, AppUpdateStatus::Available(offer) if offer.can_install());
+        let ready = matches!(status, AppUpdateStatus::Ready(..));
+        let busy = status.busy();
+        let fallback = matches!(status, AppUpdateStatus::Available(offer) if !offer.can_install());
+        let release_link = offer.map(|offer| offer.release.url());
+        let notes = offer
+            .and_then(|offer| offer.release.notes.as_deref())
+            .map(str::trim)
+            .filter(|notes| !notes.is_empty())
+            .map(|notes| notes.chars().take(240).collect::<String>());
+        let theme = cx.theme();
+        let phase_color = if is_error {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        };
+        let check_label = tr.t_or("checkForUpdates", "Check for updates");
+        let fallback_message = if cfg!(target_os = "macos") {
+            tr.t("appUpdateMacManual")
+        } else {
+            tr.t_or("appUpdateManual", "Use your package manager or download the update from GitHub.")
+        };
+        let details = v_flex()
+            .gap_1()
+            .when(!phase.is_empty(), |details| {
+                details.child(
+                    div()
+                        .text_sm()
+                        .text_color(phase_color)
+                        .whitespace_normal()
+                        .child(phase),
+                )
+            })
+            .when(fallback, |details| {
+                details.child(
+                    div()
+                        .text_sm()
+                        .text_color(phase_color)
+                        .whitespace_normal()
+                    .child(fallback_message.to_owned()),
+                )
+            })
+            .when_some(notes, |details, notes| {
+                details.child(
+                    div()
+                        .text_sm()
+                        .text_color(phase_color)
+                        .whitespace_normal()
+                        .child(notes),
+                )
+            })
+            .when_some(release_link, |details, url| {
+                details.child(
+                    Button::new("pref-open-app-release")
+                        .link()
+                        .with_size(Size::XSmall)
+                        .icon(IconName::ExternalLink)
+                        .label(if fallback {
+                            tr.t_or("downloadInBrowser", "Download in Browser")
+                                .to_owned()
+                        } else {
+                            tr.t_or("releaseNotes", "Release Notes").to_owned()
+                        })
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
             });
-        })
-        .detach();
+        let controls = h_flex_dir(cx)
+            .flex_wrap()
+            .gap_2()
+            .id("pref-check-updates")
+            .test_support()
+            .child(
+                Button::new("pref-check-updates-btn")
+                    .outline()
+                    .with_size(Size::Small)
+                    .disabled(busy)
+                    .label(check_label.to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| updater::check(&this.state, cx))),
+            )
+            .when(can_download, |row| {
+                row.child(
+                    Button::new("pref-download-app-update")
+                        .primary()
+                        .with_size(Size::Small)
+                        .label(tr.t_or("appDownloadUpdate", "Download update").to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| updater::download(&this.state, cx))),
+                )
+            })
+            .when(ready, |row| {
+                row.child(
+                    Button::new("pref-install-app-update")
+                        .primary()
+                        .with_size(Size::Small)
+                        .label(tr.t_or("restartAndInstall", "Restart & Install").to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state
+                                .update(cx, |_, cx| cx.emit(AppStateEvent::InstallAppUpdate));
+                        })),
+                )
+            });
+        setting_row(check_label, details, controls, cx)
     }
 
     fn refresh_localized_controls(
@@ -1974,55 +2065,7 @@ impl Render for PrefsView {
                                     "updates check version release",
                                     &format!("{updates_hdr} {check_upd_label}"),
                                 ) {
-                                    let status_el = match &self.app_update_status {
-                                        Some((msg, url_opt, is_err)) => h_flex_dir(cx)
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(if *is_err {
-                                                        theme.danger
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .child(msg.clone()),
-                                            )
-                                            .when_some(url_opt.clone(), |row, url| {
-                                                let dl_browser = tr
-                                                    .t_or("downloadInBrowser", "Download in Browser")
-                                                    .to_string();
-                                                row.child(
-                                                    Button::new("pref-open-app-release")
-                                                        .link()
-                                                        .with_size(Size::XSmall)
-                                                        .icon(IconName::ExternalLink)
-                                                        .label(dl_browser)
-                                                        .on_click(move |_, _, cx| {
-                                                            cx.open_url(&url);
-                                                        }),
-                                                )
-                                            })
-                                            .into_any_element(),
-                                        None => div().into_any_element(),
-                                    };
-                                    update_rows.push(
-                                        setting_row(
-                                            check_upd_label,
-                                            status_el,
-                                            div().id("pref-check-updates").test_support().child(
-                                                Button::new("pref-check-updates-btn")
-                                                    .primary()
-                                                    .with_size(Size::Small)
-                                                    .label(check_upd_label.to_string())
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.check_for_app_updates(cx);
-                                                    })),
-                                            ),
-                                            cx,
-                                        )
-                                        .into_any_element(),
-                                    );
+                                    update_rows.push(self.app_update_row(&tr, cx).into_any_element());
                                 }
 
                                 let mut out = root;
@@ -3525,6 +3568,8 @@ mod tests {
                     AppStateEvent::SyncHotkey => "sync_hotkey",
                     AppStateEvent::SetHotkeyPaused(true) => "pause",
                     AppStateEvent::SetHotkeyPaused(false) => "unpause",
+                    AppStateEvent::InstallAppUpdate => "install-update",
+                    AppStateEvent::ShowManualAppUpdate { .. } => "manual-update",
                 };
                 events_sub.borrow_mut().push(tag);
             })

@@ -219,14 +219,13 @@ impl Render for AboutView {
                                     }),
                             )
                             .child(
-                                // shortcut: Electron used electron-updater for Squirrel/AppImage installers; standalone Rust binary links directly to GitHub Releases.
                                 Button::new("about-releases-btn")
                                     .outline()
                                     .with_size(Size::Medium)
                                     .icon(LucideIcon::RefreshCw)
                                     .label("Releases")
                                     .on_click(|_, _, cx| {
-                                        cx.open_url("https://github.com/aandrew-me/ytDownloader/releases");
+                                        cx.open_url(ytdl_core::updater::RELEASES);
                                     }),
                             ),
                     )

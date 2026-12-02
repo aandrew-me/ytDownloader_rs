@@ -49,6 +49,8 @@ pub enum AppStateEvent {
     SyncTray,
     SyncHotkey,
     SetHotkeyPaused(bool),
+    InstallAppUpdate,
+    ShowManualAppUpdate { version: String, url: String },
 }
 
 impl EventEmitter<AppStateEvent> for AppState {}
@@ -66,6 +68,8 @@ pub struct AppState {
     pub resolved_proxy: Option<String>,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_download_error: Option<String>,
+    pub app_update: crate::updater::Status,
+    pub app_update_epoch: u64,
     session_download_dir: Option<PathBuf>,
     persist: bool,
 }
@@ -113,6 +117,8 @@ impl AppState {
             resolved_proxy: active_proxy,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
+            app_update: Default::default(),
+            app_update_epoch: 0,
             session_download_dir: None,
             persist: true,
         }
@@ -135,6 +141,8 @@ impl AppState {
             resolved_proxy: None,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
+            app_update: Default::default(),
+            app_update_epoch: 0,
             session_download_dir: None,
             persist: false,
         }

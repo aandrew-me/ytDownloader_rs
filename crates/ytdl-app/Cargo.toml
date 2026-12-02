@@ -16,6 +16,8 @@ raw-window-handle = "0.6"
 # Disable default `libappindicator` feature so Linux/BSD builds don't require GTK/libappindicator;
 # the Linux target table below opts into pure-Rust `ksni` (StatusNotifierItem over D-Bus) instead.
 tray-icon = { version = "0.27", default-features = false }
+cargo-packager-updater = "=0.2.3"
+tempfile = "3.27"
 
 [dev-dependencies]
 gpui-kit = { version = "0.11.0", features = ["test-support"] }
