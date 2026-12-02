@@ -9111,6 +9111,7 @@ dependencies = [
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
  "png 0.18.1",
  "raw-window-handle",
@@ -9119,6 +9120,7 @@ dependencies = [
  "windows 0.62.2",
  "x11rb",
  "ytdl-core",
+ "zbus 5.19.0",
 ]
 
 [[package]]

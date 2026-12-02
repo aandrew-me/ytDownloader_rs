@@ -132,6 +132,7 @@ pub struct PlaylistView {
     batch_advanced_anim_epoch: u64,
     batch_subtitles: bool,
     batch_is_downloading: bool,
+    batch_download_epoch: u64,
     batch_cancel: Option<CancelHandle>,
     batch_playlist_name: String,
     batch_error: Option<String>,
@@ -154,11 +155,12 @@ pub struct PlaylistView {
     selective_entries: Vec<SelectiveRow>,
     selective_is_fetching: bool,
     selective_is_downloading: bool,
-    selective_cancelled: bool,
+    selective_download_epoch: u64,
     selective_active_cancel: Option<CancelHandle>,
     selective_error: Option<String>,
     selective_show_error_details: bool,
     selective_completed_count: usize,
+    selective_current_percent: f32,
     selective_total_selected: usize,
     selective_scroll_handle: VirtualListScrollHandle,
     selective_item_sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
@@ -229,6 +231,23 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
 }
 
 impl PlaylistView {
+    pub(crate) fn active_download_percents(&self) -> impl Iterator<Item = f32> {
+        let batch = self.batch_is_downloading.then(|| {
+            let current = self.batch_items.first().map_or(0.0, |item| item.percent);
+            if self.batch_total_count == 0 {
+                current
+            } else {
+                (100.0 * self.batch_completed_count as f32 + current) / self.batch_total_count as f32
+            }
+        });
+        let selective =
+            (self.selective_is_downloading && self.selective_total_selected > 0).then(|| {
+                (100.0 * self.selective_completed_count as f32 + self.selective_current_percent)
+                    / self.selective_total_selected as f32
+            });
+        batch.into_iter().chain(selective)
+    }
+
     pub fn has_active_downloads(&self) -> bool {
         self.batch_is_downloading || self.selective_is_downloading
     }
@@ -323,6 +342,7 @@ impl PlaylistView {
             batch_advanced_anim_epoch: 0,
             batch_subtitles: false,
             batch_is_downloading: false,
+            batch_download_epoch: 0,
             batch_cancel: None,
             batch_playlist_name: String::new(),
             batch_error: None,
@@ -342,11 +362,12 @@ impl PlaylistView {
             selective_entries: Vec::new(),
             selective_is_fetching: false,
             selective_is_downloading: false,
-            selective_cancelled: false,
+            selective_download_epoch: 0,
             selective_active_cancel: None,
             selective_error: None,
             selective_show_error_details: false,
             selective_completed_count: 0,
+            selective_current_percent: 0.0,
             selective_total_selected: 0,
             selective_scroll_handle: VirtualListScrollHandle::new(),
             selective_item_sizes: Rc::new(Vec::new()),
@@ -573,6 +594,8 @@ impl PlaylistView {
         let cancel = CancelHandle::new();
         self.batch_cancel = Some(cancel.clone());
         self.batch_is_downloading = true;
+        self.batch_download_epoch += 1;
+        let epoch = self.batch_download_epoch;
         self.batch_show_options = false;
         self.batch_error = None;
         self.batch_show_error_details = false;
@@ -601,6 +624,10 @@ impl PlaylistView {
             while let Ok(msg) = rx.recv().await {
                 let mut done = false;
                 let updated = this.update(cx, |view, cx| {
+                    if view.batch_download_epoch != epoch {
+                        done = true;
+                        return;
+                    }
                     match msg {
                         BatchMsg::Event(PlaylistBatchEvent::PlaylistTitle(name)) => {
                             view.batch_playlist_name = name;
@@ -836,8 +863,10 @@ impl PlaylistView {
         }
 
         self.selective_is_downloading = true;
-        self.selective_cancelled = false;
+        self.selective_download_epoch += 1;
+        let epoch = self.selective_download_epoch;
         self.selective_completed_count = 0;
+        self.selective_current_percent = 0.0;
         self.selective_total_selected = selected_indices.len();
 
         for &idx in &selected_indices {
@@ -883,7 +912,9 @@ impl PlaylistView {
         cx.spawn(async move |this, cx| {
             for (idx, row) in jobs {
                 let cancelled = this
-                    .read_with(cx, |v, _| v.selective_cancelled)
+                    .read_with(cx, |v, _| {
+                        !v.selective_is_downloading || v.selective_download_epoch != epoch
+                    })
                     .unwrap_or(true);
                 if cancelled {
                     break;
@@ -949,7 +980,11 @@ impl PlaylistView {
 
                 while let Ok(msg) = rx.recv().await {
                     let mut finished = false;
-                    let _ = this.update(cx, |view, cx| {
+                    let updated = this.update(cx, |view, cx| {
+                        if view.selective_download_epoch != epoch {
+                            finished = true;
+                            return;
+                        }
                         let Some(target) = view.selective_entries.get_mut(idx) else {
                             return;
                         };
@@ -961,6 +996,7 @@ impl PlaylistView {
                                     } else {
                                         target.percent = target.percent.max(pct);
                                     }
+                                    view.selective_current_percent = target.percent;
                                 }
                                 if let Some(st) = ev.status {
                                     target.status_text = st;
@@ -968,6 +1004,7 @@ impl PlaylistView {
                             }
                             ItemMsg::Done(res) => {
                                 finished = true;
+                                view.selective_current_percent = 0.0;
                                 view.selective_active_cancel = None;
                                 match res {
                                     Ok(path) => {
@@ -1021,13 +1058,16 @@ impl PlaylistView {
                         }
                         cx.notify();
                     });
-                    if finished {
+                    if updated.is_err() || finished {
                         break;
                     }
                 }
             }
 
             let _ = this.update(cx, |view, cx| {
+                if view.selective_download_epoch != epoch {
+                    return;
+                }
                 view.selective_is_downloading = false;
                 view.selective_active_cancel = None;
                 cx.notify();
@@ -1037,7 +1077,6 @@ impl PlaylistView {
     }
 
     fn stop_selective_downloads(&mut self, cx: &mut Context<Self>) {
-        self.selective_cancelled = true;
         self.selective_is_downloading = false;
         if let Some(c) = self.selective_active_cancel.take() {
             c.cancel();

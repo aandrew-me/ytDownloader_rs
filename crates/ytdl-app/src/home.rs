@@ -341,6 +341,13 @@ pub struct HomeView {
 }
 
 impl HomeView {
+    pub(crate) fn active_download_percents(&self) -> impl Iterator<Item = f32> + '_ {
+        self.downloads
+            .iter()
+            .filter(|entry| !entry.removing && entry.status == DownloadStatus::Running)
+            .map(|entry| entry.percent)
+    }
+
     pub fn has_active_downloads(&self) -> bool {
         self.is_batch_running
             || self.downloads.iter().any(|entry| {

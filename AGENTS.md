@@ -22,7 +22,7 @@ Pure-Rust desktop port of `../ytDownloader` using `gpui-kit` (`gpui-pre` + `gpui
 ## Deferred OS Extras (`shortcut:` Markers)
 - System tray (`closeToTray`, Windows implemented in `tray.rs`; macOS/Linux parity pending) & global hotkey (`main.rs`)
 - Second-instance window-focus IPC (`config.rs`, currently advisory lock file only)
-- OS desktop completion notifications (playlist) and taskbar progress bar
+- OS desktop completion notifications (playlist)
 
 ## Verification Commands (PowerShell)
 ```powershell

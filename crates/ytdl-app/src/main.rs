@@ -14,6 +14,7 @@ mod prefs_view;
 mod search_view;
 mod sidebar;
 mod smooth_scroll;
+mod taskbar_progress;
 mod themes;
 mod tray;
 mod updater;
@@ -103,6 +104,7 @@ struct MainShell {
     about_view: Entity<AboutView>,
     theme_select: Entity<SelectState<Vec<ThemeItem>>>,
     system_ytdlp: Option<PathBuf>,
+    taskbar_progress: taskbar_progress::TaskbarProgress,
     _subs: Vec<Subscription>,
 }
 
@@ -112,6 +114,16 @@ enum StartupDlEvent {
 }
 
 impl MainShell {
+    fn sync_taskbar_progress(&mut self, window: &Window, cx: &gpui_kit::App) {
+        let progress = taskbar_progress::average_percent(
+            self.home
+                .read(cx)
+                .active_download_percents()
+                .chain(self.playlist_view.read(cx).active_download_percents()),
+        );
+        self.taskbar_progress.update(window, progress);
+    }
+
     fn switch_page(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page != page {
             self.active_page = page;
@@ -339,6 +351,12 @@ impl MainShell {
         });
 
         let update_sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let home_progress_sub = cx.observe_in(&home, window, |this, _, window, cx| {
+            this.sync_taskbar_progress(window, cx);
+        });
+        let playlist_progress_sub = cx.observe_in(&playlist_view, window, |this, _, window, cx| {
+            this.sync_taskbar_progress(window, cx);
+        });
         home.update(cx, |h, cx| h.focus(window, cx));
 
         Self {
@@ -356,7 +374,15 @@ impl MainShell {
             about_view,
             theme_select,
             system_ytdlp: None,
-            _subs: vec![sub, search_sub, playlist_sub, update_sub],
+            taskbar_progress: Default::default(),
+            _subs: vec![
+                sub,
+                search_sub,
+                playlist_sub,
+                update_sub,
+                home_progress_sub,
+                playlist_progress_sub,
+            ],
         }
     }
 }
@@ -788,6 +814,7 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(680.), px(500.))),
+        app_id: Some(taskbar_progress::DESKTOP_APP_ID.into()),
         titlebar: Some(TitlebarOptions {
             title: Some("ytDownloader".into()),
             ..Default::default()
@@ -890,7 +917,10 @@ fn focus_main_window(
     }
     let _ = active.handle.update(cx, |_, window, cx| {
         window.activate_window();
-        active.shell.update(cx, |shell, cx| on_ready(shell, window, cx));
+        active.shell.update(cx, |shell, cx| {
+            shell.taskbar_progress.reapply(window);
+            on_ready(shell, window, cx);
+        });
     });
 }
 
