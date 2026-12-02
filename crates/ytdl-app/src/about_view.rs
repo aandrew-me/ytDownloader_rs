@@ -193,6 +193,7 @@ impl Render for AboutView {
                             .gap_3()
                             .child(
                                 Button::new("about-github-btn")
+                                    .cursor_pointer()
                                     .custom(
                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                             .color(blue)
@@ -210,6 +211,7 @@ impl Render for AboutView {
                             )
                             .child(
                                 Button::new("about-website-btn")
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::Medium)
                                     .icon(IconName::ExternalLink)
@@ -220,6 +222,7 @@ impl Render for AboutView {
                             )
                             .child(
                                 Button::new("about-releases-btn")
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::Medium)
                                     .icon(LucideIcon::RefreshCw)
@@ -238,6 +241,7 @@ impl Render for AboutView {
                             .child(made_by_lbl)
                             .child(
                                 Button::new("about-author-btn")
+                                    .cursor_pointer()
                                     .link()
                                     .with_size(Size::XSmall)
                                     .label("Andrew")

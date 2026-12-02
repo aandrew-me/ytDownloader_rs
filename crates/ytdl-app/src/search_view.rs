@@ -146,6 +146,7 @@ impl SearchView {
 
         h_flex_dir(cx)
             .id(("search-res", row_idx))
+            .cursor_pointer()
             .w_full()
             .px_4()
             .py_3p5()
@@ -223,6 +224,7 @@ impl SearchView {
                     .gap_2()
                     .child(
                         Button::new(("search-open", row_idx))
+                            .cursor_pointer()
                             .custom(
                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                     .color(green)
@@ -240,6 +242,7 @@ impl SearchView {
                     )
                     .child(
                         Button::new(("search-copy", row_idx))
+                            .cursor_pointer()
                             .custom(
                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                     .color(blue)
@@ -364,6 +367,7 @@ impl Render for SearchView {
                                 .child(msg.clone())
                                 .child(
                                     Button::new("search-toast-close")
+                                        .cursor_pointer()
                                         .ghost()
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Close)

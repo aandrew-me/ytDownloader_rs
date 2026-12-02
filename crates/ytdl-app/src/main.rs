@@ -76,6 +76,12 @@ impl SelectItem for ThemeItem {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    fn render(&self, _: &mut Window, _: &mut gpui_kit::App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,6 +590,7 @@ impl Render for MainShell {
                         .when(collapsed, |col| {
                             col.child(
                                 Button::new("sidebar-cycle-theme")
+                                    .cursor_pointer()
                                     .ghost()
                                     .with_size(Size::XSmall)
                                     .icon(IconName::Palette)
@@ -625,7 +632,7 @@ impl Render for MainShell {
                     .when_some(app_update_label.filter(|_| !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences), |col, label| {
                         col.child(
                             div().px_3().pt_2().child(
-                                Button::new("shell-app-update").link().with_size(Size::Small).label(label)
+                                Button::new("shell-app-update").cursor_pointer().link().with_size(Size::Small).label(label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.switch_page(NavPage::Preferences, window, cx);
                                         this.prefs_view.update(cx, |prefs, cx| prefs.show_updates(window, cx));
@@ -712,6 +719,7 @@ impl Render for MainShell {
                                     .child(
                                         div().id("ytdlp-retry-btn").test_support().w_full().child(
                                             Button::new("ytdlp-retry-action")
+                                                .cursor_pointer()
                                                 .primary()
                                                 .w_full()
                                                 .icon(IconName::RefreshCw)
@@ -724,6 +732,7 @@ impl Render for MainShell {
                                     .child(
                                         div().id("ytdlp-browse-btn").test_support().w_full().child(
                                             Button::new("ytdlp-browse-action")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .w_full()
                                                 .icon(IconName::FolderOpen)
@@ -737,6 +746,7 @@ impl Render for MainShell {
                                         col.child(
                                             div().id("ytdlp-system-btn").test_support().w_full().child(
                                                 Button::new("ytdlp-system-action")
+                                                    .cursor_pointer()
                                                     .outline()
                                                     .w_full()
                                                     .label(system_lbl)
@@ -755,6 +765,7 @@ impl Render for MainShell {
                                     .pt_1()
                                     .when(!cfg!(target_os = "freebsd"), |row| {
                                         row.child(Button::new("ytdlp-github-btn")
+                                            .cursor_pointer()
                                             .link()
                                             .with_size(Size::Small)
                                             .icon(IconName::ExternalLink)
@@ -765,6 +776,7 @@ impl Render for MainShell {
                                     })
                                     .child(
                                         Button::new("ytdlp-quit-btn")
+                                            .cursor_pointer()
                                             .link()
                                             .with_size(Size::Small)
                                             .label(quit_lbl)

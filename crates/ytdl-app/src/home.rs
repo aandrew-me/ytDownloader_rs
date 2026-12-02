@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{Button as BaseButton, Dialog, DialogBackdrop, DialogPopup, SelectableText};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -61,6 +61,12 @@ impl SelectItem for SelectOption {
 
     fn value(&self) -> &Self::Value {
         &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
     }
 }
 
@@ -119,6 +125,7 @@ impl SelectItem for VideoSelectOption {
             .min_w_0()
             .items_center()
             .gap_2()
+            .child(crate::app_state::select_option_cursor())
             .child(
                 div()
                     .w(px(58.))
@@ -228,6 +235,42 @@ impl AudioSelectOption {
             size: fields.last().copied().unwrap_or("").to_string(),
         }
     }
+
+    fn row(&self) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .font_semibold()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .child(self.quality.clone()),
+            )
+            .when(!self.format.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .rounded(px(4.))
+                        .px_1p5()
+                        .py_0p5()
+                        .bg(gpui_kit::black().opacity(0.13))
+                        .text_xs()
+                        .font_bold()
+                        .child(self.format.clone()),
+                )
+                .child(
+                    div()
+                        .min_w(px(70.))
+                        .text_right()
+                        .child(self.size.clone()),
+                )
+            })
+    }
 }
 
 impl SelectItem for AudioSelectOption {
@@ -242,14 +285,11 @@ impl SelectItem for AudioSelectOption {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(div().w(px(160.)).min_w_0().truncate().child(self.quality.clone()))
-            .child(div().w(px(60.)).truncate().child(self.format.clone()))
-            .child(div().w(px(100.)).truncate().child(self.size.clone()))
+        self.row().child(crate::app_state::select_option_cursor())
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.row().into_any_element())
     }
 }
 
@@ -373,7 +413,7 @@ pub struct HomeView {
     last_url: String,
     batch_input: Entity<TextareaState>,
     title_input: Entity<InputState>,
-    custom_args_input: Entity<InputState>,
+    custom_args_input: Entity<TextareaState>,
     start_time_input: Entity<InputState>,
     end_time_input: Entity<InputState>,
     range_slider: Entity<SliderState>,
@@ -447,7 +487,9 @@ impl HomeView {
         });
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Video title"));
         let custom_args_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("--sponsorblock-remove all")
+            TextareaState::new(window, cx)
+                .auto_grow(4, usize::MAX)
+                .placeholder("--sponsorblock-remove all")
         });
         let start_time_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
@@ -1952,7 +1994,7 @@ impl HomeView {
         let white: Hsla = rgb(0xffffff).into();
 
         let paste_hero_text = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
-        let loading_text = tr_or(tr, "processing", "Loading");
+        let loading_text = tr_or(tr, "processing", "Processing");
 
         v_flex()
             .w_full()
@@ -2028,10 +2070,13 @@ impl HomeView {
                                 .gap_2()
                                 .child(
                                     Button::new("paste-batch-btn")
+                                        .cursor_pointer()
                                         .outline()
                                         .icon(IconName::Copy)
                                         .label(tr_or(tr, "pasteClipboard", "Paste Clipboard"))
-                                        .disabled(self.is_batch_running)
+                                        .when(self.is_batch_running, |control| {
+                                            control.disabled(true).cursor_default()
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.paste_into_batch(window, cx);
                                         })),
@@ -2039,6 +2084,7 @@ impl HomeView {
                                 .when(self.is_batch_running, |row| {
                                     row.child(
                                         Button::new("stop-batch-btn")
+                                            .cursor_pointer()
                                             .danger()
                                             .label(tr_or(tr, "stop", "Stop"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2049,6 +2095,7 @@ impl HomeView {
                                 .when(!self.is_batch_running, |row| {
                                     row.child(
                                         Button::new("start-batch-btn")
+                                            .cursor_pointer()
                                             .custom(
                                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                     .color(green)
@@ -2072,16 +2119,42 @@ impl HomeView {
             })
             .when(self.is_fetching, |col| {
                 col.child(
-                    h_flex()
-                        .w_full()
-                        .justify_center()
-                        .items_center()
-                        .gap_2()
-                        .py_2()
-                        .text_sm()
-                        .text_color(fg.opacity(0.8))
-                        .child(Spinner::new().with_size(Size::Small))
-                        .child(format!("{loading_text}...")),
+                    h_flex().w_full().justify_center().child(
+                        h_flex()
+                            .gap_3()
+                            .px_6()
+                            .min_h(px(52.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(border)
+                            .bg(box_main)
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg.opacity(0.85))
+                            .child(
+                                div()
+                                    .relative()
+                                    .size(px(24.))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(2.))
+                                            .left(px(2.))
+                                            .size(px(20.))
+                                            .rounded_full()
+                                            .border_2()
+                                            .border_color(border),
+                                    )
+                                    .child(
+                                        Spinner::new()
+                                            .icon(IconName::LoaderCircle)
+                                            .with_size(px(24.))
+                                            .color(hsla(palette.blue_btn)),
+                                    ),
+                            )
+                            .child(loading_text),
+                    ),
                 )
             })
             .when_some(self.error_message.as_ref(), |col, err| {
@@ -2110,6 +2183,7 @@ impl HomeView {
                                 )
                                 .child(
                                     Button::new("toggle-err-details")
+                                        .cursor_pointer()
                                         .ghost()
                                         .with_size(Size::XSmall)
                                         .label(if self.show_error_details {
@@ -2211,7 +2285,7 @@ impl HomeView {
                                 .child(
                                     div()
                                         .w(px(135.))
-                                        .child(Select::new(&self.preset_quality_select).with_size(Size::Small)),
+                                        .child(Select::new(&self.preset_quality_select).cursor_pointer().with_size(Size::Small)),
                                 ),
                         )
                     })
@@ -2228,7 +2302,7 @@ impl HomeView {
                             .child(
                                 div()
                                     .w(px(110.))
-                                    .child(Select::new(&self.preset_format_select).with_size(Size::Small)),
+                                    .child(Select::new(&self.preset_format_select).cursor_pointer().with_size(Size::Small)),
                             ),
                     ),
             )
@@ -2252,17 +2326,34 @@ impl HomeView {
         let blue = hsla(palette.blue_btn);
         let blue_hover = hsla(palette.blue_btn_bottom);
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let white: Hsla = rgb(0xffffff).into();
         let meta_closing = self.meta_closing;
 
-        let has_video = !self.format_selection.video_options.is_empty();
-        let has_audio = !self.format_selection.audio_options.is_empty();
+        let is_video = self.active_tab == MediaTab::Video;
+        let (download_id, options_id, has_formats) = if is_video {
+            (
+                "video-download-btn",
+                "more-opts-video-btn",
+                !self.format_selection.video_options.is_empty(),
+            )
+        } else {
+            (
+                "audio-download-btn",
+                "more-opts-audio-btn",
+                !self.format_selection.audio_options.is_empty(),
+            )
+        };
 
         v_flex()
+            .id("home-media-panel")
+            .test_support()
+            .relative()
             .w_full()
-            .p_6()
-            .gap_5()
+            .max_w(px(1150.))
+            .mx_auto()
+            .px_6()
+            .pt(px(34.))
+            .pb_7()
+            .gap_4()
             .rounded(px(15.))
             .border_1()
             .border_color(border)
@@ -2270,11 +2361,15 @@ impl HomeView {
             .shadow_md()
             // Top-right close button matching #closeHidden
             .child(
-                h_flex().w_full().justify_end().child(
+                div().absolute().top_3().right_2p5().child(
                     Button::new("close-info-panel")
+                        .when(!meta_closing, |button| button.cursor_pointer())
                         .ghost()
+                        .rounded_full()
+                        .bg(box_toggle)
                         .with_size(Size::XSmall)
                         .icon(IconName::Close)
+                        .accessibility_label(tr_or(tr, "close", "Close"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.meta_closing {
                                 return;
@@ -2298,9 +2393,10 @@ impl HomeView {
             )
             // Original #btnContainer: large side-by-side Video / Audio toggle cards with icons
             .child(
-                h_flex()
+                crate::app_state::h_flex_dir(cx)
                     .w_full()
-                    .gap_3()
+                    .px_2()
+                    .gap_1p5()
                     .child(media_toggle_card(
                         "video-toggle-card",
                         tr_or(tr, "video", "Video"),
@@ -2330,263 +2426,206 @@ impl HomeView {
             )
             // Title : [ input ]
             .child(
-                h_flex()
+                crate::app_state::h_flex_dir(cx)
                     .w_full()
-                    .max_w(px(560.))
+                    .max_w(px(590.))
                     .mx_auto()
+                    .mt_0p5()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .text_lg()
                             .font_bold()
                             .text_color(fg)
                             .child(format!("{} :", tr_or(tr, "title", "Title"))),
                     )
-                    .child(div().flex_1().child(Input::new(&self.title_input))),
+                    .child(
+                        div().flex_1().min_w_0().h(px(40.)).child(
+                            Input::new(&self.title_input)
+                                .min_h_full()
+                                .rounded(px(8.))
+                                .bg(hsla(palette.select))
+                                .font_family("Ubuntu")
+                                .text_base()
+                                .text_center(),
+                        ),
+                    ),
             )
-            .when(self.active_tab == MediaTab::Video, |panel| {
-                panel
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(680.))
-                            .mx_auto()
-                            .items_center()
-                            .gap_4()
-                            .py_2()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_bold()
-                                    .text_color(fg)
-                                    .child(tr_or(tr, "video", "Video")),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(tr_or(tr, "selectFormat", "Select Format")),
-                                    )
-                                    .child(
-                                        div().w(px(440.)).child(
-                                            Select::new(&self.video_select)
-                                                .placeholder("No video formats"),
-                                        ),
-                                    ),
-                            )
-                            .child(div().w_full().h(px(1.)).bg(border))
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_bold()
-                                    .text_color(fg)
-                                    .child(tr_or(tr, "audio", "Audio")),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(tr_or(
-                                                tr,
-                                                "selectAudioFormat",
-                                                "Select Audio Format",
-                                            )),
-                                    )
-                                    .child(
-                                        div().w(px(360.)).child(
-                                            Select::new(&self.audio_for_video_select)
-                                                .placeholder("No audio tracks"),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .pt_2()
-                            .child(action_pill_btn(
-                                "video-download-btn",
-                                tr_or(tr, "download", "Download"),
-                                AppIcon::DownloadCloud,
-                                green,
-                                green_hover,
-                                white,
-                                !has_video,
-                                cx.listener(|this, _, _, cx| {
-                                    this.enqueue_primary_download(false, cx);
-                                }),
-                            ))
-                            .child(action_pill_btn(
-                                "more-opts-video-btn",
-                                format!(
-                                    "{} {}",
-                                    tr_or(tr, "moreOptions", "More options"),
-                                    if self.advanced_open { "▼" } else { "◀" }
-                                ),
-                                AppIcon::Sliders,
-                                blue,
-                                blue_hover,
-                                white,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.advanced_open = !this.advanced_open;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
+            .when(is_video, |panel| {
+                panel.child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(680.))
+                        .mx_auto()
+                        .mt_2()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_2xl()
+                                .font_bold()
+                                .child(tr_or(tr, "video", "Video")),
+                        )
+                        .child(media_format_row(
+                            tr_or(tr, "selectFormat", "Select Format"),
+                            px(450.),
+                            Select::new(&self.video_select)
+                                .cursor_pointer()
+                                .text_base()
+                                .placeholder("No video formats"),
+                            palette,
+                            cx,
+                        ))
+                        .child(div().w_full().h(px(1.)).my_2().bg(border))
+                        .child(
+                            div()
+                                .text_2xl()
+                                .font_bold()
+                                .child(tr_or(tr, "audio", "Audio")),
+                        )
+                        .child(media_format_row(
+                            tr_or(tr, "selectAudioFormat", "Select Audio Format"),
+                            px(450.),
+                            Select::new(&self.audio_for_video_select)
+                                .cursor_pointer()
+                                .text_base()
+                                .placeholder("No audio tracks"),
+                            palette,
+                            cx,
+                        )),
+                )
             })
-            .when(self.active_tab == MediaTab::Audio, |panel| {
-                panel
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(580.))
-                            .mx_auto()
-                            .items_center()
-                            .gap_4()
-                            .py_2()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(tr_or(tr, "selectFormat", "Select Format")),
-                                    )
-                                    .child(
-                                        div().w(px(360.)).child(
-                                            Select::new(&self.audio_select)
-                                                .placeholder("No audio formats"),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_3()
-                                    .child(action_pill_btn(
-                                        "audio-download-btn",
-                                        tr_or(tr, "download", "Download"),
-                                        AppIcon::DownloadCloud,
-                                        green,
-                                        green_hover,
-                                        white,
-                                        !has_audio,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.enqueue_primary_download(false, cx);
-                                        }),
-                                    ))
-                                    .child(action_pill_btn(
-                                        "more-opts-audio-btn",
-                                        format!(
-                                            "{} {}",
-                                            tr_or(tr, "moreOptions", "More options"),
-                                            if self.advanced_open { "▼" } else { "◀" }
-                                        ),
-                                        AppIcon::Sliders,
-                                        blue,
-                                        blue_hover,
-                                        white,
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.advanced_open = !this.advanced_open;
-                                            cx.notify();
-                                        }),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .p_4()
-                            .gap_3()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_toggle)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .text_center()
-                                    .child(tr_or(tr, "extractAudio", "Extract Audio")),
-                            )
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(
-                                        v_flex()
-                                            .w_full()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(tr_or(tr, "selectFormat", "Select Format")),
-                                            )
-                                            .child(Select::new(&self.extract_format_select)),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .w_full()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(tr_or(tr, "selectQuality", "Select Quality")),
-                                            )
-                                            .child(Select::new(&self.extract_quality_select)),
-                                    ),
-                            )
-                            .child(
-                                h_flex().w_full().justify_center().child(action_pill_btn(
-                                    "extract-audio-btn",
-                                    tr_or(tr, "extract", "Extract"),
-                                    AppIcon::DownloadCloud,
-                                    green,
-                                    green_hover,
-                                    white,
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.enqueue_primary_download(true, cx);
-                                    }),
-                                )),
-                            ),
-                    )
+            .when(!is_video, |panel| {
+                panel.child(
+                    div().mt_2().child(media_format_row(
+                        tr_or(tr, "selectFormat", "Select Format"),
+                        px(450.),
+                        Select::new(&self.audio_select)
+                            .cursor_pointer()
+                            .text_base()
+                            .placeholder("No audio formats"),
+                        palette,
+                        cx,
+                    )),
+                )
             })
             .child(
-                Collapsible::new()
-                    .motion_id("home-adv-panel")
-                    .open(self.advanced_open)
+                v_flex()
                     .w_full()
-                    .content(self.render_advanced_panel(meta, palette, cx)),
+                    .child(
+                        crate::app_state::h_flex_dir(cx)
+                            .w_full()
+                            .justify_center()
+                            .gap_2()
+                            .pt_5()
+                            .child(
+                                media_action_button(download_id, green, green_hover, cx)
+                                    .when(!has_formats, |button| {
+                                        button.disabled(true).cursor_default().bg(green.opacity(0.2))
+                                    })
+                                    .accessibility_label(tr_or(tr, "download", "Download"))
+                                    .child(
+                                        crate::app_state::h_flex_dir(cx)
+                                            .gap_1p5()
+                                            .text_lg()
+                                            .child(
+                                                Icon::new(gpui_kit::assets::IconName::Download)
+                                                    .size(px(20.)),
+                                            )
+                                            .child(tr_or(tr, "download", "Download")),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.enqueue_primary_download(false, cx);
+                                    })),
+                            )
+                            .child(
+                                media_action_button(options_id, blue, blue_hover, cx)
+                                    .accessibility_label(tr_or(tr, "moreOptions", "More options"))
+                                    .child(
+                                        crate::app_state::h_flex_dir(cx)
+                                            .gap_1p5()
+                                            .text_lg()
+                                            .child(tr_or(tr, "moreOptions", "More options"))
+                                            .child(
+                                                Icon::new(if self.advanced_open {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronLeft
+                                                })
+                                                .size(px(20.)),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.advanced_open = !this.advanced_open;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Collapsible::new()
+                            .motion_id("home-adv-panel")
+                            .open(self.advanced_open)
+                            .w_full()
+                            .content(
+                                v_flex()
+                                    .w_full()
+                                    .pt_4()
+                                    .child(self.render_advanced_panel(meta, palette, cx)),
+                            ),
+                    ),
             )
+            .when(!is_video, |panel| {
+                panel.child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .pt_2()
+                        .child(
+                            div()
+                                .mb_1()
+                                .text_2xl()
+                                .font_bold()
+                                .child(tr_or(tr, "extractAudio", "Extract Audio")),
+                        )
+                        .child(media_format_row(
+                            tr_or(tr, "selectFormat", "Select Format"),
+                            px(180.),
+                            Select::new(&self.extract_format_select)
+                                .cursor_pointer()
+                                .font_family("JetBrains Mono")
+                                .text_lg(),
+                            palette,
+                            cx,
+                        ))
+                        .child(media_format_row(
+                            tr_or(tr, "selectQuality", "Select Quality"),
+                            px(180.),
+                            Select::new(&self.extract_quality_select)
+                                .cursor_pointer()
+                                .font_family("JetBrains Mono")
+                                .text_lg(),
+                            palette,
+                            cx,
+                        ))
+                        .child(
+                            media_action_button("extract-audio-btn", blue, blue_hover, cx)
+                                .mt_7()
+                                .w(px(150.))
+                                .accessibility_label(tr_or(tr, "extract", "Extract"))
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_bold()
+                                        .child(tr_or(tr, "extract", "Extract")),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.enqueue_primary_download(true, cx);
+                                })),
+                        ),
+                )
+            })
             .with_animation(
                 ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
                 Animation::new(Duration::from_millis(220))
@@ -2603,7 +2642,7 @@ impl HomeView {
         &self,
         meta: &VideoMetadata,
         palette: &ThemePalette,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
         let tr = &self.state.read(cx).translations;
         let item_bg = hsla(palette.item_bg);
@@ -2619,9 +2658,12 @@ impl HomeView {
         let has_duration = meta.duration.is_some_and(|d| d >= 1.0);
 
         v_flex()
+            .id("home-more-options")
+            .test_support()
             .w_full()
-            .p_4()
-            .gap_3()
+            .px(px(22.))
+            .py_5()
+            .gap_4()
             .rounded(px(16.))
             .border_1()
             .border_color(border)
@@ -2632,8 +2674,9 @@ impl HomeView {
                 adv.child(
                     v_flex()
                         .w_full()
-                        .p_3()
-                        .gap_2()
+                        .px_5()
+                        .py_4()
+                        .gap_3()
                         .rounded(px(12.))
                         .border_1()
                         .border_color(border)
@@ -2649,7 +2692,7 @@ impl HomeView {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_base()
                                                 .font_semibold()
                                                 .text_color(fg)
                                                 .child(tr_or(tr, "chapters", "Chapters")),
@@ -2671,6 +2714,7 @@ impl HomeView {
                                         .gap_2()
                                         .child(
                                             Button::new("ch-select-all")
+                                                .cursor_pointer()
                                                 .ghost()
                                                 .with_size(Size::XSmall)
                                                 .label(tr_or(tr, "selectAll", "Select All"))
@@ -2682,6 +2726,7 @@ impl HomeView {
                                         )
                                         .child(
                                             Button::new("ch-deselect-all")
+                                                .cursor_pointer()
                                                 .ghost()
                                                 .with_size(Size::XSmall)
                                                 .label(tr_or(tr, "deselectAll", "Deselect All"))
@@ -2725,6 +2770,7 @@ impl HomeView {
                                         })
                                         .child(
                                             Checkbox::new(("ch-cb", ix))
+                                                .cursor_pointer()
                                                 .checked(checked)
                                                 .label(title)
                                                 .on_click(cx.listener(
@@ -2749,9 +2795,12 @@ impl HomeView {
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("download-chapters-btn")
+                                    .cursor_pointer()
                                     .primary()
                                     .with_size(Size::Small)
-                                    .disabled(selected_ch_count == 0)
+                                    .when(selected_ch_count == 0, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .label(format!(
                                         "{} ({selected_ch_count})",
                                         tr_or(
@@ -2771,15 +2820,16 @@ impl HomeView {
             .child(
                 v_flex()
                     .w_full()
-                    .p_3()
-                    .gap_2()
+                    .px_5()
+                    .py_4()
+                    .gap_3()
                     .rounded(px(12.))
                     .border_1()
                     .border_color(border)
                     .bg(box_main)
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .text_color(fg)
                             .child(tr_or(
@@ -2796,7 +2846,9 @@ impl HomeView {
                             .child(div().w(px(90.)).child(Input::new(&self.start_time_input)))
                             .child(
                                 div().flex_1().child(
-                                    Slider::new(&self.range_slider).disabled(!has_duration),
+                                    Slider::new(&self.range_slider)
+                                        .disabled(!has_duration)
+                                        .when(has_duration, |slider| slider.cursor_pointer()),
                                 ),
                             )
                             .child(div().w(px(90.)).child(Input::new(&self.end_time_input))),
@@ -2806,8 +2858,9 @@ impl HomeView {
             .child(
                 v_flex()
                     .w_full()
-                    .p_3()
-                    .gap_2()
+                    .px_5()
+                    .py_4()
+                    .gap_3()
                     .rounded(px(12.))
                     .border_1()
                     .border_color(border)
@@ -2823,7 +2876,7 @@ impl HomeView {
                                     .gap_2()
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(fg)
                                             .child(tr_or(tr, "subtitles", "Subtitles")),
@@ -2843,8 +2896,11 @@ impl HomeView {
                             )
                             .child(
                                 Switch::new("sub-alongside-switch")
+                                    .cursor_pointer()
                                     .checked(self.download_subs_alongside)
-                                    .disabled(!has_subs)
+                                    .when(!has_subs, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .label(tr_or(
                                         tr,
                                         "downloadSubtitlesAvailable",
@@ -2864,20 +2920,26 @@ impl HomeView {
                             .child(
                                 div().flex_1().child(
                                     Select::new(&self.sub_lang_select)
-                                        .disabled(!has_subs)
+                                        .cursor_pointer()
+                                        .when(!has_subs, |control| {
+                                            control.disabled(true).cursor_default()
+                                        })
                                         .placeholder("No subtitles available"),
                                 ),
                             )
                             .child(
                                 div()
                                     .w(px(130.))
-                                    .child(Select::new(&self.sub_format_select)),
+                                    .child(Select::new(&self.sub_format_select).cursor_pointer()),
                             )
                             .child(
                                 Button::new("download-subs-btn")
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::Small)
-                                    .disabled(!has_subs)
+                                    .when(!has_subs, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .label(tr_or(tr, "download", "Download"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.download_subtitles_only(cx);
@@ -2890,12 +2952,15 @@ impl HomeView {
                 h_flex()
                     .w_full()
                     .flex_wrap()
-                    .gap_3()
+                    .items_stretch()
+                    .gap_4()
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w(px(240.))
-                            .p_3()
+                            .min_h(px(60.))
+                            .px_5()
+                            .py_4()
                             .items_center()
                             .justify_between()
                             .rounded(px(12.))
@@ -2904,8 +2969,8 @@ impl HomeView {
                             .bg(box_main)
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_medium()
+                                    .text_sm()
+                                    .font_semibold()
                                     .text_color(fg)
                                     .child(tr_or(
                                         tr,
@@ -2915,6 +2980,7 @@ impl HomeView {
                             )
                             .child(
                                 Switch::new("quit-on-finish-switch")
+                                    .cursor_pointer()
                                     .checked(self.close_on_finish)
                                     .on_click(cx.listener(|this, val: &bool, _, cx| {
                                         this.close_on_finish = *val;
@@ -2926,7 +2992,9 @@ impl HomeView {
                         h_flex()
                             .flex_1()
                             .min_w(px(240.))
-                            .p_3()
+                            .min_h(px(60.))
+                            .px_5()
+                            .py_4()
                             .items_center()
                             .justify_between()
                             .rounded(px(12.))
@@ -2938,8 +3006,8 @@ impl HomeView {
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_medium()
+                                            .text_sm()
+                                            .font_semibold()
                                             .text_color(fg)
                                             .child(tr_or(
                                                 tr,
@@ -2956,6 +3024,7 @@ impl HomeView {
                             )
                             .child(
                                 Switch::new("compat-mode-switch")
+                                    .cursor_pointer()
                                     .checked(self.compatible_mode)
                                     .on_click(cx.listener(|this, val: &bool, _, cx| {
                                         this.compatible_mode = *val;
@@ -2968,7 +3037,8 @@ impl HomeView {
                 adv.child(
                     h_flex()
                         .w_full()
-                        .p_3()
+                        .px_5()
+                        .py_4()
                         .items_center()
                         .justify_between()
                         .gap_3()
@@ -2978,7 +3048,7 @@ impl HomeView {
                         .bg(box_main)
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
                                 .child(tr_or(tr, "outputFormat", "Output Format")),
@@ -2986,27 +3056,30 @@ impl HomeView {
                         .child(
                             div()
                                 .w(px(180.))
-                                .child(Select::new(&self.output_format_select)),
+                                .child(Select::new(&self.output_format_select).cursor_pointer()),
                         ),
                 )
             })
             .child(
                 v_flex()
+                    .id("home-custom-arguments")
+                    .test_support()
                     .w_full()
-                    .p_3()
-                    .gap_2()
+                    .px_5()
+                    .py_4()
+                    .gap_3()
                     .rounded(px(12.))
                     .border_1()
                     .border_color(border)
                     .bg(box_main)
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(fg)
                             .child(tr_or(tr, "customArgsTxt", "Custom yt-dlp arguments")),
                     )
-                    .child(Input::new(&self.custom_args_input).cleanable(true)),
+                    .child(Textarea::new(&self.custom_args_input)),
             )
     }
 
@@ -3258,8 +3331,10 @@ impl HomeView {
                             )
                             .child(
                                 Button::new("download-details-copy")
-                                    .disabled(closing)
                                     .cursor_pointer()
+                                    .when(closing, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .primary()
                                     .h(px(29.))
                                     .text_size(px(13.))
@@ -3331,14 +3406,20 @@ impl HomeView {
         v_flex()
             .w_full()
             .flex_1()
+            .max_w(px(960.))
+            .mx_auto()
+            .px_6()
             .when(
                 self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching,
                 |this| {
                     this.items_center().justify_center().child(
                         v_flex()
+                            .id("home-empty-state")
+                            .test_support()
                             .items_center()
                             .justify_center()
                             .gap_3()
+                            .text_center()
                             .opacity(0.45)
                             .child(
                                 div()
@@ -3413,7 +3494,9 @@ impl HomeView {
                     let command = entry.command_preview.clone();
                     let terminal_label = "View yt-dlp Command";
                     let command_button = download_action(("cmd-dl", entry_id), blue)
-                        .disabled(removing)
+                        .when(removing, |control| {
+                            control.disabled(true).cursor_default()
+                        })
                         .w(px(if is_completed { 37. } else { 27. }))
                         .h(px(if is_completed { 32. } else { 22. }))
                         .rounded(px(if is_completed { 8. } else { 6. }))
@@ -3444,7 +3527,9 @@ impl HomeView {
                     };
                     let dismiss_button =
                         download_action(("dismiss-dl", entry_id), blue)
-                            .disabled(removing)
+                            .when(removing, |control| {
+                                control.disabled(true).cursor_default()
+                            })
                             .size(px(if is_summary { 28. } else { 20. }))
                             .rounded_full()
                             .bg(border)
@@ -3520,7 +3605,9 @@ impl HomeView {
                                     let open_url = thumb_url.clone();
                                     thumb_box.child(
                                         download_action(("open-thumb", entry_id), blue)
-                                            .disabled(removing)
+                                            .when(removing, |control| {
+                                                control.disabled(true).cursor_default()
+                                            })
                                             .accessibility_label("Open thumbnail")
                                             .absolute()
                                             .top(px(6.))
@@ -3591,8 +3678,10 @@ impl HomeView {
                                                 .when(is_active, |row| {
                                                     row.child(
                                                         Button::new(("pause-dl", entry_id))
-                                                            .disabled(removing)
                                                             .cursor_pointer()
+                                                            .when(removing, |control| {
+                                                                control.disabled(true).cursor_default()
+                                                            })
                                                             .ghost()
                                                             .with_size(Size::XSmall)
                                                             .icon(if is_paused {
@@ -3646,7 +3735,9 @@ impl HomeView {
                                             .pt_1()
                                             .child(
                                                 download_action(("open-file", entry_id), blue)
-                                                    .disabled(removing)
+                                                    .when(removing, |control| {
+                                                        control.disabled(true).cursor_default()
+                                                    })
                                                     .gap(px(6.))
                                                     .bg(blue)
                                                     .text_color(gpui_kit::white())
@@ -3729,7 +3820,9 @@ impl HomeView {
                                                     ("dl-error-details", entry_id),
                                                     blue,
                                                 )
-                                                .disabled(removing)
+                                                .when(removing, |control| {
+                                                    control.disabled(true).cursor_default()
+                                                })
                                                 .text_size(px(12.))
                                                 .font_semibold()
                                                 .text_color(red)
@@ -3759,7 +3852,9 @@ impl HomeView {
                                                             ("dl-retry", entry_id),
                                                             blue,
                                                         )
-                                                        .disabled(removing)
+                                                        .when(removing, |control| {
+                                                            control.disabled(true).cursor_default()
+                                                        })
                                                         .h(px(24.))
                                                         .px_1p5()
                                                         .rounded(px(6.))
@@ -3915,14 +4010,25 @@ impl Render for HomeView {
                 v_flex()
                     .w_full()
                     .min_h_full()
-                    .max_w(px(960.))
-                    .mx_auto()
-                    .p_6()
+                    .py_6()
                     .gap_5()
-                    .child(self.render_top_bar(palette, cx))
-                    .child(self.render_input_area(palette, cx))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(960.))
+                            .mx_auto()
+                            .px_6()
+                            .gap_5()
+                            .child(self.render_top_bar(palette, cx))
+                            .child(self.render_input_area(palette, cx)),
+                    )
                     .when_some(meta_clone, |this, meta| {
-                        this.child(self.render_video_panel(&meta, palette, cx))
+                        this.child(
+                            div()
+                                .w_full()
+                                .px_3()
+                                .child(self.render_video_panel(&meta, palette, cx)),
+                        )
                     })
                     .child(self.render_downloads(palette, window, cx)),
             )
@@ -4050,9 +4156,10 @@ fn media_toggle_card(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .test_support()
         .flex_1()
         .cursor_pointer()
-        .py_2p5()
+        .h(px(50.))
         .px_4()
         .rounded(px(10.))
         .border_1()
@@ -4062,46 +4169,61 @@ fn media_toggle_card(
         .on_click(on_click)
         .child(
             h_flex()
+                .size_full()
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_lg()
-                .font_semibold()
+                .text_2xl()
+                .font_bold()
                 .text_color(fg)
-                .child(Icon::new(icon).size(px(22.)))
+                .child(Icon::new(icon).size(px(30.)).flex_shrink_0())
                 .child(label),
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn action_pill_btn(
-    id: &'static str,
-    label: String,
-    icon: AppIcon,
-    bg: Hsla,
-    hover_bg: Hsla,
-    fg: Hsla,
-    disabled: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .when(!disabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
-        .when(disabled, |d| d.opacity(0.5))
-        .px_5()
-        .py_2p5()
-        .rounded(px(10.))
+fn media_action_button(id: &'static str, bg: Hsla, hover_bg: Hsla, cx: &App) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(bg)
+                .foreground(gpui_kit::white())
+                .hover(hover_bg)
+                .active(hover_bg),
+        )
         .bg(bg)
-        .when(!disabled, |d| d.on_click(on_click))
+        .h(px(50.))
+        .px_4()
+        .rounded(px(10.))
+        .font_family("Ubuntu")
+}
+
+fn media_format_row<D>(
+    label: String,
+    width: Pixels,
+    select: Select<D>,
+    palette: &ThemePalette,
+    cx: &App,
+) -> impl IntoElement
+where
+    D: SelectDelegate + 'static,
+    D::Item: SelectItem<Value = String>,
+{
+    crate::app_state::h_flex_dir(cx)
+        .w_full()
+        .justify_center()
+        .gap_3()
+        .child(div().text_lg().child(label.clone()))
         .child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .font_semibold()
-                .text_color(fg)
-                .child(Icon::new(icon).size(px(16.)))
-                .child(label),
+            div().w(width).min_w_0().child(
+                select
+                    .accessibility_label(label)
+                    .h(px(50.))
+                    .px_3()
+                    .rounded(px(12.))
+                    .border_color(gpui_kit::transparent_black())
+                    .bg(hsla(palette.select)),
+            ),
         )
 }
 
@@ -4171,6 +4293,111 @@ mod tests {
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
     #[gpui_kit::test]
+    fn audio_menu_keeps_extraction_controls_compact(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (home, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            let mut home = HomeView::new(state, window, cx);
+            home.active_tab = MediaTab::Audio;
+            home.apply_loaded_metadata(
+                VideoMetadata {
+                    title: "Test audio".into(),
+                    formats: vec![ytdl_core::formats::MediaFormat {
+                        format_id: "140".into(),
+                        ext: "m4a".into(),
+                        vcodec: Some("none".into()),
+                        acodec: Some("mp4a.40.2".into()),
+                        format_note: Some("English (US) original (default), medium".into()),
+                        filesize: Some(3_650_000),
+                        ..Default::default()
+                    }],
+                    ..VideoMetadata::default()
+                },
+                window,
+                cx,
+            );
+            home
+        });
+        cx.simulate_resize(gpui_kit::size(px(500.), px(700.)));
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("home-media-panel").bounds();
+            assert_eq!(panel.size.width, px(476.));
+            assert!((px(580.)..=px(610.)).contains(&panel.size.height), "{panel:?}");
+            let extract = window.find("extract-audio-btn").bounds();
+            let close = window.find("close-info-panel").bounds();
+            let tabs = window.find("audio-toggle-card").bounds();
+            let download = window.find("audio-download-btn").bounds();
+            let mut extract_selects: Vec<_> = window
+                .find_all("input")
+                .into_iter()
+                .map(|element| element.bounds())
+                .filter(|bounds| bounds.size.width == px(180.))
+                .collect();
+            extract_selects.sort_by(|a, b| a.top().as_f32().total_cmp(&b.top().as_f32()));
+            let [format, quality] = extract_selects.as_slice() else {
+                panic!("expected two 180px extraction selectors, got {extract_selects:?}");
+            };
+            assert_eq!(tabs.size.height, px(50.));
+            assert!(close.bottom() <= tabs.top() + px(4.));
+            assert!(download.size.width >= px(140.));
+            assert_eq!(quality.top() - format.bottom(), px(8.));
+            assert!(quality.bottom() < extract.top());
+
+            window.click("more-opts-audio-btn", cx);
+            assert!(home.read(cx).advanced_open);
+            window.render_frame(cx);
+            let expanded_extract = window.find("extract-audio-btn").bounds();
+            let options = window.find("home-more-options").bounds();
+            let custom_args = window.find("home-custom-arguments").bounds();
+            let closed_gap = extract.top() - download.bottom();
+            let expanded_gap = expanded_extract.top() - options.bottom();
+            assert!((expanded_gap - closed_gap).abs() <= px(1.));
+            assert!(options.bottom() - custom_args.bottom() >= px(20.));
+            assert!(custom_args.left() - options.left() >= px(22.));
+
+            window.click("video-toggle-card", cx);
+            assert_eq!(home.read(cx).active_tab, MediaTab::Video);
+        });
+
+        cx.simulate_resize(gpui_kit::size(px(1300.), px(700.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("home-media-panel").bounds();
+            let options = window.find("home-more-options").bounds();
+            assert_eq!(panel.size.width, px(1150.));
+            assert_eq!(options.left() - panel.left(), px(25.));
+            assert_eq!(panel.right() - options.right(), px(25.));
+
+            let palette = palette_for("frappe");
+            for color in [hsla(palette.green_btn), hsla(palette.blue_btn)] {
+                let mut button = media_action_button("test-media-action", color, color, cx);
+                assert_eq!(button.style().background, Some(color.into()));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn empty_home_centers_download_hint_below_the_controls(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            HomeView::new(state, window, cx)
+        });
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let empty = window.find("home-empty-state").bounds();
+            assert!((empty.center().x - px(400.)).abs() <= px(2.));
+            assert!((px(350.)..px(460.)).contains(&empty.center().y), "{empty:?}");
+        });
+    }
+
+    #[gpui_kit::test]
     fn compact_video_format_size_uses_the_dropdown_width(cx: &mut TestAppContext) {
         struct VideoPicker(Entity<SelectState<VideoFormatItems>>);
 
@@ -4188,7 +4415,7 @@ mod tests {
                 SelectState::new(VideoFormatItems(vec![option]), None, window, cx)
             }))
         });
-        cx.update(|window, cx| {
+        let row_edge = cx.update(|window, cx| {
             window.render_frame(cx);
             window.click("input", cx);
             window.render_frame(cx);
@@ -4202,6 +4429,16 @@ mod tests {
             assert!(
                 size.right() > input.right() - px(64.),
                 "file size column is too far from the right edge: {size:?}"
+            );
+            let cursor = window.find("select-option-cursor").bounds();
+            gpui_kit::point(cursor.right() - px(2.), cursor.center().y)
+        });
+        cx.simulate_mouse_move(row_edge, None, gpui_kit::Modifiers::default());
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.cx.update(|cx| {
+            assert_eq!(
+                cx.debug_state()["windows"][0]["cursor_style"],
+                "PointingHand",
             );
         });
     }

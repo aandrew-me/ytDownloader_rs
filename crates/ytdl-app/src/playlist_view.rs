@@ -57,6 +57,12 @@ impl SelectItem for SelectOpt {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1148,7 +1154,6 @@ impl PlaylistView {
             .gap_3()
             .items_center()
             .rounded(px(14.))
-            .cursor_pointer()
             .font_family("Ubuntu")
             .bg(linear_gradient(
                 135.,
@@ -1167,7 +1172,7 @@ impl PlaylistView {
             .text_base()
             .when(disabled, |el| el.opacity(0.55))
             .when(!disabled, |el| {
-                el.hover(move |s| {
+                el.cursor_pointer().hover(move |s| {
                     s.bg(linear_gradient(
                         135.,
                         linear_color_stop(hover_top, 0.),
@@ -1571,6 +1576,7 @@ impl PlaylistView {
                                                     )
                                                     .child(
                                                         Select::new(&self.batch_video_quality)
+                                                            .cursor_pointer()
                                                             .bg(bg)
                                                             .border_color(border)
                                                             .rounded(px(10.)),
@@ -1605,6 +1611,7 @@ impl PlaylistView {
                                                         )
                                                         .child(
                                                             Select::new(&self.batch_video_type)
+                                                                .cursor_pointer()
                                                                 .bg(bg)
                                                                 .border_color(border)
                                                                 .rounded(px(10.)),
@@ -1647,6 +1654,7 @@ impl PlaylistView {
                                                     )
                                                     .child(
                                                         Select::new(&self.batch_audio_format)
+                                                            .cursor_pointer()
                                                             .bg(bg)
                                                             .border_color(border)
                                                             .rounded(px(10.)),
@@ -1680,6 +1688,7 @@ impl PlaylistView {
                                                     )
                                                     .child(
                                                         Select::new(&self.batch_audio_quality)
+                                                            .cursor_pointer()
                                                             .bg(bg)
                                                             .border_color(border)
                                                             .rounded(px(10.)),
@@ -1968,6 +1977,7 @@ impl PlaylistView {
                                                     )
                                                     .child(
                                                         Switch::new("pl-batch-subs")
+                                                            .cursor_pointer()
                                                             .checked(self.batch_subtitles)
                                                             .on_click(cx.listener(|this, val: &bool, _, cx| {
                                                                 this.batch_subtitles = *val;
@@ -2103,6 +2113,7 @@ impl PlaylistView {
                                         .gap_2()
                                         .child(
                                             Button::new("pl-batch-open-dir")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .icon(IconName::FolderOpen)
@@ -2114,6 +2125,7 @@ impl PlaylistView {
                                         .when(self.batch_is_downloading, |row| {
                                             row.child(
                                                 Button::new("pl-batch-stop")
+                                                    .cursor_pointer()
                                                     .custom(
                                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                             .color(red)
@@ -2256,6 +2268,7 @@ impl PlaylistView {
             })
             .child(
                 Checkbox::new(("sel-cb", idx))
+                    .cursor_pointer()
                     .checked(row.selected)
                     .on_click(cx.listener(move |this, val: &bool, _, cx| {
                         if let Some(item) = this.selective_entries.get_mut(idx) {
@@ -2337,10 +2350,13 @@ impl PlaylistView {
                     .gap_1p5()
                     .child(
                         Button::new(("sel-kind", idx))
+                            .cursor_pointer()
                             .outline()
                             .with_size(Size::XSmall)
                             .label(if row.is_video { "Video" } else { "Audio" })
-                            .disabled(self.selective_is_downloading)
+                            .when(self.selective_is_downloading, |control| {
+                                control.disabled(true).cursor_default()
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(item) = this.selective_entries.get_mut(idx) {
                                     item.is_video = !item.is_video;
@@ -2352,6 +2368,7 @@ impl PlaylistView {
                         actions
                             .child(
                                 Button::new(("sel-qual", idx))
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::XSmall)
                                     .label(if row.quality == "best" || row.quality == "worst" {
@@ -2359,7 +2376,9 @@ impl PlaylistView {
                                     } else {
                                         format!("{}p", row.quality)
                                     })
-                                    .disabled(self.selective_is_downloading)
+                                    .when(self.selective_is_downloading, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(item) = this.selective_entries.get_mut(idx) {
                                             item.quality =
@@ -2370,10 +2389,13 @@ impl PlaylistView {
                             )
                             .child(
                                 Button::new(("sel-fmt", idx))
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::XSmall)
                                     .label(row.format.to_ascii_uppercase())
-                                    .disabled(self.selective_is_downloading)
+                                    .when(self.selective_is_downloading, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(item) = this.selective_entries.get_mut(idx) {
                                             item.format = cycle_value(
@@ -2388,10 +2410,13 @@ impl PlaylistView {
                     .when(!row.is_video, |actions| {
                         actions.child(
                             Button::new(("sel-aext", idx))
+                                .cursor_pointer()
                                 .outline()
                                 .with_size(Size::XSmall)
                                 .label(row.audio_ext.to_ascii_uppercase())
-                                .disabled(self.selective_is_downloading)
+                                .when(self.selective_is_downloading, |control| {
+                                    control.disabled(true).cursor_default()
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(item) = this.selective_entries.get_mut(idx) {
                                         item.audio_ext =
@@ -2556,10 +2581,13 @@ impl PlaylistView {
                                         .gap_2()
                                         .child(
                                             Button::new("sel-toggle-all")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .label(if all_selected { "Deselect All" } else { "Select All" })
-                                                .disabled(self.selective_is_downloading)
+                                                .when(self.selective_is_downloading, |control| {
+                                                    control.disabled(true).cursor_default()
+                                                })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_select_all(cx);
                                                 })),
@@ -2572,6 +2600,7 @@ impl PlaylistView {
                                                 .bg(box_toggle)
                                                 .child(
                                                     Button::new("bulk-vid-btn")
+                                                        .cursor_pointer()
                                                         .custom(
                                                             gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                                 .color(if self.bulk_is_video { box_toggle_on } else { box_toggle })
@@ -2589,6 +2618,7 @@ impl PlaylistView {
                                                 )
                                                 .child(
                                                     Button::new("bulk-aud-btn")
+                                                        .cursor_pointer()
                                                         .custom(
                                                             gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                                 .color(if !self.bulk_is_video { box_toggle_on } else { box_toggle })
@@ -2606,14 +2636,15 @@ impl PlaylistView {
                                                 ),
                                         )
                                         .when(self.bulk_is_video, |row| {
-                                            row.child(div().w(px(120.)).child(Select::new(&self.bulk_quality)))
-                                                .child(div().w(px(95.)).child(Select::new(&self.bulk_format)))
+                                            row.child(div().w(px(120.)).child(Select::new(&self.bulk_quality).cursor_pointer()))
+                                                .child(div().w(px(95.)).child(Select::new(&self.bulk_format).cursor_pointer()))
                                         })
                                         .when(!self.bulk_is_video, |row| {
-                                            row.child(div().w(px(100.)).child(Select::new(&self.bulk_audio_ext)))
+                                            row.child(div().w(px(100.)).child(Select::new(&self.bulk_audio_ext).cursor_pointer()))
                                         })
                                         .child(
                                             Button::new("bulk-apply")
+                                                .cursor_pointer()
                                                 .custom(
                                                     gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                         .color(blue)
@@ -2624,7 +2655,9 @@ impl PlaylistView {
                                                 .when(!self.selective_is_downloading, |b| b.bg(blue))
                                                 .with_size(Size::Small)
                                                 .label("Apply")
-                                                .disabled(self.selective_is_downloading)
+                                                .when(self.selective_is_downloading, |control| {
+                                                    control.disabled(true).cursor_default()
+                                                })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.apply_bulk_settings(cx);
                                                 })),
@@ -2636,6 +2669,7 @@ impl PlaylistView {
                                         .gap_2()
                                         .child(
                                             Button::new("sel-open-folder")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .icon(IconName::FolderOpen)
@@ -2647,6 +2681,7 @@ impl PlaylistView {
                                         .when(self.selective_is_downloading, |row| {
                                             row.child(
                                                 Button::new("sel-stop")
+                                                    .cursor_pointer()
                                                     .custom(
                                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                             .color(red)
@@ -2665,6 +2700,7 @@ impl PlaylistView {
                                         .when(!self.selective_is_downloading, |row| {
                                             row.child(
                                                 Button::new("sel-dl-start")
+                                                    .cursor_pointer()
                                                     .custom(
                                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                             .color(green)
@@ -2676,7 +2712,9 @@ impl PlaylistView {
                                                     .with_size(Size::Small)
                                                     .icon(LucideIcon::Download)
                                                     .label(format!("Download Selected ({selected_count})"))
-                                                    .disabled(selected_count == 0)
+                                                    .when(selected_count == 0, |control| {
+                                                        control.disabled(true).cursor_default()
+                                                    })
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.start_selective_downloads(cx);
                                                     })),

@@ -48,6 +48,12 @@ impl SelectItem for SelectOpt {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -886,6 +892,7 @@ impl Render for CompressorView {
                                     .gap_2()
                                     .child(
                                         Button::new("comp-choose-files")
+                                            .cursor_pointer()
                                             .custom(
                                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                     .color(blue)
@@ -897,7 +904,9 @@ impl Render for CompressorView {
                                             .with_size(Size::Medium)
                                             .icon(LucideIcon::Film)
                                             .label(choose_files_label)
-                                            .disabled(self.is_compressing)
+                                            .when(self.is_compressing, |control| {
+                                                control.disabled(true).cursor_default()
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.choose_files(cx);
                                             })),
@@ -905,11 +914,14 @@ impl Render for CompressorView {
                                     .when(!files_summary.is_empty(), |row| {
                                         row.child(
                                             Button::new("comp-clear-files")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Medium)
                                                 .icon(IconName::Close)
                                                 .label("Clear")
-                                                .disabled(self.is_compressing)
+                                                .when(self.is_compressing, |control| {
+                                                    control.disabled(true).cursor_default()
+                                                })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.files.clear();
                                                     cx.notify();
@@ -1045,7 +1057,7 @@ impl Render for CompressorView {
                                                 )
                                                 .child(div().text_color(muted).child(crf_desc)),
                                         )
-                                        .child(Slider::new(&self.crf_slider))
+                                        .child(Slider::new(&self.crf_slider).cursor_pointer())
                                         .child(
                                             h_flex_dir(cx)
                                                 .w_full()
@@ -1096,6 +1108,7 @@ impl Render for CompressorView {
                                     .justify_center()
                                     .child(
                                         Button::new("comp-adv-toggle")
+                                            .cursor_pointer()
                                             .outline()
                                             .with_size(Size::Small)
                                             .icon(LucideIcon::SlidersHorizontal)
@@ -1149,6 +1162,7 @@ impl Render for CompressorView {
                                         .gap_2()
                                         .child(
                                             Button::new("comp-pick-dir")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .icon(IconName::FolderOpen)
@@ -1162,6 +1176,7 @@ impl Render for CompressorView {
                             })
                             .child(
                                 Switch::new("comp-same-dir")
+                                    .cursor_pointer()
                                     .checked(self.same_folder)
                                     .on_click(cx.listener(|this, val: &bool, _, cx| {
                                         this.same_folder = *val;
@@ -1191,6 +1206,7 @@ impl Render for CompressorView {
                             .gap_3()
                             .child(
                                 Button::new("comp-start-btn")
+                                    .cursor_pointer()
                                     .custom(
                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                             .color(blue)
@@ -1204,7 +1220,9 @@ impl Render for CompressorView {
                                     .with_size(Size::Medium)
                                     .icon(LucideIcon::Minimize2)
                                     .label(start_label)
-                                    .disabled(self.is_compressing || self.files.is_empty())
+                                    .when(self.is_compressing || self.files.is_empty(), |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_compression(cx);
                                     })),
@@ -1212,6 +1230,7 @@ impl Render for CompressorView {
                             .when(self.is_compressing, |row| {
                                 row.child(
                                     Button::new("comp-cancel-btn")
+                                        .cursor_pointer()
                                         .custom(
                                             gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                 .color(red)
@@ -1278,6 +1297,7 @@ impl Render for CompressorView {
                                         .when_some(done_path, |row, p| {
                                             row.child(
                                                 Button::new(("comp-open-out", idx))
+                                                    .cursor_pointer()
                                                     .outline()
                                                     .with_size(Size::Small)
                                                     .icon(IconName::FolderOpen)
@@ -1300,5 +1320,5 @@ fn select_field(label: &str, select: &Entity<SelectState<Vec<SelectOpt>>>) -> im
         .min_w(px(220.))
         .gap_1p5()
         .child(div().text_xs().font_semibold().child(label.to_string()))
-        .child(Select::new(select))
+        .child(Select::new(select).cursor_pointer())
 }

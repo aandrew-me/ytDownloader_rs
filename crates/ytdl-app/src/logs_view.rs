@@ -94,6 +94,7 @@ impl Render for LogsView {
                             .gap_2()
                             .child(
                                 Button::new("copy-logs-btn")
+                                    .cursor_pointer()
                                     .outline()
                                     .with_size(Size::Small)
                                     .icon(IconName::Copy)
@@ -107,6 +108,7 @@ impl Render for LogsView {
                             )
                             .child(
                                 Button::new("report-issue-btn")
+                                    .cursor_pointer()
                                     .primary()
                                     .with_size(Size::Small)
                                     .icon(IconName::ExternalLink)
@@ -125,6 +127,7 @@ impl Render for LogsView {
                             )
                             .child(
                                 Button::new("clear-logs-btn")
+                                    .cursor_pointer()
                                     .ghost()
                                     .with_size(Size::Small)
                                     .icon(IconName::Delete)

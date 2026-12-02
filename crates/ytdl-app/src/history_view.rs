@@ -44,6 +44,12 @@ impl SelectItem for FormatFilterOption {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
+    }
 }
 
 #[derive(Clone)]
@@ -494,6 +500,7 @@ impl HistoryView {
                         let url_copy = item_url.clone();
                         row.child(
                             Button::new(("hist-copy", row_idx))
+                                .cursor_pointer()
                                 .custom(
                                     gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                         .color(blue)
@@ -525,6 +532,7 @@ impl HistoryView {
                         let open_path = item_path.clone();
                         row.child(
                             Button::new(("hist-open", row_idx))
+                                .cursor_pointer()
                                 .custom(
                                     gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                         .color(blue)
@@ -556,6 +564,7 @@ impl HistoryView {
                     })
                     .child(
                         Button::new(("hist-del", row_idx))
+                            .cursor_pointer()
                             .custom(
                                 gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                     .color(red)
@@ -706,22 +715,28 @@ impl Render for HistoryView {
                                     .gap_2()
                                     .child(
                                         Button::new("hist-export-csv")
+                                            .cursor_pointer()
                                             .outline()
                                             .with_size(Size::Small)
                                             .icon(LucideIcon::FileSpreadsheet)
                                             .label("CSV")
-                                            .disabled(!has_any_history)
+                                            .when(!has_any_history, |control| {
+                                                control.disabled(true).cursor_default()
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.export_history(true, cx);
                                             })),
                                     )
                                     .child(
                                         Button::new("hist-export-json")
+                                            .cursor_pointer()
                                             .outline()
                                             .with_size(Size::Small)
                                             .icon(LucideIcon::FileText)
                                             .label("JSON")
-                                            .disabled(!has_any_history)
+                                            .when(!has_any_history, |control| {
+                                                control.disabled(true).cursor_default()
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.export_history(false, cx);
                                             })),
@@ -768,10 +783,11 @@ impl Render for HistoryView {
                             .child(
                                 div()
                                     .w(px(160.))
-                                    .child(Select::new(&self.format_select)),
+                                    .child(Select::new(&self.format_select).cursor_pointer()),
                             )
                             .child(
                                 Button::new("hist-clear-all")
+                                    .cursor_pointer()
                                     .custom(
                                         gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                             .color(red)
@@ -783,7 +799,9 @@ impl Render for HistoryView {
                                     .with_size(Size::Medium)
                                     .icon(Icon::new(AppIcon::Trash))
                                     .label(clear_all_label.clone())
-                                    .disabled(!has_any_history)
+                                    .when(!has_any_history, |control| {
+                                        control.disabled(true).cursor_default()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pending_confirm = Some(PendingConfirm::ClearAll);
                                         cx.notify();
@@ -825,6 +843,7 @@ impl Render for HistoryView {
                                         .gap_2()
                                         .child(
                                             Button::new("hist-confirm-yes")
+                                                .cursor_pointer()
                                                 .custom(
                                                     gpui_kit::component::button::ButtonCustomVariant::new(cx)
                                                         .color(red)
@@ -861,6 +880,7 @@ impl Render for HistoryView {
                                         )
                                         .child(
                                             Button::new("hist-confirm-no")
+                                                .cursor_pointer()
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .label(cancel_label.clone())
@@ -889,6 +909,7 @@ impl Render for HistoryView {
                                 .child(msg.clone())
                                 .child(
                                     Button::new("hist-toast-close")
+                                        .cursor_pointer()
                                         .ghost()
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Close)

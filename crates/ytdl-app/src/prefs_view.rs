@@ -178,6 +178,12 @@ impl SelectItem for ChoiceItem {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    fn render(&self, _: &mut Window, _: &mut gpui_kit::App) -> impl IntoElement {
+        div()
+            .child(self.title())
+            .child(crate::app_state::select_option_cursor())
+    }
 }
 
 fn choice(value: &str, label: &str) -> ChoiceItem {
@@ -1198,6 +1204,7 @@ impl PrefsView {
             .when_some(release_link, |details, url| {
                 details.child(
                     Button::new("pref-open-app-release")
+                        .cursor_pointer()
                         .link()
                         .with_size(Size::XSmall)
                         .icon(IconName::ExternalLink)
@@ -1217,15 +1224,19 @@ impl PrefsView {
             .test_support()
             .child(
                 Button::new("pref-check-updates-btn")
+                    .cursor_pointer()
                     .outline()
                     .with_size(Size::Small)
-                    .disabled(busy)
+                    .when(busy, |control| {
+                        control.disabled(true).cursor_default()
+                    })
                     .label(check_label.to_owned())
                     .on_click(cx.listener(|this, _, _, cx| updater::check(&this.state, cx))),
             )
             .when(can_download, |row| {
                 row.child(
                     Button::new("pref-download-app-update")
+                        .cursor_pointer()
                         .primary()
                         .with_size(Size::Small)
                         .label(tr.t_or("appDownloadUpdate", "Download update").to_owned())
@@ -1235,6 +1246,7 @@ impl PrefsView {
             .when(ready, |row| {
                 row.child(
                     Button::new("pref-install-app-update")
+                        .cursor_pointer()
                         .primary()
                         .with_size(Size::Small)
                         .label(tr.t_or("restartAndInstall", "Restart & Install").to_owned())
@@ -1644,6 +1656,7 @@ impl Render for PrefsView {
                                                         .whitespace_normal()
                                                         .child(cfg.download_path.clone()),
                                                     Button::new("pref-pick-dir")
+                                                        .cursor_pointer()
                                                         .success()
                                                         .icon(IconName::FolderOpen)
                                                         .label(dl_btn.to_string())
@@ -1673,6 +1686,7 @@ impl Render for PrefsView {
                                                 .child(path.display().to_string()),
                                             div().id("pref-open-config-file").test_support().child(
                                                 Button::new("pref-open-config-file-btn")
+                                                    .cursor_pointer()
                                                     .outline()
                                                     .with_size(Size::Small)
                                                     .label(open_config_label.to_string())
@@ -1715,7 +1729,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             lang_label,
                                             div(),
-                                            div().w(px(220.)).child(Select::new(&self.locale_select)),
+                                            div().w(px(220.)).child(Select::new(&self.locale_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -1730,7 +1744,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             theme_label,
                                             div(),
-                                            div().w(px(220.)).child(Select::new(&self.theme_select)),
+                                            div().w(px(220.)).child(Select::new(&self.theme_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -1756,7 +1770,7 @@ impl Render for PrefsView {
                                                 .id("pref-zoom-select")
                                                 .test_support()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.zoom_select)),
+                                                .child(Select::new(&self.zoom_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -1819,6 +1833,7 @@ impl Render for PrefsView {
                                             div(),
                                             div().id("pref-close-tray").test_support().child(
                                                 Switch::new("pref-close-tray-sw")
+                                                    .cursor_pointer()
                                                     .checked(cfg.close_to_tray)
                                                     .on_click(cx.listener(
                                                         |this, checked: &bool, _, cx| {
@@ -1856,6 +1871,7 @@ impl Render for PrefsView {
                                                 .child(auto_scroll_desc.to_string()),
                                             div().id("pref-auto-scroll").test_support().child(
                                                 Switch::new("pref-auto-scroll-sw")
+                                                    .cursor_pointer()
                                                     .checked(cfg.auto_scroll_downloads)
                                                     .on_click(cx.listener(
                                                         |this, checked: &bool, _, cx| {
@@ -1915,6 +1931,7 @@ impl Render for PrefsView {
                                                         .test_support()
                                                         .child(
                                                             Switch::new("pref-global-hotkey-sw")
+                                                                .cursor_pointer()
                                                                 .checked(cfg.global_hotkey_enabled)
                                                                 .on_click(cx.listener(
                                                                     |this, checked: &bool, _, cx| {
@@ -2022,6 +2039,7 @@ impl Render for PrefsView {
                                                 .test_support()
                                                 .child(
                                                     Switch::new("pref-auto-update-disabled-sw")
+                                                        .cursor_pointer()
                                                         .checked(!cfg.auto_update)
                                                         .on_click(cx.listener(
                                                             |this, checked: &bool, _, cx| {
@@ -2055,7 +2073,7 @@ impl Render for PrefsView {
                                                 .id("pref-update-channel")
                                                 .test_support()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.update_channel_select)),
+                                                .child(Select::new(&self.update_channel_select).cursor_pointer()),
                                             cx,
                                         )
                                         .into_any_element(),
@@ -2098,7 +2116,7 @@ impl Render for PrefsView {
                                             div(),
                                             div()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.quality_select)),
+                                                .child(Select::new(&self.quality_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -2113,7 +2131,7 @@ impl Render for PrefsView {
                                         setting_row(
                                             vc_label,
                                             div(),
-                                            div().w(px(220.)).child(Select::new(&self.codec_select)),
+                                            div().w(px(220.)).child(Select::new(&self.codec_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -2130,7 +2148,7 @@ impl Render for PrefsView {
                                             div(),
                                             div()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.audio_format_select)),
+                                                .child(Select::new(&self.audio_format_select).cursor_pointer()),
                                             cx,
                                         ),
                                     );
@@ -2148,6 +2166,7 @@ impl Render for PrefsView {
                                             smf_label,
                                             div(),
                                             Switch::new("pref-show-more")
+                                                .cursor_pointer()
                                                 .checked(cfg.show_more_formats)
                                                 .on_click(cx.listener(
                                                     |this, checked: &bool, _, cx| {
@@ -2172,6 +2191,7 @@ impl Render for PrefsView {
                                             et_label,
                                             div(),
                                             Switch::new("pref-embed-thumb")
+                                                .cursor_pointer()
                                                 .checked(cfg.embed_thumbnail)
                                                 .on_click(cx.listener(
                                                     |this, checked: &bool, _, cx| {
@@ -2361,6 +2381,7 @@ impl Render for PrefsView {
                                                                             "tpl-preset-{name}"
                                                                         ),
                                                                     ))
+                                                                    .cursor_pointer()
                                                                     .outline()
                                                                     .with_size(Size::XSmall)
                                                                     .label(name)
@@ -2481,7 +2502,7 @@ impl Render for PrefsView {
                                                 )),
                                             div()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.cookie_source_select)),
+                                                .child(Select::new(&self.cookie_source_select).cursor_pointer()),
                                             cx,
                                         ));
                                     }
@@ -2491,7 +2512,7 @@ impl Render for PrefsView {
                                             div(),
                                             div()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.browser_select)),
+                                                .child(Select::new(&self.browser_select).cursor_pointer()),
                                             cx,
                                         ));
                                     }
@@ -2547,6 +2568,7 @@ impl Render for PrefsView {
                                                                         "pref-rm-cookie-{idx}"
                                                                     ),
                                                                 ))
+                                                                .cursor_pointer()
                                                                 .danger()
                                                                 .with_size(Size::XSmall)
                                                                 .label(remove_lbl.clone())
@@ -2596,6 +2618,7 @@ impl Render for PrefsView {
                                                                     Button::new(
                                                                         "pref-add-cookie-block-btn",
                                                                     )
+                                                                    .cursor_pointer()
                                                                     .outline()
                                                                     .with_size(Size::Small)
                                                                     .label(add_lbl.to_string())
@@ -2645,7 +2668,7 @@ impl Render for PrefsView {
                                                 .child(proxy_type_desc.to_string()),
                                             div()
                                                 .w(px(220.))
-                                                .child(Select::new(&self.proxy_mode_select)),
+                                                .child(Select::new(&self.proxy_mode_select).cursor_pointer()),
                                             cx,
                                         ));
 
@@ -2847,6 +2870,7 @@ impl Render for PrefsView {
                                                 .flex_wrap()
                                                 .child(
                                                     Button::new("pref-pick-ytdlp")
+                                                        .cursor_pointer()
                                                         .outline()
                                                         .with_size(Size::Small)
                                                         .label(tr.t_or("locateBinary", "Browse for yt-dlp...").to_string())
@@ -2856,6 +2880,7 @@ impl Render for PrefsView {
                                                 )
                                                 .child(
                                                     Button::new("pref-update-ytdlp")
+                                                        .cursor_pointer()
                                                         .primary()
                                                         .with_size(Size::Small)
                                                         .label(update_lbl.to_string())
@@ -3003,6 +3028,7 @@ impl Render for PrefsView {
 fn learn_more_button(id: &'static str, label: &str, url: &'static str) -> impl IntoElement {
     div().id(id).test_support().child(
         Button::new(SharedString::from(format!("{id}-btn")))
+            .cursor_pointer()
             .link()
             .with_size(Size::XSmall)
             .icon(IconName::ExternalLink)
@@ -3114,6 +3140,7 @@ fn template_row(
                         .test_support()
                         .child(
                             Button::new(SharedString::from(format!("pref-reset-btn-{id_prefix}")))
+                                .cursor_pointer()
                                 .danger()
                                 .with_size(Size::XSmall)
                                 .label(reset_label.to_string())
@@ -3190,6 +3217,7 @@ fn dep_binary_source(
                             .min_w_0()
                             .child(
                                 Button::new(SharedString::from(format!("{option_id}-btn")))
+                                    .cursor_pointer()
                                     .ghost()
                                     .w_full()
                                     .label(label.to_string())

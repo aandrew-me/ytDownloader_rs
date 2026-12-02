@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
-use gpui_kit::{App, Div, EventEmitter};
+use gpui_kit::{App, Div, EventEmitter, Styled as _, div};
 use ytdl_core::binaries::{
     BinaryPaths, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
@@ -15,6 +15,17 @@ use ytdl_core::logs::{LogBuffer, LogLevel, SystemDiagnostics};
 /// Horizontal flex row that flips to right-to-left when `LayoutDirection::global(cx)` is RTL.
 pub fn h_flex_dir(cx: &App) -> Div {
     gpui_kit::component::h_flex().flex_row_dir(cx)
+}
+
+pub fn select_option_cursor() -> impl gpui_kit::IntoElement {
+    // Select supplies the positioned row and handles clicks. Cover its padding too.
+    let cursor = div().absolute().inset_0().cursor_pointer();
+    #[cfg(test)]
+    let cursor = {
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+        cursor.id("select-option-cursor").test_support()
+    };
+    cursor
 }
 
 pub struct ProbedBinaries {
