@@ -1,6 +1,5 @@
 //! Playlist metadata, batch/selective downloads, and YouTube search (`src/playlist.js` & `searchYoutube` equivalent).
 
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
@@ -11,7 +10,8 @@ use crate::binaries::BinaryPaths;
 use crate::logs::{LogBuffer, LogLevel};
 use crate::utils::{build_codec_filter, format_time};
 use crate::ytdlp::{
-    CancelHandle, ProgressEvent, YtdlError, new_command, parse_ytdlp_line, validate_url,
+    CancelHandle, ProgressEvent, YtdlError, download_output_lines, new_command, parse_ytdlp_line,
+    validate_url,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -432,6 +432,8 @@ pub fn build_batch_playlist_args(binaries: &BinaryPaths, spec: &BatchPlaylistSpe
         format!("{start}:{end_str}"),
         "--newline".to_string(),
         "--progress".to_string(),
+        "--encoding".to_string(),
+        "utf-8".to_string(),
     ];
 
     if spec.concurrent_fragments > 1 {
@@ -642,8 +644,7 @@ pub fn run_batch_playlist(
     let stdout_handle = child.stdout.take().map(|out| {
         let tx_out = tx.clone();
         std::thread::spawn(move || {
-            let reader = BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
+            for line in download_output_lines(out) {
                 if tx_out.send((false, line)).is_err() {
                     break;
                 }
@@ -654,8 +655,7 @@ pub fn run_batch_playlist(
         let tx_err = tx.clone();
         std::thread::spawn(move || {
             let mut buf = String::new();
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
+            for line in download_output_lines(err) {
                 if !buf.is_empty() {
                     buf.push('\n');
                 }

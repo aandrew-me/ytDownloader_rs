@@ -1,7 +1,7 @@
 //! yt-dlp URL validation, metadata fetching, download execution, and progress parsing.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -105,6 +105,14 @@ pub(crate) fn new_command(program: &Path) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+pub(crate) fn download_output_lines(pipe: impl Read) -> impl Iterator<Item = String> {
+    // ffmpeg and custom tools can still emit non-UTF-8 bytes. Keep draining the pipe.
+    BufReader::new(pipe)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line)).into_owned())
 }
 
 /// Fetches video metadata synchronously via `yt-dlp -j --no-playlist`.
@@ -276,7 +284,7 @@ fn sanitize_filename_part(raw: &str) -> String {
 
 /// Builds the yt-dlp argument list and temp path capture file for a download.
 pub fn build_download_args(binaries: &BinaryPaths, spec: &DownloadSpec) -> PreparedCommand {
-    let mut args = Vec::new();
+    let mut args = vec!["--encoding".to_string(), "utf-8".to_string()];
     let mut template = spec
         .filename_template
         .as_deref()
@@ -837,8 +845,7 @@ pub fn run_download_with_logs(
     let stdout_handle = child.stdout.take().map(|out| {
         let tx_out = tx.clone();
         std::thread::spawn(move || {
-            let reader = BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
+            for line in download_output_lines(out) {
                 if tx_out.send((false, line)).is_err() {
                     break;
                 }
@@ -849,8 +856,7 @@ pub fn run_download_with_logs(
         let tx_err = tx.clone();
         std::thread::spawn(move || {
             let mut buf = String::new();
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
+            for line in download_output_lines(err) {
                 if !buf.is_empty() {
                     buf.push('\n');
                 }
@@ -970,6 +976,15 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_output_continues_after_non_utf8_bytes() {
+        let output = b"title: \xcf\xe5\r\nprogress\nlast line";
+        assert_eq!(
+            download_output_lines(&output[..]).collect::<Vec<_>>(),
+            ["title: ��", "progress", "last line"]
+        );
+    }
 
     #[test]
     fn validates_urls() {
