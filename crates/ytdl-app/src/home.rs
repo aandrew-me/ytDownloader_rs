@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Button as BaseButton, Dialog, DialogBackdrop, DialogPopup, SelectableText};
+use gpui_kit::base::{
+    Button as BaseButton, Dialog, DialogBackdrop, DialogPopup, Easing, MotionTransform,
+    SelectableText, Transition, transition,
+};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
@@ -23,10 +26,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, radians, rgb,
+    Entity, EventEmitter, FocusHandle, Focusable as _, HoverListenerMode, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
+    Pixels, Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, radians,
 };
 use ytdl_core::formats::{
     AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
@@ -431,6 +435,9 @@ pub struct HomeView {
 
     // Fetched video state
     is_fetching: bool,
+    paste_hovered: bool,
+    paste_mouse_down: bool,
+    paste_key_until: Option<Instant>,
     error_message: Option<String>,
     show_error_details: bool,
     loaded_meta: Option<VideoMetadata>,
@@ -647,6 +654,9 @@ impl HomeView {
             preset_quality_select,
             preset_format_select,
             is_fetching: false,
+            paste_hovered: false,
+            paste_mouse_down: false,
+            paste_key_until: None,
             error_message: None,
             show_error_details: false,
             loaded_meta: None,
@@ -740,6 +750,25 @@ impl HomeView {
         self.start_fetch(text, window, cx);
     }
 
+    fn paste_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const PRESS_DURATION: Duration = Duration::from_millis(150);
+        let until = cx.background_executor().now() + PRESS_DURATION;
+        self.paste_key_until = Some(until);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(until.saturating_duration_since(cx.background_executor().now()))
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.paste_key_until == Some(until) {
+                    this.paste_key_until = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.paste_and_fetch(window, cx);
+    }
+
     fn paste_into_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx
             .read_from_clipboard()
@@ -772,6 +801,7 @@ impl HomeView {
 
     fn start_fetch(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.is_fetching = true;
+        self.paste_mouse_down = false;
         self.meta_closing = false;
         self.error_message = None;
         self.show_error_details = false;
@@ -1982,7 +2012,127 @@ impl HomeView {
             )
     }
 
-    fn render_input_area(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_paste_button(
+        &self,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let disabled = self.is_fetching;
+        let pressed = self.paste_mouse_down || self.paste_key_until.is_some();
+        let hovered = self.paste_hovered && !disabled;
+        let lift = if hovered && !pressed { -2. } else { 0. };
+        let motion = transition(
+            "paste-url-motion",
+            MotionTransform {
+                translation: point(px(0.), px(lift)),
+                opacity: if disabled { 0.6 } else { 1. },
+                ..MotionTransform::default()
+            },
+            Transition::new(Duration::from_millis(250)).easing(Easing::Ease),
+            window,
+            cx,
+        );
+        let green_top = if pressed {
+            0x047857
+        } else if hovered {
+            0x10b981
+        } else {
+            0x34d399
+        };
+        let shadow_strength = ((motion.opacity - 0.6) / 0.4).clamp(0., 1.);
+        let shadow = if pressed {
+            BoxShadow::new(
+                px(0.),
+                px(2.),
+                gpui_kit::black().opacity(0.3 * shadow_strength),
+            )
+            .blur_radius(px(8.))
+            .inset()
+        } else {
+            BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.25 * shadow_strength))
+                .blur_radius(px(12.))
+        };
+        let release_mouse = |this: &mut Self,
+                             _: &gpui_kit::MouseUpEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Self>| {
+            if this.paste_mouse_down {
+                this.paste_mouse_down = false;
+                cx.notify();
+            }
+        };
+
+        BaseButton::new("paste-url-hero")
+            .accessibility_label(label.clone())
+            .line_height(window.text_style().line_height)
+            .disabled(disabled)
+            .when(!disabled, |button| button.cursor_pointer())
+            .when(disabled, |button| button.cursor_not_allowed())
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.paste_hovered = *hovered;
+                cx.notify();
+            }))
+            .when(!disabled, |button| {
+                button.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.paste_mouse_down = true;
+                        cx.notify();
+                    }),
+                )
+            })
+            .on_mouse_up(MouseButton::Left, cx.listener(release_mouse))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release_mouse))
+            .on_click(
+                cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                    if event.is_keyboard() {
+                        this.paste_from_keyboard(window, cx);
+                    } else {
+                        this.paste_and_fetch(window, cx);
+                    }
+                }),
+            )
+            // Move the face inside the hit area so the lift cannot toggle its own hover.
+            .child(
+                h_flex()
+                    .id("paste-url-face")
+                    .test_support()
+                    .relative()
+                    .top(motion.translation.y)
+                    .opacity(motion.opacity)
+                    .px_6()
+                    .py_2()
+                    .rounded(px(16.))
+                    .when(shadow_strength > 0., |face| face.shadow(vec![shadow]))
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(hsla(green_top), 0.),
+                        linear_color_stop(hsla(0x059669), 1.),
+                    ))
+                    .font_family("Ubuntu")
+                    .justify_center()
+                    .gap_3()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(hsla(0xffffff))
+                    .child(label)
+                    .child(h_flex().gap_1().child(keycap("Ctrl")).child(keycap("V"))),
+            )
+    }
+
+    fn render_input_area(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let paste_button = (self.mode == HomeMode::Single).then(|| {
+            let tr = &self.state.read(cx).translations;
+            let label = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
+            self.render_paste_button(label, window, cx)
+        });
         let st = self.state.read(cx);
         let tr = &st.translations;
         let show_preset_bar =
@@ -1991,65 +2141,14 @@ impl HomeView {
         let border = hsla(palette.box_separation);
         let green = hsla(palette.green_btn);
         let fg = hsla(palette.text);
-        let white: Hsla = rgb(0xffffff).into();
 
-        let paste_hero_text = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
         let loading_text = tr_or(tr, "processing", "Processing");
 
         v_flex()
             .w_full()
             .gap_3()
-            .when(self.mode == HomeMode::Single, |col| {
-                col.child(
-                    h_flex().w_full().justify_center().child(
-                        div()
-                            .id("paste-url-hero")
-                            .test_support()
-                            .when(!self.is_fetching, |hero| hero.cursor_pointer())
-                            .px_6()
-                            .py_2()
-                            .rounded(px(16.))
-                            .shadow_md()
-                            .font_family("Ubuntu")
-                            .bg(linear_gradient(
-                                135.,
-                                linear_color_stop(hsla(0x34d399), 0.),
-                                linear_color_stop(hsla(0x059669), 1.),
-                            ))
-                            .when(self.is_fetching, |hero| hero.bg(hsla(0x047652)))
-                            .when(!self.is_fetching, |hero| {
-                                hero.hover(|s| {
-                                    s.bg(linear_gradient(
-                                        135.,
-                                        linear_color_stop(hsla(0x2ebd8a), 0.),
-                                        linear_color_stop(hsla(0x05875f), 1.),
-                                    ))
-                                })
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.is_fetching {
-                                    this.paste_and_fetch(window, cx);
-                                }
-                            }))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_3()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(white)
-                                    .child(paste_hero_text)
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(keycap("Ctrl"))
-                                            .child(keycap("V")),
-                                    ),
-                            ),
-                    ),
-                )
+            .when_some(paste_button, |col, button| {
+                col.child(h_flex().w_full().justify_center().mb(px(15.)).child(button))
             })
             .when(self.mode == HomeMode::Multiple, |col| {
                 col.child(
@@ -4003,7 +4102,7 @@ impl Render for HomeView {
                     && !this.is_fetching
                     && !this.any_input_focused(window, cx)
                 {
-                    this.paste_and_fetch(window, cx);
+                    this.paste_from_keyboard(window, cx);
                 }
             }))
             .child(
@@ -4020,7 +4119,7 @@ impl Render for HomeView {
                             .px_6()
                             .gap_5()
                             .child(self.render_top_bar(palette, cx))
-                            .child(self.render_input_area(palette, cx)),
+                            .child(self.render_input_area(palette, window, cx)),
                     )
                     .when_some(meta_clone, |this, meta| {
                         this.child(
@@ -4291,6 +4390,68 @@ fn format_fetch_error(err: &YtdlError) -> String {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn paste_button_animates_pointer_and_keyboard_feedback(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let executor = cx.executor();
+        let (home, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            HomeView::new(state, window, cx)
+        });
+        let center = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("paste-url-hero").bounds().center()
+        });
+        let current_lift = |window: &Window| {
+            window.find("paste-url-hero").bounds().top()
+                - window.find("paste-url-face").bounds().top()
+        };
+        let modifiers = gpui_kit::Modifiers::default();
+        cx.simulate_mouse_move(center, None, modifiers);
+        cx.update(|window, cx| window.render_frame(cx));
+        executor.advance_clock(Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let lift = current_lift(window);
+            assert!(lift > px(0.) && lift < px(2.), "{lift:?}");
+        });
+        executor.advance_clock(Duration::from_millis(150));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(current_lift(window), px(2.));
+        });
+
+        cx.simulate_mouse_down(center, MouseButton::Left, modifiers);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(home.read(cx).paste_mouse_down);
+        });
+        executor.advance_clock(Duration::from_millis(250));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(current_lift(window), px(0.));
+        });
+        let outside = point(px(0.), px(0.));
+        cx.simulate_mouse_move(outside, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(outside, MouseButton::Left, modifiers);
+        cx.update(|window, cx| {
+            assert!(!home.read(cx).paste_mouse_down);
+            assert!(home.read(cx).error_message.is_none());
+            assert!(!home.read(cx).is_fetching);
+
+            let focus = home.read(cx).focus_handle.clone();
+            focus.focus(window, cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+            window.render_frame(cx);
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-v").unwrap(), cx);
+            assert!(home.read(cx).paste_key_until.is_some());
+        });
+        cx.run_until_parked();
+        executor.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(home.read(cx).paste_key_until.is_none()));
+    }
 
     #[gpui_kit::test]
     fn audio_menu_keeps_extraction_controls_compact(cx: &mut TestAppContext) {
