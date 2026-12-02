@@ -25,12 +25,12 @@ use gpui_kit::component::{
     StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable as _, HoverListenerMode, Hsla,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable as _, HoverListenerMode, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
-    Pixels, Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, linear_color_stop,
-    linear_gradient, point, prelude::FluentBuilder as _, px, radians,
+    Pixels, Render, SharedString, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, radians,
 };
 use ytdl_core::formats::{
     AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
@@ -1891,7 +1891,34 @@ impl HomeView {
             .cloned()
     }
 
-    fn render_top_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn top_bar_hover(
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (f32, impl Fn(&bool, &mut Window, &mut App) + use<>) {
+        let id = ElementId::NamedChild(ElementId::from(id).into(), "hover".into());
+        let hovered = window.use_keyed_state(id.clone(), cx, |_, _| false);
+        let progress = transition(
+            id,
+            if *hovered.read(cx) { 1. } else { 0. },
+            Transition::new(Duration::from_millis(200)).easing(Easing::Ease),
+            window,
+            cx,
+        );
+        let view = cx.entity().downgrade();
+        let on_hover = move |is_hovered: &bool, _: &mut Window, cx: &mut App| {
+            hovered.update(cx, |hovered, _| *hovered = *is_hovered);
+            let _ = view.update(cx, |_, cx| cx.notify());
+        };
+        (progress, on_hover)
+    }
+
+    fn render_top_bar(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let st = self.state.read(cx);
         let tr = &st.translations;
         let auto_on = st.config.auto_download_on_paste;
@@ -1901,12 +1928,16 @@ impl HomeView {
         let box_toggle_on = hsla(palette.box_toggle_on);
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
 
         let single_lbl = tr_or(tr, "singleMode", "Single");
         let multi_lbl = tr_or(tr, "multipleMode", "Multiple");
         let auto_lbl = tr_or(tr, "auto", "Auto");
+        let (single_hover, on_single_hover) = Self::top_bar_hover("mode-single-btn", window, cx);
+        let (multi_hover, on_multi_hover) = Self::top_bar_hover("mode-multi-btn", window, cx);
+        let (auto_hover, on_auto_hover) = Self::top_bar_hover("auto-mode-btn", window, cx);
+        let hover_fg = |progress| fg.opacity(0.68 + 0.32 * progress);
+        let single = self.mode == HomeMode::Single;
 
         h_flex_dir(cx)
             .w_full()
@@ -1925,33 +1956,39 @@ impl HomeView {
                     .child(mode_pill_btn(
                         "mode-single-btn",
                         single_lbl,
-                        self.mode == HomeMode::Single,
+                        single,
                         box_toggle_on,
-                        fg,
-                        muted,
+                        if single { fg } else { hover_fg(single_hover) },
                         self.mode_anim_epoch,
-                        cx.listener(|this, _, _, cx| {
-                            this.mode = HomeMode::Single;
-                            this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
-                            this.error_message = None;
-                            cx.notify();
-                        }),
+                        |button| {
+                            button.on_hover(on_single_hover).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.mode = HomeMode::Single;
+                                    this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
+                                    this.error_message = None;
+                                    cx.notify();
+                                },
+                            ))
+                        },
                     ))
                     .child(mode_pill_btn(
                         "mode-multi-btn",
                         multi_lbl,
-                        self.mode == HomeMode::Multiple,
+                        !single,
                         box_toggle_on,
-                        fg,
-                        muted,
+                        if single { hover_fg(multi_hover) } else { fg },
                         self.mode_anim_epoch,
-                        cx.listener(|this, _, _, cx| {
-                            this.mode = HomeMode::Multiple;
-                            this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
-                            this.loaded_meta = None;
-                            this.error_message = None;
-                            cx.notify();
-                        }),
+                        |button| {
+                            button.on_hover(on_multi_hover).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.mode = HomeMode::Multiple;
+                                    this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
+                                    this.loaded_meta = None;
+                                    this.error_message = None;
+                                    cx.notify();
+                                },
+                            ))
+                        },
                     )),
             )
             .child(
@@ -1962,7 +1999,11 @@ impl HomeView {
                     .py(px(7.))
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(if auto_on { blue } else { box_toggle })
+                    .border_color(if auto_on {
+                        blue
+                    } else {
+                        box_toggle.blend(blue.opacity(auto_hover))
+                    })
                     .bg(if auto_on {
                         blue.opacity(0.18)
                     } else {
@@ -1970,7 +2011,8 @@ impl HomeView {
                     })
                     .text_size(px(13.))
                     .font_semibold()
-                    .text_color(if auto_on { blue } else { muted })
+                    .text_color(if auto_on { blue } else { hover_fg(auto_hover) })
+                    .on_hover(on_auto_hover)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |st, _| {
                             st.config.auto_download_on_paste = !st.config.auto_download_on_paste;
@@ -2346,24 +2388,26 @@ impl HomeView {
                         tr_or(tr, "video", "Video"),
                         self.preset_is_video,
                         box_toggle_on,
-                        fg,
-                        muted,
+                        if self.preset_is_video { fg } else { muted },
                         self.mode_anim_epoch,
-                        cx.listener(|this, _, window, cx| {
-                            this.set_preset_kind(true, window, cx);
-                        }),
+                        |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preset_kind(true, window, cx);
+                            }))
+                        },
                     ))
                     .child(mode_pill_btn(
                         "preset-audio-btn",
                         tr_or(tr, "audio", "Audio"),
                         !self.preset_is_video,
                         box_toggle_on,
-                        fg,
-                        muted,
+                        if self.preset_is_video { muted } else { fg },
                         self.mode_anim_epoch,
-                        cx.listener(|this, _, window, cx| {
-                            this.set_preset_kind(false, window, cx);
-                        }),
+                        |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preset_kind(false, window, cx);
+                            }))
+                        },
                     )),
             )
             .child(
@@ -4118,7 +4162,7 @@ impl Render for HomeView {
                             .mx_auto()
                             .px_6()
                             .gap_5()
-                            .child(self.render_top_bar(palette, cx))
+                            .child(self.render_top_bar(palette, window, cx))
                             .child(self.render_input_area(palette, window, cx)),
                     )
                     .when_some(meta_clone, |this, meta| {
@@ -4213,12 +4257,11 @@ fn mode_pill_btn(
     label: String,
     active: bool,
     active_bg: Hsla,
-    fg: Hsla,
-    muted: Hsla,
+    foreground: Hsla,
     animation_epoch: u64,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    configure: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
 ) -> impl IntoElement {
-    div()
+    let button = div()
         .id(id)
         .cursor_pointer()
         .px(px(22.))
@@ -4231,9 +4274,9 @@ fn mode_pill_btn(
         })
         .text_size(px(14.))
         .font_semibold()
-        .text_color(if active { fg } else { muted })
-        .on_click(on_click)
-        .child(label)
+        .text_color(foreground)
+        .child(label);
+    configure(button)
         .with_animation(
             ElementId::NamedInteger(format!("{id}-active").into(), animation_epoch),
             Animation::new(Duration::from_millis(180)),
