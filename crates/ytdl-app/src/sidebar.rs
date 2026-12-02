@@ -21,7 +21,7 @@ pub fn app_sidebar(
 ) -> impl IntoElement {
     let from = if collapsed { EXPANDED_WIDTH } else { COLLAPSED_WIDTH };
     let to = if collapsed { COLLAPSED_WIDTH } else { EXPANDED_WIDTH };
-    div()
+    let sidebar = div()
         .id("app-sidebar")
         .flex()
         .flex_col()
@@ -48,11 +48,18 @@ pub fn app_sidebar(
                 .px(px(if collapsed { 0.0 } else { 14.0 }))
                 .child(menu),
         )
-        .child(div().w_full().px_3().pb(px(16.0)).child(footer))
+        .child(div().w_full().px_3().pb(px(16.0)).child(footer));
+
+    if animation_epoch == 0 {
+        return sidebar.into_any_element();
+    }
+
+    sidebar
         .with_animation(
             ElementId::NamedInteger("app-sidebar-width".into(), animation_epoch),
             Animation::new(Duration::from_millis(COLLAPSE_ANIMATION_MS))
                 .with_easing(ease_in_out_cubic),
             move |element, progress| element.w(px(from + (to - from) * progress)),
         )
+        .into_any_element()
 }

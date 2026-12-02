@@ -38,6 +38,7 @@ use ytdl_core::ytdlp::{
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, thumbnail_img};
+use crate::mode_toggle::ModeToggle;
 use crate::smooth_scroll::{SmoothScrollElement as _, smooth_scroll_listener};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
@@ -2834,6 +2835,45 @@ impl Render for PlaylistView {
             && !self.selective_is_fetching
             && !self.selective_entries.is_empty();
 
+        let toggle = ModeToggle::new(
+            "playlist-mode-highlight",
+            self.mode == PlaylistMode::Selective,
+            window,
+            cx,
+        );
+        let mode_buttons = [
+            (
+                "pl-mode-batch",
+                batch_label,
+                PlaylistMode::Batch,
+                1. - toggle.progress,
+            ),
+            (
+                "pl-mode-selective",
+                selective_label,
+                PlaylistMode::Selective,
+                toggle.progress,
+            ),
+        ]
+        .map(|(id, label, mode, progress)| {
+            div()
+                .id(id)
+                .px_5()
+                .py_2()
+                .cursor_pointer()
+                .text_sm()
+                .font_semibold()
+                .text_color(muted.blend(white().opacity(progress)))
+                .when(self.mode != mode, |el| {
+                    el.hover(move |s| s.text_color(fg.blend(white().opacity(progress))))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.mode = mode;
+                    cx.notify();
+                }))
+                .child(label)
+        });
+
         let root = div()
             .id("playlist-root")
             .size_full()
@@ -2868,73 +2908,7 @@ impl Render for PlaylistView {
                             .justify_center()
                             .flex_wrap()
                             .gap_4()
-                            .child(
-                                h_flex_dir(cx)
-                                    .p_1()
-                                    .gap_1()
-                                    .rounded(px(10.))
-                                    .border_1()
-                                    .border_color(box_toggle)
-                                    .bg(box_main)
-                                    .child(
-                                        div()
-                                            .id("pl-mode-batch")
-                                            .test_support()
-                                            .px_5()
-                                            .py_2()
-                                            .rounded(px(8.))
-                                            .cursor_pointer()
-                                            .bg(if self.mode == PlaylistMode::Batch {
-                                                blue
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(if self.mode == PlaylistMode::Batch {
-                                                white()
-                                            } else {
-                                                muted
-                                            })
-                                            .when(self.mode != PlaylistMode::Batch, |el| {
-                                                el.hover(move |s| s.text_color(fg))
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mode = PlaylistMode::Batch;
-                                                cx.notify();
-                                            }))
-                                            .child(batch_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("pl-mode-selective")
-                                            .test_support()
-                                            .px_5()
-                                            .py_2()
-                                            .rounded(px(8.))
-                                            .cursor_pointer()
-                                            .bg(if self.mode == PlaylistMode::Selective {
-                                                blue
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(if self.mode == PlaylistMode::Selective {
-                                                white()
-                                            } else {
-                                                muted
-                                            })
-                                            .when(self.mode != PlaylistMode::Selective, |el| {
-                                                el.hover(move |s| s.text_color(fg))
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mode = PlaylistMode::Selective;
-                                                cx.notify();
-                                            }))
-                                            .child(selective_label),
-                                    ),
-                            )
+                            .child(toggle.render(mode_buttons, box_main, box_toggle, blue))
                             .child(
                                 h_flex_dir(cx)
                                     .id("pl-path-pill")

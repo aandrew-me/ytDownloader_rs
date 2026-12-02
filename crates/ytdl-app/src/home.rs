@@ -47,6 +47,7 @@ use ytdl_core::ytdlp::{
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
+use crate::mode_toggle::ModeToggle;
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{ThemePalette, hsla, palette_for};
 
@@ -1937,60 +1938,47 @@ impl HomeView {
         let (multi_hover, on_multi_hover) = Self::top_bar_hover("mode-multi-btn", window, cx);
         let (auto_hover, on_auto_hover) = Self::top_bar_hover("auto-mode-btn", window, cx);
         let hover_fg = |progress| fg.opacity(0.68 + 0.32 * progress);
-        let single = self.mode == HomeMode::Single;
-
+        let toggle = ModeToggle::new(
+            "home-mode-highlight",
+            self.mode == HomeMode::Multiple,
+            window,
+            cx,
+        );
+        let multiple_progress = toggle.progress;
+        let mode_buttons = [
+            mode_pill(
+                "mode-single-btn",
+                single_lbl,
+                hover_fg(single_hover.max(1. - multiple_progress)),
+            )
+            .on_hover(on_single_hover)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.mode = HomeMode::Single;
+                this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
+                this.error_message = None;
+                cx.notify();
+            })),
+            mode_pill(
+                "mode-multi-btn",
+                multi_lbl,
+                hover_fg(multi_hover.max(multiple_progress)),
+            )
+            .on_hover(on_multi_hover)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.mode = HomeMode::Multiple;
+                this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
+                this.loaded_meta = None;
+                this.error_message = None;
+                cx.notify();
+            })),
+        ];
         h_flex_dir(cx)
             .w_full()
             .flex_wrap()
             .items_center()
             .justify_center()
             .gap_3()
-            .child(
-                h_flex_dir(cx)
-                    .p_1()
-                    .gap_1()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(box_toggle)
-                    .bg(box_main)
-                    .child(mode_pill_btn(
-                        "mode-single-btn",
-                        single_lbl,
-                        single,
-                        box_toggle_on,
-                        if single { fg } else { hover_fg(single_hover) },
-                        self.mode_anim_epoch,
-                        |button| {
-                            button.on_hover(on_single_hover).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.mode = HomeMode::Single;
-                                    this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
-                                    this.error_message = None;
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    ))
-                    .child(mode_pill_btn(
-                        "mode-multi-btn",
-                        multi_lbl,
-                        !single,
-                        box_toggle_on,
-                        if single { hover_fg(multi_hover) } else { fg },
-                        self.mode_anim_epoch,
-                        |button| {
-                            button.on_hover(on_multi_hover).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.mode = HomeMode::Multiple;
-                                    this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
-                                    this.loaded_meta = None;
-                                    this.error_message = None;
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    )),
-            )
+            .child(toggle.render(mode_buttons, box_main, box_toggle, box_toggle_on))
             .child(
                 div()
                     .id("auto-mode-btn")
@@ -2256,7 +2244,7 @@ impl HomeView {
                 )
             })
             .when(show_preset_bar, |col| {
-                col.child(self.render_preset_bar(palette, cx))
+                col.child(self.render_preset_bar(palette, window, cx))
             })
             .when(self.is_fetching, |col| {
                 col.child(
@@ -2352,11 +2340,17 @@ impl HomeView {
                 ElementId::NamedInteger("home-input-mode".into(), self.mode_anim_epoch),
                 Animation::new(Duration::from_millis(220))
                     .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                |el, progress| el.opacity(0.2 + 0.8 * progress).mt(px(6. * (1.0 - progress))),
+                |el, progress| el.opacity(0.2 + 0.8 * progress),
             )
     }
 
-    fn render_preset_bar(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_preset_bar(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let toggle = ModeToggle::new("preset-mode-highlight", !self.preset_is_video, window, cx);
         let tr = &self.state.read(cx).translations;
         let box_main = hsla(palette.box_main);
         let box_toggle = hsla(palette.box_toggle);
@@ -2364,6 +2358,20 @@ impl HomeView {
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
+
+        let video = tr_or(tr, "video", "Video");
+        let audio = tr_or(tr, "audio", "Audio");
+        let buttons = [
+            ("preset-video-btn", video, true, 1. - toggle.progress),
+            ("preset-audio-btn", audio, false, toggle.progress),
+        ]
+        .map(|(id, label, is_video, progress)| {
+            mode_pill(id, label, fg.opacity(0.68 + 0.32 * progress)).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.set_preset_kind(is_video, window, cx);
+                }),
+            )
+        });
 
         h_flex()
             .w_full()
@@ -2377,39 +2385,7 @@ impl HomeView {
             .border_1()
             .border_color(border)
             .bg(box_main)
-            .child(
-                h_flex()
-                    .p_1()
-                    .gap_1()
-                    .rounded(px(10.))
-                    .bg(box_toggle)
-                    .child(mode_pill_btn(
-                        "preset-video-btn",
-                        tr_or(tr, "video", "Video"),
-                        self.preset_is_video,
-                        box_toggle_on,
-                        if self.preset_is_video { fg } else { muted },
-                        self.mode_anim_epoch,
-                        |button| {
-                            button.on_click(cx.listener(|this, _, window, cx| {
-                                this.set_preset_kind(true, window, cx);
-                            }))
-                        },
-                    ))
-                    .child(mode_pill_btn(
-                        "preset-audio-btn",
-                        tr_or(tr, "audio", "Audio"),
-                        !self.preset_is_video,
-                        box_toggle_on,
-                        if self.preset_is_video { muted } else { fg },
-                        self.mode_anim_epoch,
-                        |button| {
-                            button.on_click(cx.listener(|this, _, window, cx| {
-                                this.set_preset_kind(false, window, cx);
-                            }))
-                        },
-                    )),
-            )
+            .child(toggle.render(buttons, box_toggle, box_toggle, box_toggle_on))
             .child(
                 h_flex()
                     .items_center()
@@ -4252,36 +4228,17 @@ fn make_select(
     cx.new(|cx| SelectState::new(items, idx, window, cx))
 }
 
-fn mode_pill_btn(
-    id: &'static str,
-    label: String,
-    active: bool,
-    active_bg: Hsla,
-    foreground: Hsla,
-    animation_epoch: u64,
-    configure: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
-) -> impl IntoElement {
-    let button = div()
+fn mode_pill(id: &'static str, label: String, foreground: Hsla) -> Stateful<Div> {
+    div()
         .id(id)
         .cursor_pointer()
         .px(px(22.))
         .py_2()
         .rounded(px(8.))
-        .bg(if active {
-            active_bg
-        } else {
-            gpui_kit::transparent_black()
-        })
         .text_size(px(14.))
         .font_semibold()
         .text_color(foreground)
-        .child(label);
-    configure(button)
-        .with_animation(
-            ElementId::NamedInteger(format!("{id}-active").into(), animation_epoch),
-            Animation::new(Duration::from_millis(180)),
-            |el, progress| el.opacity(0.75 + 0.25 * progress),
-        )
+        .child(label)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4433,6 +4390,42 @@ fn format_fetch_error(err: &YtdlError) -> String {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn home_mode_highlight_slides_between_buttons(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let executor = cx.executor();
+        let (home, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            HomeView::new(state, window, cx)
+        });
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+
+        let highlight = |window: &Window| window.find("home-mode-highlight").bounds();
+        let (single, multiple) = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let single = window.find("mode-single-btn").bounds();
+            let multiple = window.find("mode-multi-btn").bounds();
+            assert_eq!(highlight(window), single);
+            window.click("mode-multi-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(home.read(cx).mode, HomeMode::Multiple);
+            (single, multiple)
+        });
+
+        executor.advance_clock(Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(highlight(window).left() > single.left());
+            assert!(highlight(window).left() < multiple.left());
+        });
+
+        executor.advance_clock(Duration::from_millis(120));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(highlight(window), multiple);
+        });
+    }
 
     #[gpui_kit::test]
     fn paste_button_animates_pointer_and_keyboard_feedback(cx: &mut TestAppContext) {

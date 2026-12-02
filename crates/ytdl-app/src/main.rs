@@ -9,6 +9,7 @@ mod home;
 mod hotkey;
 mod http_img;
 mod logs_view;
+mod mode_toggle;
 mod notifications;
 mod playlist_view;
 mod prefs_view;
@@ -617,6 +618,7 @@ impl Render for MainShell {
         let downloading = st.ytdlp_download_progress;
         let download_err = st.ytdlp_download_error.clone();
         let has_system_ytdlp = self.system_ytdlp.is_some();
+        let slide_page_in = self.active_page != NavPage::Home;
         div().relative().size_full().text_start(cx).child(h_flex_dir(cx)
             .size_full()
             .bg(theme.background)
@@ -654,7 +656,10 @@ impl Render for MainShell {
                         ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
                         Animation::new(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS))
                             .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                        |el, delta| el.opacity(0.2 + 0.8 * delta).pt(px(8. * (1.0 - delta))),
+                        move |el, delta| {
+                            el.opacity(0.2 + 0.8 * delta)
+                                .when(slide_page_in, |el| el.pt(px(8. * (1.0 - delta))))
+                        },
                     ),
             )
         ).when(downloading.is_some(), |el| {
@@ -1261,6 +1266,31 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn home_paste_button_stays_in_place_on_open(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        let paste_bounds = |window: &Window| window.find("paste-url-hero").bounds();
+        let initial = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                paste_bounds(window)
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(paste_bounds(window), initial, "Paste moved after startup");
+
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
+            window.render_frame(cx);
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Home, window, cx));
+            window.render_frame(cx);
+            assert_eq!(paste_bounds(window), initial, "Paste moved on return to Home");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn shell_navigation_and_download_thumbnail_render(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx);
 
@@ -1462,6 +1492,45 @@ mod ui_tests {
             state.update(cx, |st, _| st.ytdlp_download_error = None);
             window.render_frame(cx);
             assert!(window.try_find("ytdlp-error-modal").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn playlist_mode_highlight_slides_in_right_to_left_layout(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        let highlight = |window: &Window| window.find("playlist-mode-highlight").bounds();
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = shell.read(cx).state.clone();
+            state.update(cx, |st, cx| {
+                st.config.right_to_left = Some(true);
+                st.sync_layout_direction(cx);
+            });
+            shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
+            window.render_frame(cx);
+            let batch = window.find("pl-mode-batch").bounds();
+            let selective = window.find("pl-mode-selective").bounds();
+            assert!(batch.left() > selective.left());
+            assert_eq!(highlight(window), batch);
+            window.click("pl-mode-selective", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let batch = window.find("pl-mode-batch").bounds();
+            let selective = window.find("pl-mode-selective").bounds();
+            assert!(highlight(window).left() < batch.left());
+            assert!(highlight(window).left() > selective.left());
+        })
+        .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(120));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(highlight(window), window.find("pl-mode-selective").bounds());
         })
         .unwrap();
     }
