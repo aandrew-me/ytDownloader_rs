@@ -337,8 +337,7 @@ impl MainShell {
 
         home.update(cx, |h, cx| h.focus(window, cx));
 
-        let missing_ytdlp = state.read(cx).binaries.yt_dlp.is_none();
-        let mut shell = Self {
+        Self {
             state,
             active_page: NavPage::Home,
             nav_anim_epoch: 0,
@@ -354,13 +353,7 @@ impl MainShell {
             theme_select,
             system_ytdlp: None,
             _subs: vec![sub, search_sub, playlist_sub],
-        };
-        if missing_ytdlp {
-            shell.start_ytdlp_download(cx);
-        } else {
-            shell.start_ytdlp_auto_update(cx);
         }
-        shell
     }
 }
 
@@ -786,7 +779,16 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
         let native = NativeWindow::from_window(window);
         native_out = native;
-        let shell = cx.new(|cx| MainShell::new(state_for_build, window, cx));
+        let shell = cx.new(|cx| {
+            let missing_ytdlp = state_for_build.read(cx).binaries.yt_dlp.is_none();
+            let mut shell = MainShell::new(state_for_build, window, cx);
+            if missing_ytdlp {
+                shell.start_ytdlp_download(cx);
+            } else {
+                shell.start_ytdlp_auto_update(cx);
+            }
+            shell
+        });
 
         window.on_window_should_close(cx, move |window, cx| {
             let wb = window.window_bounds();
@@ -1066,13 +1068,16 @@ mod ui_tests {
                 h.push_test_download(
                     "Sample Video",
                     "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                    false,
                     cx,
                 );
             });
             window.render_frame(cx);
             assert!(window.try_find(("dl-card", 9999_u64)).is_some());
             assert!(window.try_find(("dl-thumb", 9999_u64)).is_some());
+            window.hover(("open-thumb", 9999_u64), cx);
             assert!(window.try_find(("open-thumb", 9999_u64)).is_some());
+            assert!(window.try_find(("dl-progress", 9999_u64)).is_some());
 
             shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, window, cx));
             shell.read(cx).state.read(cx).logs.push(
@@ -1271,6 +1276,138 @@ mod ui_tests {
                 window.try_find(("sel-row", 499usize)).is_none(),
                 "virtual list should not materialize off-screen tail rows"
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn completed_download_shows_actions_and_copies_command_from_modal(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let home = shell.read(cx).home.clone();
+            home.update(cx, |home, cx| {
+                home.push_test_download("Sample Video", "", true, cx)
+            });
+
+            window.render_frame(cx);
+            let channel = window.find(("dl-channel", 9999_u64)).bounds();
+            let open_file = window.find(("open-file", 9999_u64)).bounds();
+            assert!(open_file.top() >= channel.bottom());
+            assert!(window.try_find(("dl-progress", 9999_u64)).is_none());
+
+            window.hover(("dismiss-dl", 9999_u64), cx);
+            window.hover(("open-file", 9999_u64), cx);
+            window.hover(("cmd-dl", 9999_u64), cx);
+            window.click(("cmd-dl", 9999_u64), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("download-details-text").is_some());
+            window.click("download-details-copy", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("yt-dlp --no-playlist https://example.com/v")
+            );
+
+            window.render_frame(cx);
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("download-details-text").is_some());
+        })
+        .unwrap();
+
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(220));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("download-details-text").is_none());
+
+            window.hover("clear-downloads-btn", cx);
+            window.click("clear-downloads-btn", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 9999_u64)).is_some());
+            assert_eq!(window.find(("open-file", 9999_u64)).disabled(), Some(true));
+        })
+        .unwrap();
+
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(180));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 9999_u64)).is_none());
+
+            shell.read(cx).home.clone().update(cx, |home, cx| {
+                home.push_test_download("Sample Video", "", true, cx);
+            });
+            window.click(("dismiss-dl", 9999_u64), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 9999_u64)).is_some());
+        })
+        .unwrap();
+
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(180));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", 9999_u64)).is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn failed_download_shows_error_details_and_queues_retry(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        let message = format!(
+            "ERROR: Download failed.\n{}\nPath: {}\nEnd of diagnostic output",
+            "HTTP Error 403: Forbidden\n".repeat(1_000),
+            "x".repeat(2_048),
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            cx.set_reduce_motion(true);
+            shell.read(cx).state.clone().update(cx, |state, _| {
+                state.config.max_active_downloads = 1;
+            });
+            shell.read(cx).home.clone().update(cx, |home, cx| {
+                home.push_test_download("Running download", "", false, cx);
+                home.push_failed_test_download(&message, cx);
+            });
+
+            window.render_frame(cx);
+            let id = 10000_u64;
+            let channel = window.find(("dl-channel", id)).bounds();
+            let details = window.find(("dl-error-details", id)).bounds();
+            let retry = window.find(("dl-retry", id)).bounds();
+            let terminal = window.find(("cmd-dl", id)).bounds();
+            assert!(details.top() >= channel.bottom());
+            assert!(retry.right() <= terminal.left());
+            assert!(window.try_find(("dl-error-progress", id)).is_some());
+            assert!(window.try_find("download-details-text").is_none());
+
+            window.click(("dl-error-details", id), cx);
+            window.render_frame(cx);
+            let body = window.find("download-details-text").bounds();
+            let copy_button = window.find("download-details-copy").bounds();
+            assert!(body.size.height <= px(320.));
+            assert!(body.bottom() <= copy_button.top());
+            assert!(copy_button.bottom() <= window.viewport_size().height);
+            assert!(copy_button.right() <= window.viewport_size().width);
+            window.click("download-details-copy", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(message.as_str())
+            );
+            window.click("download-details-close", cx);
+            window.click(("dl-retry", id), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", id)).is_some());
+            assert!(window.try_find(("dl-error-details", id)).is_none());
+            assert!(window.try_find(("dl-retry", id)).is_none());
+            assert!(window.try_find(("pause-dl", id)).is_some());
         })
         .unwrap();
     }

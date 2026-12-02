@@ -4,26 +4,28 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::base::{Button as BaseButton, Dialog, DialogBackdrop, DialogPopup, SelectableText};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
     StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, rgb,
+    Animation, AnimationExt as _, App, AppContext as _, BoxShadow, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, radians, rgb,
 };
 use ytdl_core::formats::{
     AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
@@ -212,9 +214,20 @@ enum DownloadStatus {
     Failed(String),
 }
 
+const DOWNLOAD_EXIT: Duration = Duration::from_millis(160);
+const DETAILS_DIALOG_EXIT: Duration = Duration::from_millis(200);
+
+struct DownloadDetails {
+    text: String,
+    download_title: Option<String>,
+    copied: bool,
+    closing: bool,
+}
+
 struct DownloadEntry {
     id: u64,
     title: String,
+    channel: Option<String>,
     tag_label: String,
     thumbnail: String,
     duration: f64,
@@ -222,12 +235,20 @@ struct DownloadEntry {
     is_batch: bool,
     spec: DownloadSpec,
     command_preview: String,
-    show_command: bool,
+    removing: bool,
     status_text: String,
     speed_text: String,
     percent: f32,
     status: DownloadStatus,
     cancel: CancelHandle,
+}
+
+fn download_channel(meta: &VideoMetadata) -> Option<String> {
+    [meta.channel.as_ref(), meta.uploader.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.trim().is_empty())
+        .cloned()
 }
 
 fn spec_format_hint(mode: &DownloadMode) -> String {
@@ -311,6 +332,8 @@ pub struct HomeView {
     is_batch_running: bool,
     batch_cancelled: bool,
     downloads: Vec<DownloadEntry>,
+    download_details: Option<DownloadDetails>,
+    details_focus: FocusHandle,
     queued_ids: VecDeque<u64>,
     next_download_id: u64,
     focus_handle: FocusHandle,
@@ -500,6 +523,8 @@ impl HomeView {
             is_batch_running: false,
             batch_cancelled: false,
             downloads: Vec::new(),
+            download_details: None,
+            details_focus: cx.focus_handle(),
             queued_ids: VecDeque::new(),
             next_download_id: 1,
             focus_handle: cx.focus_handle(),
@@ -986,7 +1011,17 @@ impl HomeView {
         spec.target_duration_secs = target_dur;
 
         self.loaded_meta = None;
-        self.enqueue_job(title, final_tag, thumbnail, duration, false, false, spec, cx);
+        self.enqueue_job(
+            title,
+            download_channel(&meta),
+            final_tag,
+            thumbnail,
+            duration,
+            false,
+            false,
+            spec,
+            cx,
+        );
     }
 
     fn enqueue_auto_preset_download(&mut self, cx: &mut Context<Self>) {
@@ -1025,7 +1060,17 @@ impl HomeView {
         let duration = meta.duration.unwrap_or(0.0);
         let spec = self.make_base_spec(url, title.clone(), mode, cx);
         self.loaded_meta = None;
-        self.enqueue_job(title, tag, thumbnail, duration, false, false, spec, cx);
+        self.enqueue_job(
+            title,
+            download_channel(&meta),
+            tag,
+            thumbnail,
+            duration,
+            false,
+            false,
+            spec,
+            cx,
+        );
     }
 
     fn download_selected_chapters(&mut self, cx: &mut Context<Self>) {
@@ -1119,6 +1164,7 @@ impl HomeView {
             spec.target_duration_secs = Some(dur);
             self.enqueue_job(
                 full_title,
+                download_channel(&meta),
                 format!("{kind_name} • {numbered}"),
                 meta.thumbnail.clone().unwrap_or_default(),
                 dur,
@@ -1159,6 +1205,7 @@ impl HomeView {
         self.loaded_meta = None;
         self.enqueue_job(
             title,
+            download_channel(&meta),
             format!("Subtitles ({sub_lang}.{sub_format})"),
             thumbnail,
             0.0,
@@ -1236,7 +1283,7 @@ impl HomeView {
                     })
                     .await;
 
-                let (title, thumbnail, duration) = match meta_res {
+                let (title, thumbnail, duration, channel) = match meta_res {
                     Ok(ref m) => (
                         if m.title.is_empty() {
                             url.clone()
@@ -1245,8 +1292,9 @@ impl HomeView {
                         },
                         m.thumbnail.clone().unwrap_or_default(),
                         m.duration.unwrap_or(0.0),
+                        download_channel(m),
                     ),
-                    _ => (url.clone(), String::new(), 0.0),
+                    _ => (url.clone(), String::new(), 0.0, None),
                 };
 
                 let _ = this.update(cx, |view, cx| {
@@ -1266,7 +1314,9 @@ impl HomeView {
                         format!("Batch • Audio {}", format.to_ascii_uppercase())
                     };
                     let spec = view.make_base_spec(url, title.clone(), mode, cx);
-                    view.enqueue_job(title, tag, thumbnail, duration, false, true, spec, cx);
+                    view.enqueue_job(
+                        title, channel, tag, thumbnail, duration, false, true, spec, cx,
+                    );
                 });
             }
 
@@ -1294,11 +1344,10 @@ impl HomeView {
                 d.cancel.cancel();
             }
         }
-        self.downloads.retain(|d| {
-            !(d.is_batch && matches!(d.status, DownloadStatus::Queued))
-        });
-        let valid_ids: HashSet<u64> = self.downloads.iter().map(|d| d.id).collect();
-        self.queued_ids.retain(|id| valid_ids.contains(id));
+        self.remove_downloads(
+            |entry| entry.is_batch && entry.status == DownloadStatus::Queued,
+            cx,
+        );
         cx.notify();
     }
 
@@ -1306,6 +1355,7 @@ impl HomeView {
     fn enqueue_job(
         &mut self,
         title: String,
+        channel: Option<String>,
         tag_label: String,
         thumbnail: String,
         duration: f64,
@@ -1338,6 +1388,7 @@ impl HomeView {
             DownloadEntry {
                 id,
                 title,
+                channel,
                 tag_label,
                 thumbnail,
                 duration,
@@ -1345,7 +1396,7 @@ impl HomeView {
                 is_batch,
                 spec,
                 command_preview,
-                show_command: false,
+                removing: false,
                 status_text: if can_start_now {
                     "Preparing...".into()
                 } else {
@@ -1375,6 +1426,7 @@ impl HomeView {
         &mut self,
         title: &str,
         thumbnail: &str,
+        completed: bool,
         cx: &mut Context<Self>,
     ) {
         let mode = DownloadMode::AutoPreset {
@@ -1385,27 +1437,40 @@ impl HomeView {
             compatible_mode: false,
         };
         let spec = self.make_base_spec("https://example.com/v".into(), title.into(), mode, cx);
+        let id = 9999 + self.downloads.len() as u64;
         self.downloads.insert(
             0,
             DownloadEntry {
-                id: 9999,
+                id,
                 title: title.to_string(),
+                channel: Some("Example channel".into()),
                 tag_label: "Video 1080p".to_string(),
                 thumbnail: thumbnail.to_string(),
                 duration: 120.0,
                 is_chapter: false,
                 is_batch: false,
                 spec,
-                command_preview: String::new(),
-                show_command: false,
+                command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
+                removing: false,
                 status_text: "Downloading 45%".into(),
                 speed_text: "2.4 MiB/s".into(),
                 percent: 45.0,
-                status: DownloadStatus::Running,
+                status: if completed {
+                    DownloadStatus::Completed(PathBuf::from("sample.mp4"))
+                } else {
+                    DownloadStatus::Running
+                },
                 cancel: CancelHandle::new(),
             },
         );
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_failed_test_download(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.push_test_download("Failed download", "", false, cx);
+        self.downloads[0].status = DownloadStatus::Failed(message.into());
+        self.downloads[0].speed_text.clear();
     }
 
     fn process_queue(&mut self, cx: &mut Context<Self>) {
@@ -1569,11 +1634,11 @@ impl HomeView {
                                     && !view
                                         .downloads
                                         .iter()
-                                        .any(|d| matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
+                                        .any(|d| !d.removing && matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
                                     && view
                                         .downloads
                                         .iter()
-                                        .any(|d| matches!(d.status, DownloadStatus::Completed(_)))
+                                        .any(|d| !d.removing && matches!(d.status, DownloadStatus::Completed(_)))
                                 {
                                     cx.quit();
                                 }
@@ -1588,6 +1653,20 @@ impl HomeView {
             }
         })
         .detach();
+    }
+
+    fn retry_download(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads.iter_mut().find(|entry| {
+            entry.id == id && !entry.removing && matches!(entry.status, DownloadStatus::Failed(_))
+        }) else {
+            return;
+        };
+        entry.status = DownloadStatus::Queued;
+        entry.status_text = "Queued".into();
+        entry.percent = 0.;
+        self.queued_ids.push_back(id);
+        self.process_queue(cx);
+        cx.notify();
     }
 
     fn toggle_pause_resume(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -2839,9 +2918,282 @@ impl HomeView {
             )
     }
 
+    fn remove_downloads(
+        &mut self,
+        matches: impl Fn(&DownloadEntry) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: HashSet<_> = self
+            .downloads
+            .iter_mut()
+            .filter(|entry| !entry.removing && matches(entry))
+            .map(|entry| {
+                entry.removing = true;
+                entry.id
+            })
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+
+        self.queued_ids.retain(|id| !ids.contains(id));
+        if cx.reduce_motion() {
+            self.downloads.retain(|entry| !ids.contains(&entry.id));
+        } else {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(DOWNLOAD_EXIT).await;
+                let _ = view.update(cx, |this, cx| {
+                    this.downloads.retain(|entry| !ids.contains(&entry.id));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn open_download_details(
+        &mut self,
+        text: String,
+        download_title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.download_details.is_some() {
+            return;
+        }
+        self.download_details = Some(DownloadDetails {
+            text,
+            download_title,
+            copied: false,
+            closing: false,
+        });
+        self.details_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_download_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.download_details else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.download_details = None;
+            self.focus_handle.focus(window, cx);
+        } else {
+            if dialog.closing {
+                return;
+            }
+            dialog.closing = true;
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(DETAILS_DIALOG_EXIT).await;
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.download_details = None;
+                    if this.details_focus.contains_focused(window, cx) {
+                        this.focus_handle.focus(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn render_download_details(
+        &self,
+        dialog: &DownloadDetails,
+        palette: &ThemePalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let closing = dialog.closing;
+        let progress = SpringAnimation::new(SpringConfig::new(1200., 70., 1.))
+            .to(if closing { 0. } else { 1. })
+            .from(0.);
+        let tr = &self.state.read(cx).translations;
+        let close = tr_or(tr, "close", "Close");
+        let copy = if dialog.copied {
+            tr_or(tr, "copiedText", "Copied!")
+        } else {
+            tr_or(tr, "clickToCopy", "Click to copy")
+        };
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let text = dialog.text.clone();
+        let is_error = dialog.download_title.is_some();
+        let title = if is_error {
+            tr_or(tr, "errorDetails", "Error Details")
+        } else {
+            "yt-dlp Command".into()
+        };
+        let red = hsla(palette.red_btn);
+        let icon = if is_error {
+            gpui_kit::assets::IconName::CircleAlert
+        } else {
+            gpui_kit::assets::IconName::Terminal
+        };
+        let code_height = (window.viewport_size().height - px(180.)).clamp(px(36.), px(220.));
+        let view = cx.weak_entity();
+
+        Dialog::new(cx)
+            .accessibility_label(title.clone())
+            .focus_handle(self.details_focus.clone())
+            .on_open_change(move |open, _, window, cx| {
+                if !open {
+                    let _ = view.update(cx, |this, cx| this.close_download_details(window, cx));
+                }
+            })
+            .backdrop(
+                DialogBackdrop::new()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::black().opacity(0.65))
+                    .with_spring(
+                        "details-backdrop-animation",
+                        progress.clone(),
+                        |backdrop, opacity| backdrop.opacity(opacity),
+                    ),
+            )
+            .popup(
+                DialogPopup::new()
+                    .flex()
+                    .flex_col()
+                    .w(gpui_kit::relative(0.9))
+                    .max_w(px(622.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hsla(palette.box_main))
+                    .text_color(fg)
+                    .shadow_xl()
+                    .overflow_hidden()
+                    .child(
+                        h_flex_dir(cx)
+                            .justify_between()
+                            .items_center()
+                            .px(px(18.))
+                            .py(px(12.))
+                            .border_b_1()
+                            .border_color(border)
+                            .child(
+                                h_flex_dir(cx)
+                                    .gap_2()
+                                    .items_center()
+                                    .text_size(px(15.))
+                                    .font_semibold()
+                                    .child(Icon::new(icon).size(px(18.)).text_color(if is_error {
+                                        red
+                                    } else {
+                                        hsla(palette.blue_btn)
+                                    }))
+                                    .when(is_error, |header| header.text_color(red))
+                                    .child(title),
+                            )
+                            .child(
+                                Button::new("download-details-dismiss")
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .with_size(Size::Small)
+                                    .icon(IconName::Close)
+                                    .accessibility_label(close.clone())
+                                    .text_color(fg.opacity(0.65))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_download_details(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("download-details-text")
+                            .test_support()
+                            .px(px(18.))
+                            .py(px(28.))
+                            .when_some(dialog.download_title.clone(), |body, title| {
+                                body.gap_2()
+                                    .child(div().truncate().text_sm().font_semibold().child(title))
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_h(code_height)
+                                    .overflow_y_scrollbar()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(hsla(palette.background))
+                                    .px(px(14.))
+                                    .py(px(12.))
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(12.))
+                                    .line_height(px(19.))
+                                    .when(is_error, |details| {
+                                        details.text_color(fg.blend(red.opacity(0.25)))
+                                    })
+                                    .when(!is_error, |details| details.text_center())
+                                    .whitespace_normal()
+                                    .child(SelectableText::new(
+                                        "download-details-selection",
+                                        text.clone(),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        h_flex_dir(cx)
+                            .justify_end()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(18.))
+                            .py(px(12.))
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                Button::new("download-details-close")
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .h(px(29.))
+                                    .text_size(px(13.))
+                                    .px(px(14.))
+                                    .rounded(px(8.))
+                                    .bg(border)
+                                    .label(close)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_download_details(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("download-details-copy")
+                                    .disabled(closing)
+                                    .cursor_pointer()
+                                    .primary()
+                                    .h(px(29.))
+                                    .text_size(px(13.))
+                                    .px(px(14.))
+                                    .rounded(px(8.))
+                                    .icon(Icon::new(IconName::Copy).size(px(14.)))
+                                    .label(copy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                            text.clone(),
+                                        ));
+                                        if let Some(dialog) = &mut this.download_details {
+                                            dialog.copied = true;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .relative()
+                    .with_spring("details-popup-animation", progress, |popup, opacity| {
+                        popup.opacity(opacity).top(px(8. * (1. - opacity)))
+                    }),
+            )
+    }
+
     fn render_downloads(
         &self,
         palette: &ThemePalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tr = &self.state.read(cx).translations;
@@ -2851,6 +3203,8 @@ impl HomeView {
         let muted = fg.opacity(0.68);
         let red = hsla(palette.red_btn);
         let blue = hsla(palette.blue_btn);
+        let red_pressed = hsla(palette.red_btn_bottom);
+        let blue_pressed = hsla(palette.blue_btn_bottom);
 
         let no_downloads_title = tr_or(tr, "noDownloadsYet", "No downloads yet");
         let no_downloads_hint = tr_or(
@@ -2907,6 +3261,7 @@ impl HomeView {
                     let entry_id = entry.id;
                     let cancel = entry.cancel.clone();
                     let thumb_url = entry.thumbnail.clone();
+                    let removing = entry.removing;
                     let has_remote_thumb = is_http_url(&thumb_url);
                     let completed_path = match &entry.status {
                         DownloadStatus::Completed(p) => Some(p.clone()),
@@ -2921,19 +3276,126 @@ impl HomeView {
                         DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
                     );
                     let is_paused = entry.status == DownloadStatus::Paused;
-                    let cmd_preview = entry.command_preview.clone();
-                    let show_cmd = entry.show_command;
+                    let is_completed = completed_path.is_some();
+                    let is_failed = failed_msg.is_some();
+                    let is_summary = is_completed || is_failed;
+                    let tr = &self.state.read(cx).translations;
+                    let badge_label = if is_summary {
+                        let (key, fallback) = match &entry.spec.mode {
+                            DownloadMode::Video { .. }
+                            | DownloadMode::AutoPreset { is_video: true, .. } => ("video", "Video"),
+                            DownloadMode::Subtitles { .. } => ("subtitles", "Subtitles"),
+                            _ => ("audio", "Audio"),
+                        };
+                        let mut label = tr_or(tr, key, fallback).to_uppercase();
+                        if let Some(detail) = entry.spec.chapter_title.as_deref().or_else(|| {
+                            entry
+                                .spec
+                                .range_cmd
+                                .as_deref()
+                                .map(|range| range.trim_start_matches('*'))
+                        }) {
+                            label.push_str(" • ");
+                            label.push_str(detail);
+                        }
+                        label
+                    } else {
+                        entry.tag_label.clone()
+                    };
+                    let details_label =
+                        tr_or(tr, "errorClickForDetails", "Error! Click for details");
+                    let retry_label = tr_or(tr, "retry", "Retry");
+                    let command = entry.command_preview.clone();
+                    let terminal_label = "View yt-dlp Command";
+                    let command_button = download_action(("cmd-dl", entry_id), blue)
+                        .disabled(removing)
+                        .w(px(if is_completed { 37. } else { 27. }))
+                        .h(px(if is_completed { 32. } else { 22. }))
+                        .rounded(px(if is_completed { 8. } else { 6. }))
+                        .bg(border)
+                        .text_color(fg)
+                        .hover(move |style| style.bg(border.blend(fg.opacity(0.3))))
+                        .active(move |style| style.bg(border.blend(fg.opacity(0.15))))
+                        .accessibility_label(terminal_label)
+                        .tooltip(move |window, cx| Tooltip::new(terminal_label).build(window, cx))
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::Terminal)
+                                .size(px(if is_completed { 15. } else { 13. })),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_download_details(command.clone(), None, window, cx);
+                        }));
+                    let (active_command, completed_command, failed_command) = if is_failed {
+                        (None, None, Some(command_button))
+                    } else if is_completed {
+                        (None, Some(command_button), None)
+                    } else {
+                        (Some(command_button), None, None)
+                    };
+                    let dismiss_label = if is_active {
+                        tr_or(tr, "cancel", "Cancel")
+                    } else {
+                        tr_or(tr, "close", "Dismiss")
+                    };
+                    let dismiss_button =
+                        download_action(("dismiss-dl", entry_id), blue)
+                            .disabled(removing)
+                            .size(px(if is_summary { 28. } else { 20. }))
+                            .rounded_full()
+                            .bg(border)
+                            .text_color(muted)
+                            .hover(move |style| style.bg(red).text_color(gpui_kit::white()))
+                            .active(move |style| style.bg(red_pressed))
+                            .accessibility_label(dismiss_label.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(dismiss_label.clone()).build(window, cx)
+                            })
+                            .when(is_summary, |button| {
+                                button.absolute().top(px(10.)).right(px(10.))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.downloads.iter().any(|d| {
+                                    d.id == entry_id && d.status == DownloadStatus::Running
+                                }) {
+                                    cancel.cancel();
+                                } else {
+                                    this.remove_downloads(|entry| entry.id == entry_id, cx);
+                                }
+                            }));
 
-                    h_flex_dir(cx)
+                    let dismiss_button = with_hover_rotation(
+                        dismiss_button,
+                        Icon::new(IconName::Close).size(px(14.)),
+                        ("dismiss-icon-hover", entry_id),
+                        90.,
+                        window,
+                        cx,
+                    );
+
+                    let (active_dismiss, summary_dismiss) = if is_summary {
+                        (None, Some(dismiss_button))
+                    } else {
+                        (Some(dismiss_button), None)
+                    };
+
+                    let card = h_flex_dir(cx)
                         .id(("dl-card", entry_id))
                         .test_support()
+                        .relative()
                         .w_full()
+                        .max_w(px(900.))
+                        .mx_auto()
                         .p_4()
+                        .when(is_summary, |card| card.py(px(14.)).px(px(18.)).pr(px(48.)))
                         .gap_4()
                         .items_center()
                         .rounded(px(14.))
                         .border_1()
-                        .border_color(border)
+                        .border_color(if is_failed {
+                            border.blend(blue.opacity(0.35))
+                        } else {
+                            border
+                        })
                         .bg(box_main)
                         .shadow_sm()
                         .child(
@@ -2947,22 +3409,27 @@ impl HomeView {
                                 .overflow_hidden()
                                 .rounded(px(10.))
                                 .bg(hsla(palette.box_toggle))
-                                .child(thumbnail_img(&thumb_url))
+                                .child(thumbnail_img(&thumb_url).rounded(px(10.)))
                                 .when(has_remote_thumb, |thumb_box| {
                                     let open_url = thumb_url.clone();
                                     thumb_box.child(
-                                        div()
-                                            .id(("open-thumb", entry_id))
-                                            .test_support()
-                                            .cursor_pointer()
+                                        download_action(("open-thumb", entry_id), blue)
+                                            .disabled(removing)
+                                            .accessibility_label("Open thumbnail")
                                             .absolute()
                                             .top(px(6.))
                                             .right(px(6.))
-                                            .p_1()
+                                            .size(px(24.))
                                             .rounded(px(6.))
+                                            .border_color(border)
                                             .bg(gpui_kit::black().opacity(0.72))
                                             .text_color(gpui_kit::white())
-                                            .hover(|s| s.bg(gpui_kit::black().opacity(0.9)))
+                                            .hover(move |style| {
+                                                style
+                                                    .bg(blue)
+                                                    .border_color(gpui_kit::white().opacity(0.45))
+                                            })
+                                            .active(move |style| style.bg(blue_pressed))
                                             .on_click(move |_, _, cx| {
                                                 cx.open_url(&open_url);
                                             })
@@ -2978,10 +3445,13 @@ impl HomeView {
                                         .py_0p5()
                                         .rounded(px(5.))
                                         .bg(gpui_kit::black().opacity(0.75))
-                                        .text_size(px(10.))
+                                        .when(is_summary, |badge| {
+                                            badge.border_1().border_color(border)
+                                        })
+                                        .text_size(px(11.))
                                         .font_semibold()
                                         .text_color(gpui_kit::white())
-                                        .child(entry.tag_label.clone()),
+                                        .child(badge_label),
                                 ),
                         )
                         .child(
@@ -2993,41 +3463,30 @@ impl HomeView {
                                     h_flex_dir(cx)
                                         .w_full()
                                         .items_center()
-                                        .justify_between()
                                         .gap_2()
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_sm()
+                                                .when(is_summary, |title| {
+                                                    title
+                                                        .whitespace_normal()
+                                                        .line_clamp(2)
+                                                        .overflow_hidden()
+                                                })
+                                                .when(!is_summary, |title| title.truncate())
+                                                .text_size(px(if is_summary { 16. } else { 14. }))
                                                 .font_semibold()
                                                 .text_color(fg)
                                                 .child(entry.title.clone()),
                                         )
-                                        .child(
-                                            h_flex_dir(cx)
-                                                .items_center()
-                                                .gap_1()
-                                                .when(!matches!(&entry.status, DownloadStatus::Completed(_)), |actions| actions.child(
-                                                    Button::new(("cmd-dl", entry_id))
-                                                        .ghost()
-                                                        .with_size(Size::XSmall)
-                                                        .icon(IconName::SquareTerminal)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if let Some(d) = this
-                                                                .downloads
-                                                                .iter_mut()
-                                                                .find(|d| d.id == entry_id)
-                                                            {
-                                                                d.show_command = !d.show_command;
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                ))
-                                                .when(is_active, |btns| {
-                                                    btns.child(
+                                        .when(!is_summary, |row| {
+                                            row.children(active_command)
+                                                .when(is_active, |row| {
+                                                    row.child(
                                                         Button::new(("pause-dl", entry_id))
+                                                            .disabled(removing)
+                                                            .cursor_pointer()
                                                             .ghost()
                                                             .with_size(Size::XSmall)
                                                             .icon(if is_paused {
@@ -3044,122 +3503,265 @@ impl HomeView {
                                                             )),
                                                     )
                                                 })
-                                                .when_some(completed_path, |btns, path| {
-                                                    btns.child(
-                                                        Button::new(("open-file", entry_id))
-                                                            .primary()
-                                                            .with_size(Size::XSmall)
-                                                            .icon(IconName::FolderOpen)
-                                                            .label(open_file_label.clone())
-                                                            .on_click(move |_, _, _| {
-                                                                let _ = reveal_in_file_manager(&path);
-                                                            }),
-                                                    ).child(
-                                                        Button::new(("cmd-dl-completed", entry_id))
-                                                            .ghost()
-                                                            .with_size(Size::XSmall)
-                                                            .icon(IconName::SquareTerminal)
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                if let Some(d) = this.downloads.iter_mut().find(|d| d.id == entry_id) {
-                                                                    d.show_command = !d.show_command;
-                                                                    cx.notify();
-                                                                }
-                                                            })),
-                                                    )
-                                                })
-                                                .child(
-                                                    Button::new(("dismiss-dl", entry_id))
-                                                        .ghost()
-                                                        .with_size(Size::XSmall)
-                                                        .icon(IconName::Close)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if matches!(
-                                                                this.downloads
-                                                                    .iter()
-                                                                    .find(|d| d.id == entry_id)
-                                                                    .map(|d| &d.status),
-                                                                Some(DownloadStatus::Running)
-                                                            ) {
-                                                                cancel.cancel();
-                                                            } else {
-                                                                this.queued_ids
-                                                                    .retain(|q| *q != entry_id);
-                                                                this.downloads
-                                                                    .retain(|d| d.id != entry_id);
-                                                                cx.notify();
-                                                            }
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_xs()
-                                        .text_color(if failed_msg.is_some() { red } else { muted })
-                                        .child(entry.status_text.clone())
-                                        .when(!entry.speed_text.is_empty(), |row| {
-                                            row.child(entry.speed_text.clone())
+                                                .children(active_dismiss)
                                         }),
                                 )
+                                .when_some(entry.channel.clone(), |card, channel| {
+                                    card.when(is_summary, |card| {
+                                        card.child(
+                                            h_flex_dir(cx)
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .text_size(px(13.))
+                                                .font_semibold()
+                                                .text_color(muted)
+                                                .child(
+                                                    Icon::new(gpui_kit::assets::IconName::User)
+                                                        .size(px(12.))
+                                                        .flex_shrink_0(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("dl-channel", entry_id))
+                                                        .test_support()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(channel),
+                                                ),
+                                        )
+                                    })
+                                })
+                                .when_some(completed_path, |card, path| {
+                                    card.child(
+                                        h_flex_dir(cx)
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .pt_1()
+                                            .child(
+                                                download_action(("open-file", entry_id), blue)
+                                                    .disabled(removing)
+                                                    .gap(px(6.))
+                                                    .bg(blue)
+                                                    .text_color(gpui_kit::white())
+                                                    .text_size(px(13.))
+                                                    .shadow(vec![
+                                                        BoxShadow::new(
+                                                            px(0.),
+                                                            px(2.),
+                                                            blue.opacity(0.3),
+                                                        )
+                                                        .blur_radius(px(6.)),
+                                                    ])
+                                                    .hover(move |style| {
+                                                        style.shadow(vec![
+                                                            BoxShadow::new(
+                                                                px(0.),
+                                                                px(4.),
+                                                                blue.opacity(0.45),
+                                                            )
+                                                            .blur_radius(px(12.)),
+                                                        ])
+                                                    })
+                                                    .active(move |style| style.bg(blue_pressed))
+                                                    .h(px(34.))
+                                                    .px(px(14.))
+                                                    .rounded(px(8.))
+                                                    .font_semibold()
+                                                    .child(Icon::new(AppIcon::Folder).size(px(18.)))
+                                                    .accessibility_label(open_file_label.clone())
+                                                    .child(open_file_label.clone())
+                                                    .on_click(move |_, _, _| {
+                                                        let _ = reveal_in_file_manager(&path);
+                                                    }),
+                                            )
+                                            .children(completed_command),
+                                    )
+                                })
+                                .when(!is_summary, |card| {
+                                    card.child(
+                                        h_flex_dir(cx)
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(entry.status_text.clone())
+                                            .when(!entry.speed_text.is_empty(), |row| {
+                                                row.child(entry.speed_text.clone())
+                                            }),
+                                    )
+                                })
                                 .when(
                                     matches!(
                                         entry.status,
-                                        DownloadStatus::Running
-                                            | DownloadStatus::Paused
-                                            | DownloadStatus::Completed(_)
+                                        DownloadStatus::Running | DownloadStatus::Paused
                                     ),
                                     |card| {
-                                        card.child(Progress::new(("prog", entry_id)).value(entry.percent))
+                                        card.child(
+                                            div()
+                                                .id(("dl-progress", entry_id))
+                                                .test_support()
+                                                .w_full()
+                                                .child(
+                                                    Progress::new(("prog", entry_id))
+                                                        .value(entry.percent),
+                                                ),
+                                        )
                                     },
                                 )
-                                .when(show_cmd, |card| {
+                                .when_some(failed_msg, |card, message| {
+                                    let title = entry.title.clone();
                                     card.child(
-                                        div()
-                                            .p_2()
-                                            .rounded(px(8.))
-                                            .bg(hsla(palette.box_toggle))
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(cmd_preview),
+                                        h_flex_dir(cx)
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child(
+                                                download_action(
+                                                    ("dl-error-details", entry_id),
+                                                    blue,
+                                                )
+                                                .disabled(removing)
+                                                .text_size(px(12.))
+                                                .font_semibold()
+                                                .text_color(red)
+                                                .underline()
+                                                .hover(move |style| {
+                                                    style.text_color(red.opacity(0.8))
+                                                })
+                                                .accessibility_label(details_label.clone())
+                                                .child(details_label)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_download_details(
+                                                            message.clone(),
+                                                            Some(title.clone()),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                h_flex_dir(cx)
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        download_action(
+                                                            ("dl-retry", entry_id),
+                                                            blue,
+                                                        )
+                                                        .disabled(removing)
+                                                        .h(px(24.))
+                                                        .px_1p5()
+                                                        .rounded(px(6.))
+                                                        .bg(border)
+                                                        .text_size(px(13.))
+                                                        .font_semibold()
+                                                        .text_color(red)
+                                                        .hover(move |style| {
+                                                            style
+                                                                .bg(red.opacity(0.15))
+                                                                .border_color(red)
+                                                        })
+                                                        .accessibility_label(retry_label.clone())
+                                                        .child(retry_label)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.retry_download(entry_id, cx);
+                                                            },
+                                                        )),
+                                                    )
+                                                    .children(failed_command),
+                                            ),
                                     )
-                                })
-                                .when_some(failed_msg, |card, msg| {
-                                    card.child(
+                                    .child(
                                         div()
+                                            .id(("dl-error-progress", entry_id))
+                                            .test_support()
                                             .w_full()
-                                            .max_h(px(112.))
-                                            .overflow_y_scrollbar()
-                                            .whitespace_normal()
-                                            .text_xs()
-                                            .text_color(red)
-                                            .child(msg),
+                                            .h(px(6.))
+                                            .rounded_full()
+                                            .bg(border)
+                                            .child(div().h_full().rounded_full().bg(red).w(
+                                                gpui_kit::relative(
+                                                    (entry.percent / 100.).clamp(0., 1.),
+                                                ),
+                                            )),
                                     )
                                 }),
                         )
+                        .children(summary_dismiss);
+                    if removing {
+                        card.with_animation(
+                            ("download-exit", entry_id),
+                            Animation::new(DOWNLOAD_EXIT).with_easing(|t| t * t * (3. - 2. * t)),
+                            |card, progress| card.opacity(1. - progress).top(px(-8. * progress)),
+                        )
+                        .into_any_element()
+                    } else {
+                        card.into_any_element()
+                    }
                 }))
                 .when(has_clearable, |col| {
+                    let clear_red = hsla(0xef4444);
+                    let clear_button = download_action("clear-downloads-btn", blue)
+                        .accessibility_label(clear_label.clone())
+                        .gap_2()
+                        .h(px(34.))
+                        .px(px(18.))
+                        .rounded(px(8.))
+                        .bg(box_main)
+                        .border_color(border)
+                        .text_color(muted)
+                        .text_size(px(13.))
+                        .font_semibold()
+                        .hover(move |style| {
+                            style
+                                .bg(clear_red.opacity(0.1))
+                                .border_color(clear_red.opacity(0.3))
+                                .text_color(clear_red)
+                                .shadow(vec![
+                                    BoxShadow::new(px(0.), px(4.), clear_red.opacity(0.12))
+                                        .blur_radius(px(12.)),
+                                ])
+                        })
+                        .active(move |style| {
+                            style
+                                .bg(clear_red.opacity(0.18))
+                                .border_color(clear_red.opacity(0.3))
+                                .text_color(clear_red)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remove_downloads(
+                                |entry| {
+                                    !matches!(
+                                        entry.status,
+                                        DownloadStatus::Running
+                                            | DownloadStatus::Queued
+                                            | DownloadStatus::Paused
+                                    )
+                                },
+                                cx,
+                            );
+                        }));
+                    let clear_button = with_hover_rotation(
+                        clear_button,
+                        Icon::new(AppIcon::Trash).size(px(15.)),
+                        "clear-icon-hover",
+                        -8.,
+                        window,
+                        cx,
+                    )
+                    .child(clear_label);
                     col.child(
-                        h_flex().justify_center().pt_1().child(
-                            Button::new("clear-downloads-btn")
-                                .outline()
-                                .with_size(Size::Small)
-                                .icon(Icon::new(AppIcon::Trash))
-                                .label(clear_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.downloads.retain(|d| {
-                                        matches!(
-                                            d.status,
-                                            DownloadStatus::Running
-                                                | DownloadStatus::Queued
-                                                | DownloadStatus::Paused
-                                        )
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
+                        h_flex()
+                            .justify_center()
+                            .pt(px(18.))
+                            .pb_6()
+                            .child(clear_button),
                     )
                 })
             })
@@ -3167,7 +3769,7 @@ impl HomeView {
 }
 
 impl Render for HomeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_id = self.state.read(cx).config.theme.clone();
         let palette = palette_for(&theme_id);
         let meta_clone = self.loaded_meta.clone();
@@ -3202,9 +3804,49 @@ impl Render for HomeView {
                     .when_some(meta_clone, |this, meta| {
                         this.child(self.render_video_panel(&meta, palette, cx))
                     })
-                    .child(self.render_downloads(palette, cx)),
+                    .child(self.render_downloads(palette, window, cx)),
             )
+            .when_some(self.download_details.as_ref(), |this, dialog| {
+                this.child(self.render_download_details(dialog, palette, window, cx))
+            })
     }
+}
+
+fn download_action(id: impl Into<ElementId>, focus_color: Hsla) -> BaseButton {
+    BaseButton::new(id)
+        .cursor_pointer()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(move |style| style.border_color(focus_color))
+}
+
+fn with_hover_rotation(
+    button: BaseButton,
+    icon: Icon,
+    id: impl Into<ElementId>,
+    degrees: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> BaseButton {
+    let hovered = window.use_keyed_state(id, cx, |_, _| false);
+    let angle = if *hovered.read(cx) {
+        degrees.to_radians()
+    } else {
+        0.
+    };
+    button
+        .on_hover(move |is_hovered, window, cx| {
+            hovered.update(cx, |hovered, cx| {
+                *hovered = *is_hovered;
+                cx.notify();
+            });
+            window.refresh();
+        })
+        .child(icon.with_spring(
+            "hover-rotation",
+            SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(angle),
+            |icon, angle| icon.rotate(radians(angle)),
+        ))
 }
 
 fn opt(value: &str, label: &str) -> SelectOption {
