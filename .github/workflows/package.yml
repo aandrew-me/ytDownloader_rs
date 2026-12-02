@@ -72,6 +72,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -121,6 +125,7 @@ jobs:
           chmod +x "$bin/node" "$bin/ffmpeg/bin/ffmpeg" "$bin/ffmpeg/bin/ffprobe"
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffprobe"
+          find "$bin/ffmpeg/lib" -type f -name '*.so*' -exec patchelf --force-rpath --set-rpath '$ORIGIN' {} \;
 
       - name: Download macOS tools
         if: startsWith(matrix.target, 'macos-')
@@ -155,11 +160,56 @@ jobs:
           "$package/ffmpeg/bin/ffmpeg$exe" -version
           "$package/ffmpeg/bin/ffprobe$exe" -version
           cd dist
-          if [[ '${{ matrix.target }}' == windows-* ]]; then 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}"; else tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}"; fi
+          case '${{ matrix.target }}' in
+            windows-*) 7z a "${{ matrix.target }}.zip" "${{ matrix.target }}" ;;
+            macos-*) zip -r "${{ matrix.target }}.zip" "${{ matrix.target }}" ;;
+            *) tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}" ;;
+          esac
 
-      - name: Upload package to draft release
+      - name: Build native packages
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          case '${{ matrix.target }}' in
+            windows-*) formats=nsis; unset NSISDIR ;;
+            macos-*) formats=dmg ;;
+            linux-*)
+              formats=deb,appimage
+              export APPIMAGE_EXTRACT_AND_RUN=1
+              export XDG_CACHE_HOME="$RUNNER_TEMP/ytdl-packager"
+              apprun="$XDG_CACHE_HOME/.cargo-packager/AppImage/AppRun-$(uname -m)"
+              mkdir -p "$(dirname "$apprun")"
+              # cargo-packager 0.11.8 gives AppRun mode 0764, which appimagetool rejects.
+              curl -fsSL --retry 3 "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/${apprun##*/}" -o "$apprun"
+              chmod 755 "$apprun"
+              ;;
+          esac
+          cargo install cargo-packager --version 0.11.8 --locked
+
+          # Package the existing release binary using the draft release version.
+          python - <<'PY' > packager-ci.json
+          import json, os, tomllib
+
+          with open('Packager.toml', 'rb') as file:
+              config = tomllib.load(file)
+          config.pop('before-packaging-command')
+          config['version'] = os.environ['RELEASE_TAG'].removeprefix('v')
+          print(json.dumps(config))
+          PY
+          cargo packager --formats "$formats" --config packager-ci.json --out-dir dist/native
+
+      - name: Upload packages to draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
-        run: gh release upload "$RELEASE_TAG" dist/${{ matrix.target }}.* --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          assets=(dist/${{ matrix.target }}.*)
+          case '${{ matrix.target }}' in
+            windows-*) assets+=(dist/native/*-setup.exe) ;;
+            macos-*) assets+=(dist/native/*.dmg) ;;
+            linux-*) assets+=(dist/native/*.deb dist/native/*.AppImage) ;;
+          esac
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber

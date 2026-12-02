@@ -23,7 +23,7 @@ icons = [
 resources = [
   "crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt",
   "crates/ytdl-app/resources/bin/node*",
-  { src = "crates/ytdl-app/resources/bin/ffmpeg/bin/*", target = "ffmpeg/bin" },
+  { src = "crates/ytdl-app/resources/bin/ffmpeg", target = "ffmpeg" },
 ]
 
 [nsis]
@@ -32,6 +32,24 @@ appdata-paths = ["$APPDATA/ytdownloader"]
 
 [deb]
 section = "utils"
+depends = [
+  "curl",
+  "libc6 (>= 2.35)",
+  "libfontconfig1",
+  "libfreetype6",
+  "libgcc-s1",
+  "libstdc++6",
+  "libvulkan1",
+  "libwayland-client0",
+  "libwayland-cursor0",
+  "libx11-xcb1",
+  "libxcb-render0",
+  "libxcb-shape0",
+  "libxcb-xfixes0",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "xdg-utils",
+]
 
 [macos]
 minimum-system-version = "11.0"
