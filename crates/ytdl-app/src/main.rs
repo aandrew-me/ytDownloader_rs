@@ -9,6 +9,7 @@ mod home;
 mod hotkey;
 mod http_img;
 mod logs_view;
+mod notifications;
 mod playlist_view;
 mod prefs_view;
 mod search_view;

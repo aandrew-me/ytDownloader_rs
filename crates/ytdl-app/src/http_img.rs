@@ -114,8 +114,38 @@ fn fetch_with_curl(
     timeout_secs: u64,
     proxy: &ProxyPolicy,
 ) -> Result<Response<AsyncBody>> {
+    let (status, bytes) = fetch_bytes(uri, follow, timeout_secs, proxy)?;
+    Ok(Response::builder().status(status).body(AsyncBody::from(bytes))?)
+}
+
+/// Fetch a notification thumbnail on a background worker using the same proxy as the UI.
+pub fn fetch_notification_thumbnail(url: &str) -> Option<Vec<u8>> {
+    let url = url.trim();
+    if !is_allowed_http_uri(url) {
+        return None;
+    }
+    let (status, bytes) = fetch_bytes(url, true, 5, &current_proxy_policy()).ok()?;
+    status.is_success().then_some(bytes)
+}
+
+fn fetch_bytes(
+    uri: &str,
+    follow: bool,
+    timeout_secs: u64,
+    proxy: &ProxyPolicy,
+) -> Result<(StatusCode, Vec<u8>)> {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "--max-time", &timeout_secs.to_string()]);
+    cmd.args([
+        "-fsS",
+        "--max-time",
+        &timeout_secs.to_string(),
+        "--max-filesize",
+        &MAX_THUMBNAIL_BYTES.to_string(),
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+    ]);
     if follow {
         cmd.arg("-L");
     }
@@ -128,7 +158,7 @@ fn fetch_with_curl(
         }
         ProxyPolicy::Auto => {}
     }
-    cmd.arg(uri)
+    cmd.args(["--", uri])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped());
@@ -147,9 +177,7 @@ fn fetch_with_curl(
         } else {
             stderr
         };
-        return Ok(Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .body(AsyncBody::from(msg.into_bytes()))?);
+        return Ok((StatusCode::BAD_GATEWAY, msg.into_bytes()));
     }
 
     if out.stdout.len() > MAX_THUMBNAIL_BYTES {
@@ -161,7 +189,7 @@ fn fetch_with_curl(
     }
 
     let _ = Duration::from_secs(timeout_secs);
-    Ok(Response::new(AsyncBody::from(out.stdout)))
+    Ok((StatusCode::OK, out.stdout))
 }
 
 #[cfg(test)]

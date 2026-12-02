@@ -1607,17 +1607,11 @@ impl HomeView {
                                             ..Default::default()
                                         };
                                         entry.status = DownloadStatus::Completed(path.clone());
-                                        let notice_title = entry.title.clone();
-                                        let notice_path = path.clone();
-                                        std::thread::spawn(move || {
-                                            if let Err(err) = notify_rust::Notification::new()
-                                                .summary("ytDownloader")
-                                                .body(&format!("{notice_title}\n{}", notice_path.display()))
-                                                .show()
-                                            {
-                                                eprintln!("Could not show download completion notification: {err}");
-                                            }
-                                        });
+                                        crate::notifications::download_completed(
+                                            entry.title.clone(),
+                                            path.clone(),
+                                            entry.thumbnail.clone(),
+                                        );
                                         view.state.update(cx, |st, _| {
                                             st.logs.push(
                                                 LogLevel::Info,

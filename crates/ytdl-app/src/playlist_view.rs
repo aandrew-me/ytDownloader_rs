@@ -199,6 +199,15 @@ fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
     if val == key { fallback } else { val }
 }
 
+fn notify_playlist_completed(state: &AppState, folder: PathBuf) {
+    let message = tr_or(
+        &state.translations,
+        "playlistDownloaded",
+        "Playlist download finished",
+    );
+    crate::notifications::playlist_completed(message.to_owned(), folder);
+}
+
 fn white() -> Hsla {
     rgb(0xffffff).into()
 }
@@ -590,6 +599,8 @@ impl PlaylistView {
             BatchPlaylistKind::Links => "Link",
         }
         .to_string();
+        let base_dir = spec.download_dir.clone();
+        let folder_template = spec.foldername_format.clone();
 
         let cancel = CancelHandle::new();
         self.batch_cancel = Some(cancel.clone());
@@ -686,6 +697,7 @@ impl PlaylistView {
                         }
                         BatchMsg::Finished(res) => {
                             done = true;
+                            let was_downloading = view.batch_is_downloading;
                             view.batch_is_downloading = false;
                             view.batch_cancel = None;
                             match res {
@@ -698,6 +710,23 @@ impl PlaylistView {
                                     view.batch_completed_count = view.batch_items.len();
                                     if view.batch_total_count == 0 {
                                         view.batch_total_count = view.batch_items.len();
+                                    }
+                                    if was_downloading {
+                                        let template = folder_template.trim();
+                                        let folder = if template.is_empty() {
+                                            base_dir.join(&view.batch_playlist_name)
+                                        } else {
+                                            base_dir.join(template.replace(
+                                                "%(playlist_title)s",
+                                                &view.batch_playlist_name,
+                                            ))
+                                        };
+                                        let folder = if folder.is_dir() {
+                                            folder
+                                        } else {
+                                            base_dir.clone()
+                                        };
+                                        notify_playlist_completed(view.state.read(cx), folder);
                                     }
                                 }
                                 Err(YtdlError::Cancelled) => {
@@ -910,6 +939,7 @@ impl PlaylistView {
             .collect();
 
         cx.spawn(async move |this, cx| {
+            let mut any_succeeded = false;
             for (idx, row) in jobs {
                 let cancelled = this
                     .read_with(cx, |v, _| {
@@ -1008,6 +1038,7 @@ impl PlaylistView {
                                 view.selective_active_cancel = None;
                                 match res {
                                     Ok(path) => {
+                                        any_succeeded = true;
                                         target.percent = 100.0;
                                         target.status_text = "Completed".into();
                                         target.completed = true;
@@ -1068,8 +1099,12 @@ impl PlaylistView {
                 if view.selective_download_epoch != epoch {
                     return;
                 }
+                let was_downloading = view.selective_is_downloading;
                 view.selective_is_downloading = false;
                 view.selective_active_cancel = None;
+                if was_downloading && any_succeeded {
+                    notify_playlist_completed(view.state.read(cx), target_dir);
+                }
                 cx.notify();
             });
         })

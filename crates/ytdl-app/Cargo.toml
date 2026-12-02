@@ -9,7 +9,7 @@ ytdl-core = { path = "../ytdl-core" }
 gpui-kit = "0.11.0"
 async-channel = "2.5"
 global-hotkey = "0.10.0"
-notify-rust = "4.19"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 png = "0.18"
 raw-window-handle = "0.6"
@@ -23,12 +23,16 @@ tempfile = "3.27"
 gpui-kit = { version = "0.11.0", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8.1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+notify-rust = "4.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

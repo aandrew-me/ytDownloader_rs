@@ -12,7 +12,7 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 - [x] **In-app app auto-updater (`autoUpdate`, `updateChannel`)** — Startup and manual checks, Stable/Beta selection, signed downloads and restart and install for NSIS and AppImage, and a manual-update popup on macOS.
 - [x] **Taskbar progress bar** — Mirror active downloads on the Windows taskbar, macOS Dock, and Unity-compatible Linux launchers (`crates/ytdl-app/src/taskbar_progress.rs`).
 - [x] **Initial OS locale auto-detection** — Detect system locale on first run instead of defaulting directly to `"en"` (`crates/ytdl-core/src/config.rs`).
-- [ ] **Playlist completion notifications** — Trigger `notify_rust` notifications when playlist downloads finish (`crates/ytdl-app/src/playlist_view.rs`; `crates/ytdl-app/src/home.rs` already does this for single/home downloads).
+- [x] **Playlist completion notifications** — Notify when batch or selective playlist downloads finish; clicking the notification opens the download folder (`crates/ytdl-app/src/playlist_view.rs`, `crates/ytdl-app/src/notifications.rs`).
 
 ## Preferences & View Parity
 - [x] **Localize Preferences view** — Wire `crates/ytdl-app/src/prefs_view.rs` labels/descriptions to `st.translations` instead of hardcoded English strings.
