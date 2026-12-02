@@ -38,7 +38,7 @@ use ytdl_core::ytdlp::{
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, thumbnail_img};
-use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::smooth_scroll::{SmoothScrollElement as _, smooth_scroll_listener};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
 #[derive(Clone)]
@@ -1074,7 +1074,10 @@ impl PlaylistView {
                                             duration: target.entry.duration,
                                             ..Default::default()
                                         };
-                                        view.state.update(cx, |st, _| st.record_history(hist_item));
+                                        view.state.update(cx, |st, cx| {
+                                            st.record_history(hist_item);
+                                            cx.notify();
+                                        });
                                     }
                                     Err(YtdlError::Cancelled) => {
                                         target.status_text = "Cancelled".into();
@@ -2404,6 +2407,7 @@ impl PlaylistView {
     fn render_selective_section(
         &self,
         palette: ThemePalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let box_main = hsla(palette.box_main);
@@ -2719,6 +2723,12 @@ impl PlaylistView {
                                 .border_color(border)
                                 .bg(mix_hex(palette.item_bg, palette.box_main, 0.35))
                                 .overflow_hidden()
+                                .on_scroll(smooth_scroll_listener(
+                                    "selective-playlist-scroll".into(),
+                                    self.selective_scroll_handle.base_handle(),
+                                    window,
+                                    cx,
+                                ))
                                 .child(
                                     v_virtual_list(
                                         cx.entity(),
@@ -2742,6 +2752,8 @@ impl PlaylistView {
                                     .p_2p5()
                                     .pr_4()
                                     .gap_2()
+                                    // The container drives the same handle for wheel and touchpad input.
+                                    .overflow_hidden()
                                     .track_scroll(&self.selective_scroll_handle),
                                 )
                                 .child(
@@ -2759,7 +2771,7 @@ impl PlaylistView {
 }
 
 impl Render for PlaylistView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (palette, download_path, batch_label, selective_label) = {
             let st = self.state.read(cx);
             let tr = &st.translations;
@@ -2914,7 +2926,7 @@ impl Render for PlaylistView {
                             self.render_batch_section(palette, cx).into_any_element()
                         }
                         PlaylistMode::Selective => self
-                            .render_selective_section(palette, cx)
+                            .render_selective_section(palette, window, cx)
                             .into_any_element(),
                     }),
             );

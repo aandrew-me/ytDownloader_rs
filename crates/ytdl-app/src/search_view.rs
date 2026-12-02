@@ -294,6 +294,8 @@ impl Render for SearchView {
 
         v_flex()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .p_5()
             .gap_4()
             .bg(bg)
@@ -304,6 +306,7 @@ impl Render for SearchView {
                     .max_w(px(980.))
                     .mx_auto()
                     .flex_1()
+                    .min_h_0()
                     .gap_4()
                     .child(
                         h_flex_dir(cx)
@@ -390,7 +393,7 @@ impl Render for SearchView {
                         v_flex()
                             .w_full()
                             .flex_1()
-                            .min_h(px(240.))
+                            .min_h_0()
                             .gap_2p5()
                             .smooth_y_scrollbar()
                             .when(self.is_searching, |list| {

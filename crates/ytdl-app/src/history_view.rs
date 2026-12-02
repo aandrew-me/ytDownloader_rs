@@ -1,28 +1,31 @@
 //! Download History view (`html/index.html` `#view-history` & `src/history_ui.js` equivalent).
 
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
+    Render, ScrollEvent, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    canvas, div, list, prelude::FluentBuilder as _, px, rgb,
 };
-use ytdl_core::history::{HistoryItem, format_display_date, format_duration_short};
+use ytdl_core::history::{HistoryItem, HistoryStats, format_display_date, format_duration_short};
 use ytdl_core::i18n::Translations;
 use ytdl_core::utils::format_bytes;
 use ytdl_core::ytdlp::reveal_in_file_manager;
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
-use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::smooth_scroll::smooth_scroll_listener;
 use crate::themes::{ThemePalette, hsla, palette_for};
 
 #[derive(Clone)]
@@ -53,6 +56,10 @@ pub struct HistoryView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     format_select: Entity<SelectState<Vec<FormatFilterOption>>>,
+    list_state: ListState,
+    filtered_items: Rc<Vec<HistoryItem>>,
+    stats: HistoryStats,
+    history_dirty: bool,
     pending_confirm: Option<PendingConfirm>,
     toast: Option<(String, bool)>,
     _subs: Vec<Subscription>,
@@ -72,6 +79,11 @@ fn is_audio_format(fmt: &str) -> bool {
         fmt.to_ascii_lowercase().as_str(),
         "mp3" | "m4a" | "opus" | "wav" | "flac" | "alac" | "ogg" | "aac"
     )
+}
+
+fn history_row_height_hint(window: &Window) -> gpui_kit::Pixels {
+    // Thumbnail, borders, vertical padding, and spacing between cards.
+    px(62.) + window.rem_size() * 2.375
 }
 
 impl HistoryView {
@@ -124,24 +136,115 @@ impl HistoryView {
             SelectState::new(format_options, Some(IndexPath::default().row(0)), window, cx)
         });
 
-        let search_sub = cx.subscribe(&search_input, |_, _, ev: &InputEvent, cx| {
+        let search_sub = cx.subscribe(&search_input, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
+                this.history_dirty = true;
+                this.list_state.scroll_to(ListOffset::default());
                 cx.notify();
             }
         });
         let format_sub =
-            cx.subscribe(&format_select, |_, _, _: &SelectEvent<Vec<FormatFilterOption>>, cx| {
+            cx.subscribe(&format_select, |this, _, _: &SelectEvent<Vec<FormatFilterOption>>, cx| {
+                this.history_dirty = true;
+                this.list_state.scroll_to(ListOffset::default());
                 cx.notify();
             });
+        let history_sub = cx.observe(&state, |this, _, cx| {
+            this.history_dirty = true;
+            cx.notify();
+        });
 
         Self {
             state,
             search_input,
             format_select,
+            list_state: ListState::new(0, ListAlignment::Top, px(120.)),
+            filtered_items: Rc::default(),
+            stats: HistoryStats::default(),
+            history_dirty: true,
             pending_confirm: None,
             toast: None,
-            _subs: vec![search_sub, format_sub],
+            _subs: vec![search_sub, format_sub, history_sub],
         }
+    }
+
+    fn refresh_history(&mut self, window: &Window, cx: &App) {
+        if !self.history_dirty {
+            return;
+        }
+        self.history_dirty = false;
+        let history = &self.state.read(cx).history;
+        let search = self.search_input.read(cx).value();
+        let format = self.format_select.read(cx).selected_value();
+        let items = history.filter(&search, format.map_or("", String::as_str));
+        if !items.iter().copied().eq(self.filtered_items.iter()) {
+            let scroll_top = self.list_state.logical_scroll_top();
+            self.list_state
+                .reset_with_uniform_height(items.len(), history_row_height_hint(window));
+            self.list_state.scroll_to(scroll_top);
+            self.filtered_items = Rc::new(items.into_iter().cloned().collect());
+        }
+        self.stats = history.stats();
+    }
+
+    fn render_download_list(
+        &self,
+        palette: ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let items = self.filtered_items.clone();
+        let view = cx.entity();
+        let count = items.len();
+        let list = list(self.list_state.clone(), move |index, _, cx| {
+            view.update(cx, |this, cx| {
+                div()
+                    .when(index + 1 < count, |row| row.pb_2p5())
+                    .child(this.render_history_item(index, &items[index], palette, cx))
+                    .into_any_element()
+            })
+        })
+        .size_full();
+
+        let on_scroll = smooth_scroll_listener("history-wheel".into(), &self.list_state, window, cx);
+        let state = self.list_state.clone();
+        let previous_width = state.viewport_bounds().size.width;
+        div()
+            .id("history-list")
+            .test_support()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(list)
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        // GPUI discards height estimates when the list width changes.
+                        if previous_width != bounds.size.width {
+                            state.with_uniform_item_height(history_row_height_hint(window));
+                            window.request_animation_frame();
+                        }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        // Handle the wheel before GPUI's list applies its default scroll step.
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                                on_scroll(event, window, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.list_state)
+                        .id("history-scrollbar")
+                        .viewport_from_layout(),
+                ),
+            )
     }
 
     fn export_history(&mut self, as_csv: bool, cx: &mut Context<Self>) {
@@ -275,6 +378,7 @@ impl HistoryView {
 
         h_flex_dir(cx)
             .id(("hist-item", row_idx))
+            .test_support()
             .w_full()
             .px_4()
             .py_3p5()
@@ -488,24 +592,11 @@ fn meta_pair(label: &str, value: &str, value_color: Hsla, cx: &App) -> impl Into
 }
 
 impl Render for HistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, total_count, stats, filtered_items, has_any_history, strings) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_history(window, cx);
+        let (palette, strings) = {
             let st = self.state.read(cx);
             let palette = *palette_for(&st.config.theme);
-            let search = self.search_input.read(cx).value().to_string();
-            let fmt = self
-                .format_select
-                .read(cx)
-                .selected_value()
-                .cloned()
-                .unwrap_or_default();
-            let filtered: Vec<HistoryItem> = st
-                .history
-                .filter(&search, &fmt)
-                .into_iter()
-                .cloned()
-                .collect();
-            let stats = st.history.stats();
             let tr = &st.translations;
             let strings = (
                 tr_or(tr, "downloadHistory", "Download History").to_string(),
@@ -535,15 +626,11 @@ impl Render for HistoryView {
                 tr_or(tr, "delete", "Delete").to_string(),
                 tr_or(tr, "cancel", "Cancel").to_string(),
             );
-            (
-                palette,
-                st.history.items().len(),
-                stats,
-                filtered,
-                !st.history.items().is_empty(),
-                strings,
-            )
+            (palette, strings)
         };
+        let total_count = self.stats.total_downloads;
+        let total_size = self.stats.total_size;
+        let has_any_history = total_count > 0;
 
         let bg = hsla(palette.background);
         let box_main = hsla(palette.box_main);
@@ -567,17 +654,16 @@ impl Render for HistoryView {
             cancel_label,
         ) = strings;
 
-        let mut item_cards = Vec::with_capacity(filtered_items.len());
-        for (idx, item) in filtered_items.iter().enumerate() {
-            item_cards.push(self.render_history_item(idx, item, palette, cx));
-        }
-
-        let most_common = stats
+        let most_common = self
+            .stats
             .most_common_format
+            .clone()
             .unwrap_or_else(|| "N/A".to_string());
 
         v_flex()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .p_5()
             .gap_4()
             .bg(bg)
@@ -588,6 +674,7 @@ impl Render for HistoryView {
                     .max_w(px(1100.))
                     .mx_auto()
                     .flex_1()
+                    .min_h_0()
                     .gap_4()
                     .child(
                         h_flex_dir(cx)
@@ -648,12 +735,12 @@ impl Render for HistoryView {
                             .gap_3()
                             .child(Self::render_stat_card(
                                 &total_dl_label,
-                                stats.total_downloads.to_string(),
+                                total_count.to_string(),
                                 palette,
                             ))
                             .child(Self::render_stat_card(
                                 &total_size_label,
-                                format_bytes(stats.total_size),
+                                format_bytes(total_size),
                                 palette,
                             ))
                             .child(Self::render_stat_card(
@@ -761,6 +848,7 @@ impl Render for HistoryView {
                                                             this.state.update(cx, |st, _| st.history.clear())
                                                         }
                                                     };
+                                                    this.history_dirty = true;
                                                     if let Err(err) = res {
                                                         this.toast = Some((
                                                             format!("History update failed: {err}"),
@@ -815,10 +903,12 @@ impl Render for HistoryView {
                         v_flex()
                             .w_full()
                             .flex_1()
-                            .min_h(px(220.))
-                            .gap_2p5()
-                            .smooth_y_scrollbar()
-                            .when(filtered_items.is_empty(), |list| {
+                            .min_h_0()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .p_2()
+                            .when(self.filtered_items.is_empty(), |list| {
                                 list.items_center().justify_center().child(
                                     v_flex()
                                         .items_center()
@@ -837,7 +927,9 @@ impl Render for HistoryView {
                                         .child(div().text_xs().child(empty_desc)),
                                 )
                             })
-                            .children(item_cards),
+                            .when(!self.filtered_items.is_empty(), |list| {
+                                list.child(self.render_download_list(palette, window, cx))
+                            }),
                     ),
             )
     }

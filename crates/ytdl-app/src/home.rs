@@ -10,7 +10,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
@@ -1612,13 +1611,14 @@ impl HomeView {
                                             path.clone(),
                                             entry.thumbnail.clone(),
                                         );
-                                        view.state.update(cx, |st, _| {
+                                        view.state.update(cx, |st, cx| {
                                             st.logs.push(
                                                 LogLevel::Info,
                                                 "download",
                                                 format!("Completed: {}", path.display()),
                                             );
                                             st.record_history(history_item);
+                                            cx.notify();
                                         });
                                     }
                                     Err(YtdlError::Paused) => {
@@ -3128,7 +3128,7 @@ impl HomeView {
                                     .w_full()
                                     .min_w_0()
                                     .max_h(code_height)
-                                    .overflow_y_scrollbar()
+                                    .smooth_y_scrollbar()
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(border)

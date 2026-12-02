@@ -1309,6 +1309,63 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn history_virtualizes_a_full_list_and_scrolls_to_the_last_download(cx: &mut TestAppContext) {
+        use ytdl_core::history::{DownloadHistory, MAX_HISTORY_ITEMS};
+
+        let history_dir = tempfile::tempdir().unwrap();
+        let history_path = history_dir.path().join("history.json");
+        let items = (0..MAX_HISTORY_ITEMS)
+            .map(|index| format!(r#"{{"id":"{index}","title":"Download {index}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(&history_path, format!("[{items}]")).unwrap();
+        let history = DownloadHistory::load_from(history_path);
+        let last_row = ("hist-item", MAX_HISTORY_ITEMS - 1);
+        let (window, shell) = open_shell(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.read(cx).state.clone().update(cx, |state, _| {
+                state.history = history;
+            });
+            shell.update(cx, |shell, cx| shell.switch_page(NavPage::History, window, cx));
+            window.render_frame(cx);
+            let first = window.find(("hist-item", 0usize)).bounds();
+            assert!(window.try_find(last_row).is_none());
+            window.scroll(
+                ("hist-item", 0usize),
+                gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+                cx,
+            );
+            let eased_top = window.find(("hist-item", 0usize)).bounds().top();
+            assert!(eased_top < first.top() && eased_top > first.top() - px(138.));
+            window.scroll(
+                "history-list",
+                gpui_kit::ScrollDelta::Lines(point(0., -2000.)),
+                cx,
+            );
+        })
+        .unwrap();
+
+        for _ in 0..18 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(window.into(), |_, window, cx| {
+            let last = window.find(last_row).bounds();
+            assert!((px(720.)..=px(760.)).contains(&last.bottom()), "{last:?}");
+            assert!(window.try_find(("hist-item", 0usize)).is_none());
+            window.click(("hist-del", MAX_HISTORY_ITEMS - 1), cx);
+            window.click("hist-confirm-yes", cx);
+            assert!(window.try_find(last_row).is_none());
+            assert!(window.try_find(("hist-item", MAX_HISTORY_ITEMS - 2)).is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn rtl_and_preferences_localization(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx);
 
@@ -1470,6 +1527,13 @@ mod ui_tests {
                 window.try_find(("sel-row", 499usize)).is_none(),
                 "virtual list should not materialize off-screen tail rows"
             );
+            let before = window.find(("sel-row", 2usize)).bounds().top();
+            window.scroll(
+                "sel-list-container",
+                gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                cx,
+            );
+            assert_eq!(window.find(("sel-row", 2usize)).bounds().top(), before - px(40.));
         })
         .unwrap();
     }
