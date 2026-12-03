@@ -1,65 +1,106 @@
-use std::time::Duration;
-
 use gpui_kit::{
-    Animation, AnimationExt as _, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, div, px,
+    AnimationExt as _, AnyElement, App, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SpringAnimation, SpringConfig, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
-use gpui_kit::base::animation::ease_in_out_cubic;
 
-pub const COLLAPSED_WIDTH: f32 = 68.0;
-pub const EXPANDED_WIDTH: f32 = 280.0;
-pub const COLLAPSE_ANIMATION_MS: u64 = 300;
+const COLLAPSED_WIDTH: f32 = 68.0;
+const EXPANDED_WIDTH: f32 = 280.0;
+const SECTION_PADDING: f32 = 12.0;
+const BORDER_WIDTH: f32 = 1.0;
+const FOOTER_WIDTH: f32 = EXPANDED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
+pub const COLLAPSED_INNER_WIDTH: f32 = COLLAPSED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
 
 pub fn app_sidebar(
     collapsed: bool,
-    animation_epoch: u64,
     background: Hsla,
     border: Hsla,
     header: impl IntoElement,
     menu: impl IntoElement,
-    footer: impl IntoElement,
+    footer: (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
-    let from = if collapsed { EXPANDED_WIDTH } else { COLLAPSED_WIDTH };
-    let to = if collapsed { COLLAPSED_WIDTH } else { EXPANDED_WIDTH };
-    let sidebar = div()
-        .id("app-sidebar")
-        .flex()
-        .flex_col()
-        .h_full()
-        .w(px(to))
-        .flex_none()
-        .overflow_hidden()
-        .bg(background)
-        .border_r_1()
-        .border_color(border)
-        .child(
-            div()
-                .w_full()
-                .px_3()
-                .pt(px(if collapsed { 8.0 } else { 12.0 }))
-                .pb(px(if collapsed { 28.0 } else { 30.0 }))
-                .child(header),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .px(px(if collapsed { 0.0 } else { 14.0 }))
-                .child(menu),
-        )
-        .child(div().w_full().px_3().pb(px(16.0)).child(footer));
-
-    if animation_epoch == 0 {
-        return sidebar.into_any_element();
+    let expanded = if collapsed { 0.0 } else { 1.0 };
+    Sidebar {
+        expanded,
+        background,
+        border,
+        header: header.into_any_element(),
+        menu: menu.into_any_element(),
+        theme_picker: footer.0.into_any_element(),
+        theme_button: footer.1.into_any_element(),
     }
+    .with_spring(
+        "app-sidebar-width",
+        SpringAnimation::new(SpringConfig::new(900.0, 60.0, 1.0))
+            .to(expanded)
+            .with_epsilon(0.002),
+        |mut sidebar, expanded| {
+            sidebar.expanded = expanded.clamp(0.0, 1.0);
+            sidebar
+        },
+    )
+}
 
-    sidebar
-        .with_animation(
-            ElementId::NamedInteger("app-sidebar-width".into(), animation_epoch),
-            Animation::new(Duration::from_millis(COLLAPSE_ANIMATION_MS))
-                .with_easing(ease_in_out_cubic),
-            move |element, progress| element.w(px(from + (to - from) * progress)),
-        )
-        .into_any_element()
+#[derive(IntoElement)]
+struct Sidebar {
+    expanded: f32,
+    background: Hsla,
+    border: Hsla,
+    header: AnyElement,
+    menu: AnyElement,
+    theme_picker: AnyElement,
+    theme_button: AnyElement,
+}
+
+impl RenderOnce for Sidebar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let width = COLLAPSED_WIDTH + (EXPANDED_WIDTH - COLLAPSED_WIDTH) * self.expanded;
+        let footer = if self.expanded == 0.0 {
+            self.theme_button
+        } else {
+            div()
+                .w(px(FOOTER_WIDTH * self.expanded))
+                .overflow_hidden()
+                .child(div().w(px(FOOTER_WIDTH)).child(self.theme_picker))
+                .into_any_element()
+        };
+
+        div()
+            .id("app-sidebar")
+            .test_support()
+            .flex()
+            .flex_col()
+            .h_full()
+            .w(px(width))
+            .flex_none()
+            .overflow_hidden()
+            .bg(self.background)
+            .border_r(px(BORDER_WIDTH))
+            .border_color(self.border)
+            .child(
+                div()
+                    .w_full()
+                    .px(px(SECTION_PADDING))
+                    .pt(px(12.0))
+                    .pb(px(30.0))
+                    .child(self.header),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(SECTION_PADDING))
+                    .child(self.menu),
+            )
+            .child(
+                div().w_full().px(px(SECTION_PADDING)).pb(px(16.0)).child(
+                    div()
+                        .border_t_1()
+                        .border_color(self.border)
+                        .pt(px(15.0))
+                        .child(footer),
+                ),
+            )
+    }
 }

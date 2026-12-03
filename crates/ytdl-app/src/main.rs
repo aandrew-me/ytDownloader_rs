@@ -64,6 +64,8 @@ use sidebar::app_sidebar;
 use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
+const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
+
 #[derive(Clone)]
 struct ThemeItem {
     title: SharedString,
@@ -102,7 +104,6 @@ struct MainShell {
     state: Entity<AppState>,
     active_page: NavPage,
     nav_anim_epoch: u64,
-    sidebar_anim_epoch: u64,
     home: Entity<HomeView>,
     search_view: Entity<SearchView>,
     playlist_view: Entity<PlaylistView>,
@@ -374,7 +375,6 @@ impl MainShell {
             state,
             active_page: NavPage::Home,
             nav_anim_epoch: 0,
-            sidebar_anim_epoch: 0,
             home,
             search_view,
             playlist_view,
@@ -492,18 +492,15 @@ impl Render for MainShell {
             (logs_label, AppIcon::NavLogs, NavPage::Logs),
             (about_label, AppIcon::NavAbout, NavPage::About),
         ];
-        let mut menu = v_flex()
-            .w_full()
-            .gap(px(6.))
-            .when(collapsed, |menu| menu.items_center());
+        let mut menu = v_flex().w_full().gap(px(6.));
         for (label, icon, page) in nav_items {
             let active = self.active_page == page;
-            let item = h_flex()
+            let item = h_flex_dir(cx)
                 .id(format!("sidebar-{page:?}"))
                 .w_full()
-                .px(px(14.))
-                .py(px(10.))
-                .gap_3()
+                .min_h(px(44.))
+                .px(px(12.))
+                .gap(px(12.))
                 .items_center()
                 .rounded(px(10.))
                 .cursor_pointer()
@@ -516,53 +513,57 @@ impl Render for MainShell {
                                 .text_color(theme.sidebar_foreground)
                         })
                 })
-                .when(collapsed, |item| item.w(px(44.)).h(px(44.)).p_0().justify_center())
-                .child(Icon::new(icon).size_5())
-                .when(!collapsed, |item| item.child(div().text_sm().font_medium().child(label)))
+                .child(div().flex_none().child(Icon::new(icon).with_size(Size::Size(px(20.)))))
+                .child(
+                    div()
+                        .id(format!("sidebar-label-{page:?}"))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_sm()
+                        .font_medium()
+                        .whitespace_nowrap()
+                        .child(label),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
             menu = menu.child(item);
         }
         let sidebar = app_sidebar(
             collapsed,
-            self.sidebar_anim_epoch,
             theme.sidebar,
             theme.sidebar_border,
-            div().w_full().child(
-                    h_flex_dir(cx)
-                        .w_full()
-                        .mt_2()
-                        .items_center()
-                        .justify_between()
-                        .when(!collapsed, |row| {
-                            row.child(
-                                h_flex_dir(cx)
+            h_flex_dir(cx)
+                .w_full()
+                .mt_2()
+                .items_center()
+                .child(
+                    div().flex_1().min_w_0().overflow_hidden().child(
+                        h_flex_dir(cx)
+                            .items_center()
+                            .gap_2()
+                            .child(img("images/icon.png").flex_none().size(px(32.)).rounded(px(8.)))
+                            .child(
+                                h_flex()
+                                    .flex_none()
                                     .items_center()
-                                    .gap_2()
-                                    .child(img("images/icon.png").size(px(32.)).rounded(px(8.)))
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_bold()
-                                                    .text_color(themes::hsla(palette.blue_btn))
-                                                    .child("yt"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_bold()
-                                                    .text_color(theme.foreground)
-                                                    .child("Downloader"),
-                                            ),
-                                    ),
-                            )
-                        })
+                                    .text_base()
+                                    .font_bold()
+                                    .whitespace_nowrap()
+                                    .child(div().text_color(themes::hsla(palette.blue_btn)).child("yt"))
+                                    .child(div().text_color(theme.foreground).child("Downloader")),
+                            ),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(px(sidebar::COLLAPSED_INNER_WIDTH))
+                        .justify_center()
                         .child(
                             Button::new("sidebar-collapse-btn")
                                 .ghost()
-                                .with_size(Size::Large)
+                                .with_size(Size::Size(px(32.)))
                                 .cursor_pointer()
                                 .icon(
                                     Icon::new(if collapsed {
@@ -578,63 +579,46 @@ impl Render for MainShell {
                                         st.config.sidebar_collapsed = !st.config.sidebar_collapsed;
                                         st.save();
                                     });
-                                    this.sidebar_anim_epoch = this.sidebar_anim_epoch.wrapping_add(1);
                                     cx.notify();
                                 })),
                         ),
                 ),
-                menu,
-                    v_flex()
-                        .w_full()
-                        .border_t_1()
-                        .border_color(theme.sidebar_border)
-                        .pt(px(15.))
-                        .gap(px(8.))
-                        .when(!collapsed, |col| {
-                            col.child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_color(theme.muted_foreground)
-                                            .text_size(px(12.))
-                                            .font_semibold()
-                                            .child(theme_hdr),
-                                    )
-                                    .child(
-                                        Select::new(&self.theme_select)
-                                            .with_size(Size::Small)
-                                            .cursor_pointer(),
-                                    ),
-                            )
-                        })
-                        .when(collapsed, |col| {
-                            col.child(
-                                Button::new("sidebar-cycle-theme")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .icon(IconName::Palette)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let next_id = {
-                                            let cur = &this.state.read(cx).config.theme;
-                                            let pos = AVAILABLE_THEMES
-                                                .iter()
-                                                .position(|t| t.id.eq_ignore_ascii_case(cur))
-                                                .unwrap_or(0);
-                                            AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
-                                        };
-                                        apply_theme(next_id, cx);
-                                        this.state.update(cx, |st, _| {
-                                            st.config.theme = next_id.to_string();
-                                            st.save();
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-            );
+            menu,
+            (
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .text_size(px(12.))
+                            .font_semibold()
+                            .child(theme_hdr),
+                    )
+                    .child(Select::new(&self.theme_select).with_size(Size::Small).cursor_pointer()),
+                Button::new("sidebar-cycle-theme")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(IconName::Palette)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next_id = {
+                            let cur = &this.state.read(cx).config.theme;
+                            let pos = AVAILABLE_THEMES
+                                .iter()
+                                .position(|t| t.id.eq_ignore_ascii_case(cur))
+                                .unwrap_or(0);
+                            AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
+                        };
+                        apply_theme(next_id, cx);
+                        this.state.update(cx, |st, _| {
+                            st.config.theme = next_id.to_string();
+                            st.save();
+                        });
+                        cx.notify();
+                    })),
+            ),
+        );
 
         let downloading = st.ytdlp_download_progress;
         let download_err = st.ytdlp_download_error.clone();
@@ -665,7 +649,7 @@ impl Render for MainShell {
                     .child(div().flex_1().min_h_0().overflow_hidden().child(active_view))
                     .with_animation(
                         ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
-                        Animation::new(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS))
+                        Animation::new(PAGE_SLIDE_DURATION)
                             .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                         move |el, delta| {
                             el.opacity(0.2 + 0.8 * delta)
@@ -1327,6 +1311,54 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn sidebar_width_clips_navigation_labels(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx);
+        let measure = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.find("app-sidebar").bounds().size.width,
+                    window.find("sidebar-label-Home").bounds(),
+                    window.try_find("sidebar-cycle-theme").is_some(),
+                )
+            })
+            .unwrap()
+        };
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.click("sidebar-collapse-btn", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+
+        let (expanded_width, expanded_label, _) = measure(cx);
+        toggle(cx);
+        let (start_width, start_label, _) = measure(cx);
+        assert_eq!(start_width, expanded_width);
+        assert_eq!(start_label, expanded_label);
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let (mid_width, mid_label, palette_visible) = measure(cx);
+        assert!(mid_width > px(68.) && mid_width < expanded_width);
+        assert!(mid_label.size.width > px(0.) && mid_label.size.width < expanded_label.size.width);
+        assert_eq!(mid_label.origin, expanded_label.origin);
+        assert!(!palette_visible);
+
+        cx.executor().advance_clock(Duration::from_millis(300));
+        let (collapsed_width, collapsed_label, palette_visible) = measure(cx);
+        assert_eq!(collapsed_width, px(68.));
+        assert_eq!(collapsed_label.size.width, px(0.));
+        assert!(palette_visible);
+
+        toggle(cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let (reopening_width, reopening_label, _) = measure(cx);
+        assert!(reopening_width > collapsed_width && reopening_width < expanded_width);
+        assert!(reopening_label.size.width > px(0.));
+    }
+
+    #[gpui_kit::test]
     fn home_paste_button_stays_in_place_on_open(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx);
         let paste_bounds = |window: &Window| window.find("paste-url-hero").bounds();
@@ -1337,7 +1369,7 @@ mod ui_tests {
             })
             .unwrap();
 
-        cx.executor().advance_clock(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS));
+        cx.executor().advance_clock(PAGE_SLIDE_DURATION);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(paste_bounds(window), initial, "Paste moved after startup");
