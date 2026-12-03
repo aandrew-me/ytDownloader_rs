@@ -1,6 +1,6 @@
 name = "ytDownloader-rs"
 product-name = "YTDownloader RS"
-version = "0.1.0"
+version = "0.2.0"
 identifier = "io.github.aandrew-me.ytdn"
 description = "Download videos and audios from YouTube and many other sites"
 homepage = "https://ytdn.netlify.app"
