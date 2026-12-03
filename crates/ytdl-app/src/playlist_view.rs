@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
@@ -117,11 +118,27 @@ const VIDEO_QUALITIES: &[(&str, &str)] = &[
     ("4320", "4320p (8K)"),
 ];
 
-const SELECTIVE_QUALITY_CYCLE: &[&str] = &[
-    "best", "4320", "2160", "1440", "1080", "720", "480", "360", "worst",
+const SELECTIVE_MEDIA_KINDS: &[(&str, &str)] = &[("video", "Video"), ("audio", "Audio")];
+const SELECTIVE_VIDEO_FORMATS: &[(&str, &str)] = &[
+    ("auto", "Auto"),
+    ("mp4", "MP4"),
+    ("mkv", "MKV"),
+    ("webm", "WebM"),
 ];
-const SELECTIVE_VIDEO_FMT_CYCLE: &[&str] = &["auto", "mp4", "mkv", "webm"];
-const SELECTIVE_AUDIO_EXT_CYCLE: &[&str] = &["mp3", "m4a", "opus", "wav", "flac", "alac"];
+const SELECTIVE_AUDIO_FORMATS: &[(&str, &str)] = &[
+    ("mp3", "MP3"),
+    ("m4a", "M4A"),
+    ("opus", "Opus"),
+    ("wav", "WAV"),
+    ("flac", "FLAC"),
+    ("alac", "ALAC"),
+];
+
+impl SelectiveRow {
+    fn height(&self) -> Pixels {
+        px(if self.show_progress { 134. } else { 98. })
+    }
+}
 
 pub struct PlaylistView {
     state: Entity<AppState>,
@@ -230,11 +247,6 @@ fn mix_hex(a: u32, b: u32, weight_a: f32) -> Hsla {
     rgb((mix(16) << 16) | (mix(8) << 8) | mix(0)).into()
 }
 
-fn cycle_value(list: &[&str], current: &str) -> String {
-    let pos = list.iter().position(|v| *v == current).unwrap_or(0);
-    list[(pos + 1) % list.len()].to_string()
-}
-
 fn truncate_middle(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars || max_chars < 6 {
@@ -313,25 +325,19 @@ impl PlaylistView {
 
         let bulk_quality = make_select(quality_opts, &pref_q, window, cx);
         let bulk_format = make_select(
-            vec![
-                opt("auto", "Auto"),
-                opt("mp4", "MP4"),
-                opt("mkv", "MKV"),
-                opt("webm", "WebM"),
-            ],
+            SELECTIVE_VIDEO_FORMATS
+                .iter()
+                .map(|&(value, title)| opt(value, title))
+                .collect(),
             "auto",
             window,
             cx,
         );
         let bulk_audio_ext = make_select(
-            vec![
-                opt("mp3", "MP3"),
-                opt("m4a", "M4A"),
-                opt("opus", "Opus"),
-                opt("wav", "WAV"),
-                opt("flac", "FLAC"),
-                opt("alac", "ALAC"),
-            ],
+            SELECTIVE_AUDIO_FORMATS
+                .iter()
+                .map(|&(value, title)| opt(value, title))
+                .collect(),
             &pref_audio,
             window,
             cx,
@@ -455,7 +461,7 @@ impl PlaylistView {
         self.selective_item_sizes = Rc::new(
             self.selective_entries
                 .iter()
-                .map(|row| size(px(0.), px(if row.show_progress { 118. } else { 82. })))
+                .map(|row| size(px(0.), row.height()))
                 .collect(),
         );
     }
@@ -2245,17 +2251,64 @@ impl PlaylistView {
         } else {
             muted
         };
-        let row_height = if row.show_progress { 118. } else { 82. };
+        let dropdown = |id: &'static str,
+                        value: &str,
+                        options: &'static [(&'static str, &'static str)],
+                        apply: fn(&mut SelectiveRow, &str)| {
+            let label = options
+                .iter()
+                .find(|&&(key, _)| key == value)
+                .map_or_else(|| value.to_owned(), |&(_, title)| title.to_owned());
+            let value = value.to_owned();
+            let view = cx.weak_entity();
+            div().flex_1().min_w_0().child(
+                Button::new((id, idx))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(26.))
+                    .pl_3()
+                    .pr_1()
+                    .rounded(px(6.))
+                    .ghost()
+                    .bg(box_toggle)
+                    .with_size(Size::Small)
+                    .label(label)
+                    .dropdown_caret(true)
+                    .disabled(self.selective_is_downloading)
+                    .when(self.selective_is_downloading, |button| button.opacity(0.65))
+                    .when(!self.selective_is_downloading, |button| {
+                        button.cursor_pointer()
+                    })
+                    .dropdown_menu(move |menu, _, _| {
+                        options.iter().fold(menu, |menu, &(key, title)| {
+                            let view = view.clone();
+                            menu.item(PopupMenuItem::new(title).checked(key == value).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        if !view.selective_is_downloading
+                                            && let Some(row) = view.selective_entries.get_mut(idx)
+                                        {
+                                            apply(row, key);
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ))
+                        })
+                    }),
+            )
+        };
 
         h_flex()
             .id(("sel-row", idx))
             .test_support()
             .w_full()
-            .h(px(row_height))
-            .p_3()
-            .gap_3()
+            .h(row.height())
+            .px_6()
+            .py_3()
+            .gap_4()
             .items_center()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
             .border_color(if row.selected {
                 border
@@ -2269,6 +2322,10 @@ impl PlaylistView {
             })
             .child(
                 Checkbox::new(("sel-cb", idx))
+                    .with_size(Size::Large)
+                    .mr_2()
+                    .flex_shrink_0()
+                    .accessibility_label(row.entry.title.clone())
                     .cursor_pointer()
                     .checked(row.selected)
                     .on_click(cx.listener(move |this, val: &bool, _, cx| {
@@ -2280,13 +2337,29 @@ impl PlaylistView {
             )
             .child(
                 div()
-                    .w(px(96.))
-                    .h(px(54.))
+                    .w(px(120.))
+                    .h(px(68.))
                     .flex_shrink_0()
+                    .relative()
                     .overflow_hidden()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .bg(box_toggle)
-                    .child(thumbnail_img(&row.entry.thumbnail)),
+                    .child(thumbnail_img(&row.entry.thumbnail))
+                    .when(!row.entry.duration_str.is_empty(), |tile| {
+                        tile.child(
+                            div()
+                                .absolute()
+                                .bottom(px(4.))
+                                .right(px(4.))
+                                .px_1()
+                                .rounded(px(4.))
+                                .bg(gpui_kit::black().opacity(0.78))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(gpui_kit::white())
+                                .child(row.entry.duration_str.clone()),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -2294,30 +2367,12 @@ impl PlaylistView {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        h_flex()
+                        div()
                             .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .child(format!("{}. {}", row.entry.index, row.entry.title)),
-                            )
-                            .when(!row.entry.duration_str.is_empty(), |r| {
-                                r.child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(4.))
-                                        .bg(box_toggle)
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(row.entry.duration_str.clone()),
-                                )
-                            }),
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .child(format!("{}. {}", row.entry.index, row.entry.title)),
                     )
                     .when(!row.entry.channel.is_empty(), |col| {
                         col.child(
@@ -2328,6 +2383,48 @@ impl PlaylistView {
                                 .child(row.entry.channel.clone()),
                         )
                     })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .max_w(px(556.))
+                            .mt_1()
+                            .gap_2()
+                            .child(dropdown(
+                                "sel-kind",
+                                if row.is_video { "video" } else { "audio" },
+                                SELECTIVE_MEDIA_KINDS,
+                                |row, key| row.is_video = key == "video",
+                            ))
+                            .when(row.is_video, |actions| {
+                                actions
+                                    .child(dropdown(
+                                        "sel-qual",
+                                        &row.quality,
+                                        VIDEO_QUALITIES,
+                                        |row, key| {
+                                            row.quality = key.to_owned();
+                                        },
+                                    ))
+                                    .child(dropdown(
+                                        "sel-fmt",
+                                        &row.format,
+                                        SELECTIVE_VIDEO_FORMATS,
+                                        |row, key| {
+                                            row.format = key.to_owned();
+                                        },
+                                    ))
+                            })
+                            .when(!row.is_video, |actions| {
+                                actions.child(dropdown(
+                                    "sel-aext",
+                                    &row.audio_ext,
+                                    SELECTIVE_AUDIO_FORMATS,
+                                    |row, key| {
+                                        row.audio_ext = key.to_owned();
+                                    },
+                                ))
+                            }),
+                    )
                     .when(row.show_progress, |col| {
                         col.child(
                             v_flex()
@@ -2342,89 +2439,6 @@ impl PlaylistView {
                                         .text_color(status_color)
                                         .child(row.status_text.clone()),
                                 ),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .child(
-                        Button::new(("sel-kind", idx))
-                            .cursor_pointer()
-                            .outline()
-                            .with_size(Size::XSmall)
-                            .label(if row.is_video { "Video" } else { "Audio" })
-                            .when(self.selective_is_downloading, |control| {
-                                control.disabled(true).cursor_default()
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(item) = this.selective_entries.get_mut(idx) {
-                                    item.is_video = !item.is_video;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(row.is_video, |actions| {
-                        actions
-                            .child(
-                                Button::new(("sel-qual", idx))
-                                    .cursor_pointer()
-                                    .outline()
-                                    .with_size(Size::XSmall)
-                                    .label(if row.quality == "best" || row.quality == "worst" {
-                                        row.quality.clone()
-                                    } else {
-                                        format!("{}p", row.quality)
-                                    })
-                                    .when(self.selective_is_downloading, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(item) = this.selective_entries.get_mut(idx) {
-                                            item.quality =
-                                                cycle_value(SELECTIVE_QUALITY_CYCLE, &item.quality);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new(("sel-fmt", idx))
-                                    .cursor_pointer()
-                                    .outline()
-                                    .with_size(Size::XSmall)
-                                    .label(row.format.to_ascii_uppercase())
-                                    .when(self.selective_is_downloading, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(item) = this.selective_entries.get_mut(idx) {
-                                            item.format = cycle_value(
-                                                SELECTIVE_VIDEO_FMT_CYCLE,
-                                                &item.format,
-                                            );
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                    })
-                    .when(!row.is_video, |actions| {
-                        actions.child(
-                            Button::new(("sel-aext", idx))
-                                .cursor_pointer()
-                                .outline()
-                                .with_size(Size::XSmall)
-                                .label(row.audio_ext.to_ascii_uppercase())
-                                .when(self.selective_is_downloading, |control| {
-                                    control.disabled(true).cursor_default()
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(item) = this.selective_entries.get_mut(idx) {
-                                        item.audio_ext =
-                                            cycle_value(SELECTIVE_AUDIO_EXT_CYCLE, &item.audio_ext);
-                                    }
-                                    cx.notify();
-                                })),
                         )
                     }),
             )

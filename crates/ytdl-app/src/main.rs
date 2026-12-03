@@ -1695,6 +1695,23 @@ mod ui_tests {
                 window.try_find(("sel-row", 499usize)).is_none(),
                 "virtual list should not materialize off-screen tail rows"
             );
+            let kind = window.find(("sel-kind", 0usize)).bounds();
+            let quality = window.find(("sel-qual", 0usize)).bounds();
+            let format = window.find(("sel-fmt", 0usize)).bounds();
+            assert_eq!(kind.top(), quality.top());
+            assert_eq!(quality.top(), format.top());
+            assert!(kind.right() < quality.left() && quality.right() < format.left());
+            assert!(format.right() <= window.find(("sel-row", 0usize)).bounds().right());
+
+            window.click(("sel-kind", 0usize), cx);
+            for key in ["down", "down", "enter"] {
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                window.render_frame(cx);
+            }
+            assert!(window.try_find(("sel-aext", 0usize)).is_some());
+            assert!(window.try_find(("sel-qual", 0usize)).is_none());
+            assert!(window.try_find(("sel-qual", 1usize)).is_some());
+
             let before = window.find(("sel-row", 2usize)).bounds().top();
             window.scroll(
                 "sel-list-container",
