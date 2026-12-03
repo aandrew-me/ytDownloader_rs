@@ -310,6 +310,8 @@ enum MediaTab {
     Audio,
 }
 
+const MEDIA_TAB_TRANSITION: Duration = Duration::from_millis(220);
+
 impl MediaTab {
     fn from_config(value: &str) -> Self {
         if value.eq_ignore_ascii_case("audio") {
@@ -412,6 +414,9 @@ pub struct HomeView {
     mode: HomeMode,
     mode_anim_epoch: u64,
     active_tab: MediaTab,
+    media_tab_motion: Option<(Instant, Pixels)>,
+    // Displayed and natural content heights from the last layout.
+    media_content_heights: Rc<Cell<(Pixels, Pixels)>>,
     preset_is_video: bool,
 
     // Inputs & selectors
@@ -636,6 +641,8 @@ impl HomeView {
             mode: HomeMode::Single,
             mode_anim_epoch: 0,
             active_tab: MediaTab::from_config(&cfg.default_window),
+            media_tab_motion: None,
+            media_content_heights: Rc::new(Cell::new((px(0.), px(0.)))),
             preset_is_video: true,
             last_url: String::new(),
             batch_input,
@@ -696,6 +703,14 @@ impl HomeView {
             st.config.default_window = tab.as_config_str().to_string();
             st.save();
         });
+        self.media_tab_motion = if cx.reduce_motion() {
+            None
+        } else {
+            let (displayed_height, _) = self.media_content_heights.get();
+            self.media_content_heights
+                .set((displayed_height, displayed_height));
+            Some((cx.background_executor().now(), displayed_height))
+        };
         cx.notify();
     }
 
@@ -901,6 +916,7 @@ impl HomeView {
         self.subtitle_options = sub_opts;
 
         self.loaded_meta = Some(meta);
+        self.media_tab_motion = None;
         self.meta_closing = false;
         self.meta_anim_epoch = self.meta_anim_epoch.wrapping_add(1);
         self.rebuild_format_selectors(window, cx);
@@ -2431,8 +2447,34 @@ impl HomeView {
         &self,
         meta: &VideoMetadata,
         palette: &ThemePalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_video = self.active_tab == MediaTab::Video;
+        let audio_progress = transition(
+            "home-media-tab",
+            if is_video { 0. } else { 1. },
+            Transition::new(MEDIA_TAB_TRANSITION).easing(Easing::EaseInOut),
+            window,
+            cx,
+        );
+        let motion = self.media_tab_motion.and_then(|(started_at, from_height)| {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(started_at);
+            if cx.reduce_motion() || elapsed >= MEDIA_TAB_TRANSITION {
+                return None;
+            }
+            window.request_animation_frame();
+            let elapsed_fraction = elapsed.as_secs_f32() / MEDIA_TAB_TRANSITION.as_secs_f32();
+            let progress = Easing::EaseInOut.sample(elapsed_fraction);
+            let (_, target_height) = self.media_content_heights.get();
+            Some((
+                from_height + (target_height - from_height) * progress,
+                progress,
+            ))
+        });
         let st = self.state.read(cx);
         let tr = &st.translations;
 
@@ -2447,7 +2489,6 @@ impl HomeView {
         let fg = hsla(palette.text);
         let meta_closing = self.meta_closing;
 
-        let is_video = self.active_tab == MediaTab::Video;
         let (download_id, options_id, has_formats) = if is_video {
             (
                 "video-download-btn",
@@ -2462,7 +2503,7 @@ impl HomeView {
             )
         };
 
-        v_flex()
+        let panel = v_flex()
             .id("home-media-panel")
             .test_support()
             .relative()
@@ -2520,7 +2561,7 @@ impl HomeView {
                         "video-toggle-card",
                         tr_or(tr, "video", "Video"),
                         AppIcon::Video,
-                        self.active_tab == MediaTab::Video,
+                        1. - audio_progress,
                         box_toggle,
                         box_toggle_on,
                         border,
@@ -2533,7 +2574,7 @@ impl HomeView {
                         "audio-toggle-card",
                         tr_or(tr, "audio", "Audio"),
                         AppIcon::Music,
-                        self.active_tab == MediaTab::Audio,
+                        audio_progress,
                         box_toggle,
                         box_toggle_on,
                         border,
@@ -2570,7 +2611,11 @@ impl HomeView {
                                 .text_center(),
                         ),
                     ),
-            )
+            );
+        let content = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_4()
             .when(is_video, |panel| {
                 panel.child(
                     v_flex()
@@ -2744,7 +2789,26 @@ impl HomeView {
                                 })),
                         ),
                 )
-            })
+            });
+
+        let heights = self.media_content_heights.clone();
+        panel
+            .child(
+                v_flex()
+                    .w_full()
+                    .when_some(motion, |el, (height, _)| el.h(height).overflow_hidden())
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(content) = bounds.first() {
+                            let natural = content.size.height;
+                            heights.set((motion.map_or(natural, |(height, _)| height), natural));
+                        }
+                    })
+                    .child(
+                        content.when_some(motion, |el, (_, progress)| {
+                            el.opacity(0.3 + 0.7 * progress)
+                        }),
+                    ),
+            )
             .with_animation(
                 ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
                 Animation::new(Duration::from_millis(220))
@@ -4146,7 +4210,7 @@ impl Render for HomeView {
                             div()
                                 .w_full()
                                 .px_3()
-                                .child(self.render_video_panel(&meta, palette, cx)),
+                                .child(self.render_video_panel(&meta, palette, window, cx)),
                         )
                     })
                     .child(self.render_downloads(palette, window, cx)),
@@ -4246,7 +4310,7 @@ fn media_toggle_card(
     id: &'static str,
     label: String,
     icon: AppIcon,
-    active: bool,
+    active_progress: f32,
     inactive_bg: Hsla,
     active_bg: Hsla,
     border: Hsla,
@@ -4262,8 +4326,8 @@ fn media_toggle_card(
         .px_4()
         .rounded(px(10.))
         .border_1()
-        .border_color(if active { gpui_kit::transparent_black() } else { border })
-        .bg(if active { active_bg } else { inactive_bg })
+        .border_color(border.opacity(1. - active_progress))
+        .bg(inactive_bg.blend(active_bg.opacity(active_progress)))
         .hover(|s| s.opacity(0.92))
         .on_click(on_click)
         .child(
@@ -4487,6 +4551,61 @@ mod tests {
         executor.advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
         cx.update(|_, cx| assert!(home.read(cx).paste_key_until.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn media_tab_switch_eases_panel_height_in_both_directions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            let mut home = HomeView::new(state, window, cx);
+            home.active_tab = MediaTab::Video;
+            home.apply_loaded_metadata(VideoMetadata::default(), window, cx);
+            home
+        });
+        cx.simulate_resize(gpui_kit::size(px(700.), px(900.)));
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.executor().advance_clock(MEDIA_TAB_TRANSITION);
+
+        let video_height = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let height = window.find("home-media-panel").bounds().size.height;
+            window.click("audio-toggle-card", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("home-media-panel").bounds().size.height, height);
+            assert!(window.try_find("video-download-btn").is_none());
+            height
+        });
+
+        cx.executor().advance_clock(MEDIA_TAB_TRANSITION / 2);
+        let middle_height = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let height = window.find("home-media-panel").bounds().size.height;
+            assert_ne!(height, video_height);
+            window.click("video-toggle-card", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("home-media-panel").bounds().size.height, height);
+            assert!(window.try_find("audio-download-btn").is_none());
+            height
+        });
+
+        cx.executor().advance_clock(MEDIA_TAB_TRANSITION / 2);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let height = window.find("home-media-panel").bounds().size.height;
+            assert!((height - video_height).abs() < (middle_height - video_height).abs());
+        });
+        cx.executor().advance_clock(MEDIA_TAB_TRANSITION / 2);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("home-media-panel").bounds().size.height,
+                video_height
+            );
+        });
     }
 
     #[gpui_kit::test]
