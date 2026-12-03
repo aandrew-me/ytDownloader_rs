@@ -1,16 +1,16 @@
 //! YouTube Search view (`html/index.html` `#view-search` & `src/renderer.js` `searchYoutube` equivalent).
 
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex,
-};
+use gpui_kit::component::{Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, relative, rems, rgb, svg,
 };
 use ytdl_core::i18n::Translations;
 use ytdl_core::logs::LogLevel;
@@ -52,14 +52,22 @@ impl SearchView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = {
             let st = state.read(cx);
-            tr_or(&st.translations, "searchPlaceholder", "Search on YouTube...").to_string()
+            tr_or(
+                &st.translations,
+                "searchPlaceholder",
+                "Search on YouTube...",
+            )
+            .to_string()
         };
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let sub = cx.subscribe_in(&query_input, window, |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.run_search(cx);
-            }
-        });
+        let sub = cx.subscribe_in(
+            &query_input,
+            window,
+            |this, _, ev: &InputEvent, _, cx| match ev {
+                InputEvent::PressEnter { .. } => this.run_search(cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
 
         Self {
             state,
@@ -96,7 +104,13 @@ impl SearchView {
         let logs = st.logs.clone();
 
         let task = cx.background_executor().spawn(async move {
-            search_youtube(&binaries, &query, proxy.as_deref(), &cookie_args, Some(&logs))
+            search_youtube(
+                &binaries,
+                &query,
+                proxy.as_deref(),
+                &cookie_args,
+                Some(&logs),
+            )
         });
 
         cx.spawn(async move |this, cx| {
@@ -107,7 +121,10 @@ impl SearchView {
                     Ok(items) => view.results = items,
                     Err(err) => {
                         let msg = err.to_string();
-                        view.state.read(cx).logs.push(LogLevel::Error, "search", &msg);
+                        view.state
+                            .read(cx)
+                            .logs
+                            .push(LogLevel::Error, "search", &msg);
                         view.error_message = Some(msg);
                     }
                 }
@@ -272,12 +289,13 @@ impl SearchView {
 }
 
 impl Render for SearchView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, searching_label, no_results_label) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (palette, search_label, searching_label, no_results_label) = {
             let st = self.state.read(cx);
             let tr = &st.translations;
             (
                 *palette_for(&st.config.theme),
+                tr_or(tr, "youtubeSearch", "YouTube Search").to_string(),
                 tr_or(tr, "searching", "Searching...").to_string(),
                 tr_or(tr, "noResultsFound", "No results found").to_string(),
             )
@@ -289,6 +307,14 @@ impl Render for SearchView {
         let muted = fg.opacity(0.68);
         let green = hsla(palette.green_btn);
         let red = hsla(palette.red_btn);
+        let blue = hsla(palette.blue_btn);
+        let blue_bottom = hsla(palette.blue_btn_bottom);
+        let border: Hsla = rgb(palette.box_separation)
+            .blend(rgb(palette.blue_btn).opacity(0.20))
+            .into();
+        let query = self.query_input.read(cx);
+        let focused = query.focus_handle(cx).is_focused(window);
+        let empty = query.value().is_empty();
 
         let mut cards = Vec::with_capacity(self.results.len());
         for (idx, item) in self.results.iter().enumerate() {
@@ -299,10 +325,107 @@ impl Render for SearchView {
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .p_5()
-            .gap_4()
+            .px_5()
+            .pt(px(64.))
+            .pb_5()
+            .gap(px(40.))
             .bg(bg)
             .text_color(fg)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(1224.))
+                    .px_3()
+                    .mx_auto()
+                    .flex_shrink_0()
+                    .child(
+                        v_flex().w(relative(0.8)).max_w(px(650.)).mx_auto().child(
+                            h_flex_dir(cx)
+                                // The original's 80% width excludes its 2 px border.
+                                .mx(px(-2.))
+                                .h(px(64.))
+                                .px(px(2.))
+                                .items_center()
+                                .rounded(px(999.))
+                                .border_2()
+                                .border_color(if focused { blue } else { border })
+                                .bg(box_main)
+                                .shadow(vec![
+                                    BoxShadow::new(
+                                        px(0.),
+                                        px(0.),
+                                        blue.opacity(if focused { 0.18 } else { 0.08 }),
+                                    )
+                                    .blur_radius(px(if focused { 30. } else { 20. })),
+                                    BoxShadow::new(
+                                        px(0.),
+                                        px(0.),
+                                        blue.opacity(if focused { 0.08 } else { 0.05 }),
+                                    )
+                                    .blur_radius(px(if focused { 20. } else { 15. }))
+                                    .inset(),
+                                ])
+                                .child(
+                                    BaseButton::new("yt-search-submit")
+                                        .accessibility_label(search_label)
+                                        .size(px(56.))
+                                        .flex_shrink_0()
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(blue_bottom)
+                                        .shadow(vec![
+                                            BoxShadow::new(px(0.), px(0.), blue.opacity(0.40))
+                                                .blur_radius(px(20.)),
+                                            BoxShadow::new(px(-18.), px(8.), blue.opacity(0.18))
+                                                .blur_radius(px(65.))
+                                                .spread_radius(px(16.)),
+                                            BoxShadow::new(px(0.), px(0.), white().opacity(0.15))
+                                                .blur_radius(px(12.))
+                                                .inset(),
+                                        ])
+                                        .cursor_pointer()
+                                        .hover(|style| {
+                                            style.bg(blue_bottom.blend(white().opacity(0.1)))
+                                        })
+                                        .active(|style| style.opacity(0.95))
+                                        .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
+                                        .child(
+                                            svg()
+                                                .absolute()
+                                                .inset_0()
+                                                .size_full()
+                                                .path("svg/search-button-highlight.svg")
+                                                .text_color(blue),
+                                        )
+                                        .child(
+                                            svg()
+                                                .size(px(24.))
+                                                .path("svg/search-submit.svg")
+                                                .text_color(white()),
+                                        ),
+                                )
+                                .child(
+                                    div().h_full().flex_1().min_w_0().child(
+                                        Input::new(&self.query_input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false)
+                                            .size_full()
+                                            .px(px(20.))
+                                            .py_0()
+                                            .font_family("Inter")
+                                            .font_normal()
+                                            .text_size(rems(1.3))
+                                            // The component uses the theme's 68% muted text.
+                                            .when(empty, |input| input.opacity(0.45 / 0.68)),
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
             .child(
                 v_flex()
                     .w_full()
@@ -311,46 +434,6 @@ impl Render for SearchView {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .max_w(px(650.))
-                            .mx_auto()
-                            .mt(px(16.))
-                            .h(px(64.))
-                            .px(px(4.))
-                            .items_center()
-                            .gap_2()
-                            .rounded(px(999.))
-                            .border_2()
-                            .border_color(hsla(palette.blue_btn).opacity(0.32))
-                            .bg(box_main)
-                            .child(
-                                div()
-                                    .id("yt-search-submit")
-                                    .w(px(56.))
-                                    .h(px(56.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(999.))
-                                    .bg(hsla(palette.blue_btn))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
-                                    .child(Icon::new(IconName::Search).size(px(24.)).text_color(white())),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.query_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .focus_bordered(false)
-                                        .h(px(60.))
-                                        .text_size(px(20.)),
-                                ),
-                            ),
-                    )
                     .when_some(self.toast.as_ref(), |col, msg| {
                         col.child(
                             h_flex_dir(cx)
@@ -415,41 +498,26 @@ impl Render for SearchView {
                                         ),
                                 )
                             })
-                            .when(!self.is_searching && self.results.is_empty(), |list| {
-                                list.items_center().justify_center().child(
-                                    v_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .py_10()
-                                        .text_color(muted)
-                                        .when(!self.has_searched, |col| {
-                                            col.text_color(muted.opacity(0.5))
-                                        })
-                                        .child(Icon::new(LucideIcon::Search).size(px(44.)))
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(if self.has_searched {
-                                                    fg
-                                                } else {
-                                                    fg.opacity(0.68)
-                                                })
-                                                .child(if self.has_searched {
-                                                    no_results_label
-                                                } else {
-                                                    "Search YouTube".to_string()
-                                                }),
-                                        )
-                                        .when(!self.has_searched, |col| {
-                                            col.child(
+                            .when(
+                                self.has_searched && !self.is_searching && self.results.is_empty(),
+                                |list| {
+                                    list.items_center().justify_center().child(
+                                        v_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .py_10()
+                                            .text_color(muted)
+                                            .child(Icon::new(LucideIcon::Search).size(px(44.)))
+                                            .child(
                                                 div()
-                                                    .text_xs()
-                                                    .child("Type keywords and press Enter or click Search."),
-                                            )
-                                        }),
-                                )
-                            })
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(fg)
+                                                    .child(no_results_label),
+                                            ),
+                                    )
+                                },
+                            )
                             .children(cards),
                     ),
             )

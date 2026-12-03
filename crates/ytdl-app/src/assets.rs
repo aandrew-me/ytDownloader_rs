@@ -105,6 +105,14 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     ("images/close.png", include_bytes!("../assets/images/close.png")),
     ("images/external-link.png", include_bytes!("../assets/images/external-link.png")),
     ("images/up-arrow.png", include_bytes!("../assets/images/up-arrow.png")),
+    (
+        "svg/search-button-highlight.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56"><defs><radialGradient id="highlight" cx="30%" cy="30%" r="99%"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient></defs><circle cx="28" cy="28" r="28" fill="url(#highlight)"/></svg>"#,
+    ),
+    (
+        "svg/search-submit.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"#,
+    ),
     // Original inline SVGs from html/index.html
     (
         "svg/nav-home.svg",
