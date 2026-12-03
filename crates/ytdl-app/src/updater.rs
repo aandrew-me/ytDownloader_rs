@@ -3,12 +3,19 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cargo_packager_updater::{Update, UpdateFormat};
-use gpui_kit::{App, Entity};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::{
+    App, Entity, InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _, px,
+};
 use tempfile::TempDir;
 use ytdl_core::config::acquire_single_instance_lock;
 use ytdl_core::updater::{self, Offer};
 
-use crate::app_state::{AppState, AppStateEvent};
+use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
+use crate::smooth_scroll::SmoothScrollElement as _;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn public_key() -> Option<&'static str> {
@@ -82,19 +89,129 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
                     Ok(None) => Status::UpToDate,
                     Err(error) => Status::Error(error),
                 };
-                if cfg!(target_os = "macos")
-                    && let Status::Available(offer) = &state.app_update
-                {
-                    cx.emit(AppStateEvent::ShowManualAppUpdate {
-                        version: offer.release.version.to_string(),
-                        url: offer.release.url(),
-                    });
+                if matches!(state.app_update, Status::Available(_)) {
+                    cx.emit(AppStateEvent::ShowAppUpdate);
                 }
                 cx.notify();
             }
         });
     })
     .detach();
+}
+
+pub fn show_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+    let state = state.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let st = state.read(cx);
+        let tr = &st.translations;
+        let status = &st.app_update;
+        let offer = status.offer();
+        let mut title = tr.t("updateAvailable").to_owned();
+        if let Some(offer) = offer {
+            title.push_str(&format!(" · v{}", offer.release.version));
+        }
+        let notes = offer
+            .and_then(|offer| offer.release.notes.as_deref())
+            .map(str::trim)
+            .filter(|notes| !notes.is_empty())
+            .unwrap_or_else(|| tr.t("noDetailsAvailable"));
+        let theme = cx.theme();
+        let mut body = v_flex().gap_3().text_sm().whitespace_normal();
+        if offer.is_some() {
+            body = body.child(
+                v_flex()
+                    .gap_2()
+                    .child(tr.t("releaseNotes").to_owned())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .max_h(window.viewport_size().height / 2.5)
+                            .rounded_md()
+                            .bg(theme.muted)
+                            .p_3()
+                            .smooth_y_scrollbar()
+                            .child(notes.to_owned()),
+                    ),
+            );
+        }
+
+        let action = match status {
+            Status::Available(offer) if offer.can_install() => {
+                let state = state.clone();
+                Some(
+                    Button::new("app-update-download")
+                        .label(tr.t("appDownloadUpdate").to_owned())
+                        .on_click(move |_, _, cx| download(&state, cx)),
+                )
+            }
+            Status::Available(offer) => {
+                let url = offer.release.url();
+                Some(
+                    Button::new("app-update-github")
+                        .label(tr.t("downloadInBrowser").to_owned())
+                        .on_click(move |_, window, cx| {
+                            cx.open_url(&url);
+                            window.close_dialog(cx);
+                        }),
+                )
+            }
+            Status::Downloading(_, percent) => {
+                let label = tr.t("downloadingUpdate");
+                body = body.child(format!("{label} · {percent}%")).child(
+                    Progress::new("app-update-progress")
+                        .value(f32::from(*percent))
+                        .accessibility_label(label.to_owned()),
+                );
+                None
+            }
+            Status::Ready(..) => {
+                body = body.child(tr.t("updateDownloadedReady").to_owned());
+                let state = state.clone();
+                Some(
+                    Button::new("app-update-install")
+                        .label(tr.t("restartAndInstall").to_owned())
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |_, cx| cx.emit(AppStateEvent::InstallAppUpdate));
+                        }),
+                )
+            }
+            Status::Error(error) => {
+                body = body.child(
+                    div()
+                        .id("app-update-error")
+                        .test_support()
+                        .text_color(theme.danger)
+                        .child(format!("{} ({error})", tr.t("appUpdateFailed"))),
+                );
+                None
+            }
+            _ => None,
+        };
+        dialog
+            .title(title)
+            .centered()
+            .w(px(560.))
+            .child(body)
+            .footer(
+                h_flex_dir(cx)
+                    .justify_end()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div().id("app-update-later").test_support().child(
+                            Button::new("app-update-later-button")
+                                .outline()
+                                .cursor_pointer()
+                                .label(tr.t("later").to_owned())
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                    )
+                    .when_some(action, |footer, action| {
+                        footer.child(action.primary().cursor_pointer())
+                    }),
+            )
+    });
 }
 
 pub fn download(state: &Entity<AppState>, cx: &mut App) {
@@ -282,7 +399,7 @@ fn install(
             return Err("The temporary directory is incompatible with the NSIS updater".into());
         }
         update.config.windows = Some(cargo_packager_updater::WindowsConfig {
-            installer_args: Some(vec!["/R".into()]),
+            install_mode: Some(cargo_packager_updater::WindowsUpdateInstallMode::Quiet),
             ..Default::default()
         });
         update.install(bytes).map_err(|e| e.to_string())

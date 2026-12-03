@@ -657,10 +657,7 @@ impl Render for MainShell {
                             div().px_3().pt_2().child(
                                 Button::new("shell-app-update").cursor_pointer().link().with_size(Size::Small).label(label)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.switch_page(NavPage::Preferences, window, cx);
-                                        this.preferences(window, cx).update(cx, |prefs, cx| {
-                                            prefs.show_updates(window, cx);
-                                        });
+                                        updater::show_dialog(&this.state, window, cx);
                                     })),
                             ),
                         )
@@ -1194,11 +1191,19 @@ fn main() {
                 sync_hotkey_with_state(&rt_sync, Some(*paused), cx);
             }
             AppStateEvent::InstallAppUpdate => install_app_update(&rt_sync, cx),
-            AppStateEvent::ShowManualAppUpdate { version, url } => {
+            AppStateEvent::ShowAppUpdate => {
                 let active = rt_sync.active_window.borrow().clone();
                 if let Some(active) = active {
                     let _ = active.handle.update(cx, |_, window, cx| {
-                        show_manual_app_update(&rt_sync.state, version, url.clone(), window, cx);
+                        if cfg!(target_os = "macos") {
+                            if let Some(offer) = rt_sync.state.read(cx).app_update.offer() {
+                                let version = offer.release.version.to_string();
+                                let url = offer.release.url();
+                                show_manual_app_update(&rt_sync.state, &version, url, window, cx);
+                            }
+                        } else {
+                            updater::show_dialog(&rt_sync.state, window, cx);
+                        }
                     });
                 }
             }
@@ -1267,6 +1272,30 @@ mod ui_tests {
             .expect("open test MainShell window");
             (win.downcast::<Root>().expect("Root window"), shell)
         })
+    }
+
+    #[gpui_kit::test]
+    fn app_update_dialog_reflects_download_errors_and_can_be_dismissed(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = shell.read(cx).state.clone();
+            updater::show_dialog(&state, window, cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find("app-update-error").is_none());
+
+            state.update(cx, |state, cx| {
+                state.app_update = updater::Status::Error("Download interrupted".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("app-update-error").is_some());
+
+            window.click("app-update-later", cx);
+            assert!(!window.has_active_dialog(cx));
+            assert_eq!(shell.read(cx).active_page, NavPage::Home);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

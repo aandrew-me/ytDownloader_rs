@@ -1048,14 +1048,6 @@ impl PrefsView {
         cx.notify();
     }
 
-    pub fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_tab = PrefsTab::General;
-        self.search_query.clear();
-        self.search_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        cx.notify();
-    }
-
     fn app_update_row(&self, tr: &Translations, cx: &mut Context<Self>) -> gpui_kit::Div {
         let st = self.state.read(cx);
         let status = &st.app_update;
@@ -3545,7 +3537,7 @@ mod tests {
                     AppStateEvent::SetHotkeyPaused(true) => "pause",
                     AppStateEvent::SetHotkeyPaused(false) => "unpause",
                     AppStateEvent::InstallAppUpdate => "install-update",
-                    AppStateEvent::ShowManualAppUpdate { .. } => "manual-update",
+                    AppStateEvent::ShowAppUpdate => "show-update",
                 };
                 events_sub.borrow_mut().push(tag);
             })

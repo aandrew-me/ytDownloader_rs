@@ -74,7 +74,7 @@ pub enum AppStateEvent {
     SyncHotkey,
     SetHotkeyPaused(bool),
     InstallAppUpdate,
-    ShowManualAppUpdate { version: String, url: String },
+    ShowAppUpdate,
 }
 
 impl EventEmitter<AppStateEvent> for AppState {}
