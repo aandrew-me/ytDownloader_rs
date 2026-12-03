@@ -19,6 +19,12 @@ Pure-Rust desktop port of `../ytDownloader` using `gpui-kit` (`gpui-pre` + `gpui
 - **Fonts & icons**: `assets::AppAssets` serves `crates/ytdl-app/assets/` (`Inter.ttf`, `Ubuntu-Regular.ttf`, `JetBrainsMono-Regular.ttf`, PNGs, inline `AppIcon` SVGs) and falls back to `gpui_kit::assets::AllAssets`.
 - **`#[gpui_kit::test]` UI tests**: Configured via `[dev-dependencies] gpui-kit = { features = ["test-support"] }`. Plain `div().id(...)` elements are only queryable with `window.find` / `window.try_find` if `.test_support()` is attached; `ElementSnapshot` has no `.exists()` (use `window.try_find(...).is_some()`). Windows has no GPUI headless pixel renderer.
 
+## Differential app updates
+
+The release workflow publishes a signed manifest that includes the size and SHA-256 of each NSIS and AppImage block map. The updater uses the installed AppImage or a cached NSIS installer to download only missing byte ranges when the savings are sufficient. It falls back to the full signed package when needed.
+
+NSIS keeps one installer copy beside the installed app (about 54 MB for current builds) and removes it on uninstall. Existing NSIS installations without this cache download one full update to create it.
+
 ## Deferred OS Extras (`shortcut:` Markers)
 - System tray (`closeToTray`, Windows implemented in `tray.rs`; macOS/Linux parity pending) & global hotkey (`main.rs`)
 - Second-instance window-focus IPC (`config.rs`, currently advisory lock file only)

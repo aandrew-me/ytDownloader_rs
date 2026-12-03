@@ -255,7 +255,8 @@ jobs:
         run: |
           gh release download "$RELEASE_TAG" --dir update-assets \
             --pattern '*-setup.exe' --pattern '*.AppImage'
-          python3 scripts/update_manifest.py "$RELEASE_TAG" update-assets > updater.json
+          cargo build --locked --release -p ytdl-core --bin update-blockmap
+          python3 scripts/update_manifest.py "$RELEASE_TAG" update-assets target/release/update-blockmap > updater.json
           cargo install cargo-packager --version 0.11.8 --locked
 
       - name: Sign and upload the manifest to the draft
@@ -265,4 +266,4 @@ jobs:
         run: |
           : "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:?Configure the update signing key}"
           cargo packager signer sign updater.json
-          gh release upload "$RELEASE_TAG" updater.json updater.json.sig --clobber
+          gh release upload "$RELEASE_TAG" update-assets/*.blockmap updater.json updater.json.sig --clobber

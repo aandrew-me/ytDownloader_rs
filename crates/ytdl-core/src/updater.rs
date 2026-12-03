@@ -1,6 +1,8 @@
 //! Rust release discovery and verification of cargo-packager update assets.
 
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -10,6 +12,9 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+
+mod blockmap;
+pub use blockmap::write_block_map;
 
 pub const RELEASES: &str = "https://github.com/aandrew-me/ytdownloader_rs/releases";
 const RELEASE_API: &str =
@@ -59,9 +64,47 @@ struct Manifest {
 
 #[derive(Clone, Debug, Deserialize)]
 struct Asset {
+    #[serde(flatten)]
+    file: AssetFile,
+    // Parse optional metadata on demand so invalid maps cannot hide the full package.
+    #[serde(default)]
+    block_map: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AssetFile {
     name: String,
     size: u64,
     sha256: String,
+}
+
+impl AssetFile {
+    fn validate(&self, max_size: u64) -> Result<(), String> {
+        if self.size == 0
+            || self.size > max_size
+            || self.sha256.len() != 64
+            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !self
+                .name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        {
+            return Err("Invalid update asset metadata".into());
+        }
+        Ok(())
+    }
+
+    fn verify(&self, size: u64, hash: &str) -> Result<(), String> {
+        if size != self.size || !hash.eq_ignore_ascii_case(&self.sha256) {
+            return Err("Update did not match the signed size or checksum".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -162,22 +205,7 @@ fn verified_manifest(
         .platforms
         .remove(target)
         .ok_or_else(|| format!("No update package for {target}"))?;
-    if asset.size == 0
-        || asset.size > MAX_PAYLOAD
-        || asset.sha256.len() != 64
-        || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        || !asset
-            .name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !asset
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-    {
-        return Err("Invalid update asset metadata".into());
-    }
+    asset.file.validate(MAX_PAYLOAD)?;
     Ok((version, asset))
 }
 
@@ -185,7 +213,8 @@ fn verified_manifest(
 pub fn download(
     offer: &Offer,
     proxy: Option<&str>,
-    progress: impl FnMut(u8),
+    local_package: Option<&Path>,
+    mut progress: impl FnMut(u8),
 ) -> Result<TempDir, String> {
     let package = offer.package.as_ref().ok_or("No installable update")?;
     let dir = tempfile::Builder::new()
@@ -193,20 +222,80 @@ pub fn download(
         .tempdir()
         .map_err(|e| e.to_string())?;
     let path = dir.path();
-    let mut file = std::fs::File::create(path.join(PAYLOAD)).map_err(|e| e.to_string())?;
-    let hash = transfer(
-        &offer.release.asset_url(&package.asset.name),
-        proxy,
-        package.asset.size,
-        &mut file,
-        progress,
+    let asset = &package.asset.file;
+    let url = offer.release.asset_url(&asset.name);
+    stage_payload(
+        &path.join(PAYLOAD),
+        asset,
+        &mut progress,
+        |file, progress| {
+            let local = local_package.ok_or("No local update package")?;
+            let source = File::open(local).map_err(|e| e.to_string())?;
+            let descriptor = AssetFile::deserialize(
+                package
+                    .asset
+                    .block_map
+                    .as_ref()
+                    .ok_or("No update block map")?,
+            )
+            .map_err(|e| e.to_string())?;
+            descriptor.validate(MAX_METADATA)?;
+            if descriptor.size > asset.size * 85 / 100 {
+                return Err("The block map exceeds the differential download budget".into());
+            }
+            let map = fetch(
+                &offer.release.asset_url(&descriptor.name),
+                proxy,
+                descriptor.size,
+            )?;
+            descriptor.verify(map.len() as u64, &format!("{:x}", Sha256::digest(&map)))?;
+            blockmap::reconstruct(
+                source,
+                &map,
+                asset.size,
+                file,
+                progress,
+                |range, sink, timeout| {
+                    download_range(&url, proxy, asset.size, range, sink, timeout)
+                },
+            )
+        },
+        |file, progress| transfer(&url, proxy, asset.size, file, progress),
     )?;
-    if hash != package.asset.sha256.to_ascii_lowercase() {
-        return Err("Update did not match the signed checksum".into());
-    }
     std::fs::write(path.join(MANIFEST), &package.manifest).map_err(|e| e.to_string())?;
     std::fs::write(path.join(SIGNATURE), &package.signature).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+fn stage_payload(
+    path: &Path,
+    asset: &AssetFile,
+    progress: &mut dyn FnMut(u8),
+    differential: impl FnOnce(&mut File, &mut dyn FnMut(u8)) -> Result<(), String>,
+    full: impl FnOnce(&mut File, &mut dyn FnMut(u8)) -> Result<String, String>,
+) -> Result<(), String> {
+    let mut file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let differential_result = differential(&mut file, progress).and_then(|()| {
+        file.rewind().map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let size = io::copy(&mut (&mut file).take(asset.size + 1), &mut hasher)
+            .map_err(|e| e.to_string())?;
+        asset.verify(size, &format!("{:x}", hasher.finalize()))
+    });
+    if differential_result.is_err() {
+        file.set_len(0).map_err(|e| e.to_string())?;
+        file.rewind().map_err(|e| e.to_string())?;
+        progress(0);
+        let hash = full(&mut file, progress)?;
+        asset.verify(file.stream_position().map_err(|e| e.to_string())?, &hash)?;
+    }
+    progress(100);
+    Ok(())
 }
 
 /// Rechecks the signed version, target and bytes in the installer process before use.
@@ -234,18 +323,16 @@ pub fn load_staged(
     if !version.cmp_precedence(&current).is_gt() {
         return Err("The update must be newer than the running version".into());
     }
-    let bytes = read(&dir.join(PAYLOAD), asset.size)?;
-    if bytes.len() as u64 != asset.size
-        || format!("{:x}", Sha256::digest(&bytes)) != asset.sha256.to_ascii_lowercase()
-    {
-        return Err("Update did not match the signed checksum".into());
-    }
+    let bytes = read(&dir.join(PAYLOAD), asset.file.size)?;
+    asset
+        .file
+        .verify(bytes.len() as u64, &format!("{:x}", Sha256::digest(&bytes)))?;
     Ok(bytes)
 }
 
 fn fetch(url: &str, proxy: Option<&str>, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    curl(url, proxy, limit, "20", |source| {
+    curl(url, proxy, limit, "20", None, |source| {
         source.take(limit + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > limit {
             return Err(io::Error::other("Update metadata is too large"));
@@ -263,7 +350,7 @@ fn transfer(
     mut progress: impl FnMut(u8),
 ) -> Result<String, String> {
     let mut hasher = Sha256::new();
-    curl(url, proxy, size, "600", |source| {
+    curl(url, proxy, size, "600", None, |source| {
         let mut transferred = 0;
         let mut last_percent = 0;
         let mut buffer = [0; 64 * 1024];
@@ -279,7 +366,7 @@ fn transfer(
             let chunk = &buffer[..count];
             hasher.update(chunk);
             sink.write_all(chunk)?;
-            let percent = (transferred * 100 / size) as u8;
+            let percent = (transferred * 99 / size) as u8;
             if percent != last_percent {
                 progress(percent);
                 last_percent = percent;
@@ -293,11 +380,73 @@ fn transfer(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn download_range(
+    url: &str,
+    proxy: Option<&str>,
+    total: u64,
+    range: Range<u64>,
+    sink: &mut File,
+    timeout: u64,
+) -> Result<(), String> {
+    let headers = tempfile::NamedTempFile::new()
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let size = range.end - range.start;
+    let request = format!("{}-{}", range.start, range.end - 1);
+    curl(
+        url,
+        proxy,
+        size,
+        &timeout.to_string(),
+        Some((&request, &headers)),
+        |source| {
+            if io::copy(&mut source.take(size), sink)? != size || source.read(&mut [0])? != 0 {
+                return Err(io::Error::other(
+                    "Update range did not match the requested size",
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    let mut bytes = Vec::new();
+    File::open(&headers)
+        .and_then(|file| file.take(MAX_METADATA + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_METADATA {
+        return Err("Update response headers are too large".into());
+    }
+    verify_range_headers(
+        &String::from_utf8_lossy(&bytes),
+        &format!("bytes {request}/{total}"),
+    )
+}
+
+fn verify_range_headers(headers: &str, expected: &str) -> Result<(), String> {
+    let mut partial = false;
+    let mut content_range = None;
+    for line in headers.lines() {
+        if line.starts_with("HTTP/") {
+            partial = line.split_ascii_whitespace().nth(1) == Some("206");
+            content_range = None;
+        } else if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-range")
+            && content_range.replace(value.trim()).is_some()
+        {
+            return Err("Duplicate update Content-Range header".into());
+        }
+    }
+    if !partial || content_range != Some(expected) {
+        return Err("Server did not return the requested partial update".into());
+    }
+    Ok(())
+}
+
 fn curl(
     url: &str,
     proxy: Option<&str>,
     limit: u64,
     timeout: &str,
+    range: Option<(&str, &Path)>,
     consume: impl FnOnce(&mut dyn Read) -> io::Result<()>,
 ) -> Result<(), String> {
     let mut cmd = Command::new("curl");
@@ -315,6 +464,9 @@ fn curl(
         "-A",
         "ytDownloader-rs",
     ]);
+    if let Some((range, headers)) = range {
+        cmd.args(["--range", range, "--dump-header"]).arg(headers);
+    }
     match proxy {
         Some(proxy) => {
             let proxy = proxy
@@ -357,6 +509,84 @@ fn curl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_the_final_range_response() {
+        let expected = "bytes 5-9/30";
+        assert!(verify_range_headers(
+            "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nlocation: https://example.com\r\n\r\nHTTP/2 206\r\nContent-Range: bytes 5-9/30\r\n\r\n",
+            expected,
+        ).is_ok());
+        for headers in [
+            "HTTP/2 200\r\nContent-Range: bytes 5-9/30\r\n",
+            "HTTP/2 206\r\nContent-Range: bytes 4-8/30\r\n",
+            "HTTP/2 206\r\nContent-Range: bytes 5-9/31\r\n",
+            "HTTP/2 206\r\nContent-Range: bytes 5-9/30\r\nContent-Range: bytes 5-9/30\r\n",
+            "HTTP/2 206\r\n",
+        ] {
+            assert!(verify_range_headers(headers, expected).is_err());
+        }
+    }
+
+    #[test]
+    fn retries_full_package_on_differential_failure_or_checksum_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset = AssetFile {
+            name: "test.AppImage".into(),
+            size: 3,
+            sha256: format!("{:x}", Sha256::digest(b"abc")),
+        };
+        for (index, differential_result) in [
+            Err("Missing local package".to_owned()),
+            Err("Invalid block map or range".to_owned()),
+            Ok(()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(index.to_string());
+            let mut progress = Vec::new();
+            stage_payload(
+                &path,
+                &asset,
+                &mut |percent| progress.push(percent),
+                |file, progress| {
+                    if index != 0 {
+                        file.write_all(b"bad").unwrap();
+                        progress(90);
+                    }
+                    differential_result
+                },
+                |file, _| {
+                    assert_eq!(file.stream_position().unwrap(), 0);
+                    assert_eq!(file.metadata().unwrap().len(), 0);
+                    file.write_all(b"abc").unwrap();
+                    Ok(asset.sha256.clone())
+                },
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), b"abc");
+            assert!(progress.ends_with(&[0, 100]));
+        }
+    }
+
+    #[test]
+    fn older_manifest_format_can_read_the_full_asset_with_a_block_map() {
+        #[derive(Deserialize)]
+        struct LegacyManifest {
+            version: String,
+            platforms: std::collections::BTreeMap<String, AssetFile>,
+        }
+
+        let json = r#"{"version":"2.0.0","platforms":{"windows-x86_64":{"name":"app-setup.exe","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","block_map":{"name":"app-setup.exe.blockmap","size":1,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}}}"#;
+        let legacy: LegacyManifest = serde_json::from_str(json).unwrap();
+        assert_eq!(legacy.version, "2.0.0");
+        legacy.platforms["windows-x86_64"]
+            .validate(MAX_PAYLOAD)
+            .unwrap();
+        let current: Manifest = serde_json::from_str(json).unwrap();
+        assert!(current.platforms["windows-x86_64"].block_map.is_some());
+    }
 
     #[test]
     fn chooses_newest_eligible_semver_without_downgrading() {

@@ -15,6 +15,7 @@ semver = "1"
 base64 = "0.22"
 minisign-verify = "0.2"
 sha2 = "0.10"
+fastcdc = "=3.2.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6.1"

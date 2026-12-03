@@ -27,6 +27,7 @@ resources = [
 ]
 
 [nsis]
+template = "scripts/installer.nsi"
 installer-icon = "crates/ytdl-app/assets/app.ico"
 appdata-paths = ["$APPDATA/ytdownloader"]
 

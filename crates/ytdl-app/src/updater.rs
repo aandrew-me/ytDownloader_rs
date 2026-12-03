@@ -232,9 +232,15 @@ pub fn download(state: &Entity<AppState>, cx: &mut App) {
     let (progress_tx, progress_rx) = async_channel::unbounded();
     let download_offer = offer.clone();
     let task = cx.background_executor().spawn(async move {
-        updater::download(&download_offer, proxy.as_deref(), |percent| {
-            let _ = progress_tx.try_send(percent);
-        })
+        let local = installed_package().and_then(|package| package.differential_source());
+        updater::download(
+            &download_offer,
+            proxy.as_deref(),
+            local.as_deref(),
+            |percent| {
+                let _ = progress_tx.try_send(percent);
+            },
+        )
     });
     let state = state.clone();
     cx.spawn(async move |cx| {
@@ -279,6 +285,16 @@ pub fn start_installer(dir: TempDir) -> Result<(), String> {
 struct InstalledPackage {
     format: UpdateFormat,
     path: PathBuf,
+}
+
+impl InstalledPackage {
+    fn differential_source(&self) -> Option<PathBuf> {
+        match self.format {
+            UpdateFormat::Nsis => Some(self.path.parent()?.join("update-base.bin")),
+            UpdateFormat::AppImage => Some(self.path.clone()),
+            _ => None,
+        }
+    }
 }
 
 fn installed_package() -> Option<InstalledPackage> {
