@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    Render, Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use ytdl_core::logs::{LogLevel, build_github_issue_url, build_issue_markdown, format_logs_text};
 
@@ -14,11 +14,13 @@ use crate::smooth_scroll::SmoothScrollElement as _;
 pub struct LogsView {
     state: Entity<AppState>,
     toast: Option<String>,
+    _state_sub: Subscription,
 }
 
 impl LogsView {
-    pub fn new(state: Entity<AppState>) -> Self {
-        Self { state, toast: None }
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let state_sub = cx.observe(&state, |_, _, cx| cx.notify());
+        Self { state, toast: None, _state_sub: state_sub }
     }
 }
 

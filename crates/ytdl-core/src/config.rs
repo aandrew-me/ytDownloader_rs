@@ -643,54 +643,13 @@ pub fn detect_system_proxy() -> Option<String> {
 
 #[cfg(windows)]
 fn detect_windows_registry_proxy() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-
-    let mut cmd = std::process::Command::new("reg");
-    cmd.args([
-        "query",
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-    ])
-    .stdin(std::process::Stdio::null())
-    .creation_flags(0x0800_0000);
-
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
+    let settings = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    if settings.get_u32("ProxyEnable").ok()? == 0 {
         return None;
     }
-    parse_windows_reg_proxy(&String::from_utf8_lossy(&out.stdout))
-}
-
-#[cfg(any(windows, test))]
-fn parse_windows_reg_proxy(stdout: &str) -> Option<String> {
-    let mut enabled = false;
-    let mut server: Option<String> = None;
-
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("ProxyEnable") {
-            let val = rest.split_whitespace().last().unwrap_or("");
-            let num = val
-                .strip_prefix("0x")
-                .or_else(|| val.strip_prefix("0X"))
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| val.parse::<u32>().ok())
-                .unwrap_or(0);
-            enabled = num != 0;
-        } else if let Some(rest) = trimmed.strip_prefix("ProxyServer") {
-            // Line format: `ProxyServer    REG_SZ    127.0.0.1:7890`
-            if let Some(idx) = rest.find("REG_SZ") {
-                let raw = rest[idx + "REG_SZ".len()..].trim();
-                if !raw.is_empty() {
-                    server = Some(raw.to_string());
-                }
-            }
-        }
-    }
-
-    if !enabled {
-        return None;
-    }
-    server.as_deref().and_then(parse_windows_proxy_server)
+    parse_windows_proxy_server(&settings.get_string("ProxyServer").ok()?)
 }
 
 #[cfg(any(windows, test))]
@@ -810,28 +769,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_windows_wininet_proxy_registry_outputs() {
-        let enabled_single = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n";
+    fn parses_windows_wininet_proxy_server_values() {
         assert_eq!(
-            parse_windows_reg_proxy(enabled_single).as_deref(),
+            parse_windows_proxy_server("127.0.0.1:7890").as_deref(),
             Some("http://127.0.0.1:7890")
         );
-
-        let disabled = "    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n";
-        assert_eq!(parse_windows_reg_proxy(disabled), None);
-
-        let per_proto = "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080\r\n";
+        let per_proto = "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080";
         assert_eq!(
-            parse_windows_reg_proxy(per_proto).as_deref(),
+            parse_windows_proxy_server(per_proto).as_deref(),
             Some("http://127.0.0.1:8443")
         );
-
-        let socks_only = "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    socks=127.0.0.1:1080\r\n";
         assert_eq!(
-            parse_windows_reg_proxy(socks_only).as_deref(),
+            parse_windows_proxy_server("socks=127.0.0.1:1080").as_deref(),
             Some("socks5://127.0.0.1:1080")
         );
+        assert_eq!(parse_windows_proxy_server(""), None);
+    }
 
+    #[test]
+    fn resolves_custom_and_disabled_proxy_modes() {
         let custom_cfg = AppConfig {
             proxy_mode: "custom".into(),
             proxy: "127.0.0.1:7890".into(),

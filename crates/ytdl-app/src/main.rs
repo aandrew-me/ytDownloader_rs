@@ -50,6 +50,7 @@ use ytdl_core::binaries::{
     ytdlp_version,
 };
 use ytdl_core::config::acquire_single_instance_lock;
+use ytdl_core::history::DownloadHistory;
 use ytdl_core::logs::LogLevel;
 use compressor_view::CompressorView;
 use history_view::HistoryView;
@@ -105,10 +106,10 @@ struct MainShell {
     home: Entity<HomeView>,
     search_view: Entity<SearchView>,
     playlist_view: Entity<PlaylistView>,
-    compressor_view: Entity<CompressorView>,
-    history_view: Entity<HistoryView>,
+    compressor_view: Option<Entity<CompressorView>>,
+    history_view: Option<Entity<HistoryView>>,
     logs_view: Entity<LogsView>,
-    prefs_view: Entity<PrefsView>,
+    prefs_view: Option<Entity<PrefsView>>,
     about_view: Entity<AboutView>,
     theme_select: Entity<SelectState<Vec<ThemeItem>>>,
     system_ytdlp: Option<PathBuf>,
@@ -122,6 +123,11 @@ enum StartupDlEvent {
 }
 
 impl MainShell {
+    fn preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<PrefsView> {
+        self.prefs_view
+            .get_or_insert_with(|| cx.new(|cx| PrefsView::new(self.state.clone(), window, cx)))
+    }
+
     fn sync_taskbar_progress(&mut self, window: &Window, cx: &gpui_kit::App) {
         let progress = taskbar_progress::average_percent(
             self.home
@@ -212,31 +218,31 @@ impl MainShell {
     fn start_ytdlp_auto_update(&self, cx: &mut Context<Self>) {
         let state = self.state.clone();
         let binaries = state.read(cx).binaries.clone();
+        let ytdlp_path = binaries.yt_dlp.clone();
         let channel = state.read(cx).config.ytdlp_channel.clone();
-        let task = cx.background_executor().spawn(async move {
-            let result = auto_update_ytdlp(&binaries, &channel);
-            let version = binaries.yt_dlp.as_deref().and_then(ytdlp_version);
-            (result, version)
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { auto_update_ytdlp(&binaries, &channel) });
         cx.spawn(async move |this, cx| {
-            let (result, version) = task.await;
+            let result = task.await;
             let _ = this.update(cx, |_, cx| {
-                state.update(cx, |st, _| {
-                    match result {
-                        Ok(message) => st.logs.push(
+                state.update(cx, |st, cx| match result {
+                    Ok((message, version)) => {
+                        st.logs.push(
                             LogLevel::Info,
                             "binaries",
                             format!("yt-dlp auto-update: {message}"),
-                        ),
-                        Err(error) => st.logs.push(
-                            LogLevel::Warn,
-                            "binaries",
-                            format!("yt-dlp auto-update check failed: {error}"),
-                        ),
+                        );
+                        if st.binaries.yt_dlp == ytdlp_path && version.is_some() {
+                            st.ytdlp_version = version;
+                            cx.notify();
+                        }
                     }
-                    if version.is_some() {
-                        st.ytdlp_version = version;
-                    }
+                    Err(error) => st.logs.push(
+                        LogLevel::Warn,
+                        "binaries",
+                        format!("yt-dlp auto-update check failed: {error}"),
+                    ),
                 });
                 cx.notify();
             });
@@ -313,10 +319,7 @@ impl MainShell {
         let home = cx.new(|cx| HomeView::new(state.clone(), window, cx));
         let search_view = cx.new(|cx| SearchView::new(state.clone(), window, cx));
         let playlist_view = cx.new(|cx| PlaylistView::new(state.clone(), window, cx));
-        let compressor_view = cx.new(|cx| CompressorView::new(state.clone(), window, cx));
-        let history_view = cx.new(|cx| HistoryView::new(state.clone(), window, cx));
-        let logs_view = cx.new(|_| LogsView::new(state.clone()));
-        let prefs_view = cx.new(|cx| PrefsView::new(state.clone(), window, cx));
+        let logs_view = cx.new(|cx| LogsView::new(state.clone(), cx));
         let about_view = cx.new(|_| AboutView::new(state.clone()));
 
         let cur_theme = state.read(cx).config.theme.clone();
@@ -375,10 +378,10 @@ impl MainShell {
             home,
             search_view,
             playlist_view,
-            compressor_view,
-            history_view,
+            compressor_view: None,
+            history_view: None,
             logs_view,
-            prefs_view,
+            prefs_view: None,
             about_view,
             theme_select,
             system_ytdlp: None,
@@ -396,7 +399,25 @@ impl MainShell {
 }
 
 impl Render for MainShell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_view = match self.active_page {
+            NavPage::Home => self.home.clone().into_any_element(),
+            NavPage::Search => self.search_view.clone().into_any_element(),
+            NavPage::Playlist => self.playlist_view.clone().into_any_element(),
+            NavPage::Compressor => self
+                .compressor_view
+                .get_or_insert_with(|| cx.new(|cx| CompressorView::new(self.state.clone(), window, cx)))
+                .clone()
+                .into_any_element(),
+            NavPage::History => self
+                .history_view
+                .get_or_insert_with(|| cx.new(|cx| HistoryView::new(self.state.clone(), window, cx)))
+                .clone()
+                .into_any_element(),
+            NavPage::Preferences => self.preferences(window, cx).clone().into_any_element(),
+            NavPage::Logs => self.logs_view.clone().into_any_element(),
+            NavPage::About => self.about_view.clone().into_any_element(),
+        };
         let theme = cx.theme();
         let st = self.state.read(cx);
         let collapsed = st.config.sidebar_collapsed;
@@ -637,21 +658,14 @@ impl Render for MainShell {
                                 Button::new("shell-app-update").cursor_pointer().link().with_size(Size::Small).label(label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.switch_page(NavPage::Preferences, window, cx);
-                                        this.prefs_view.update(cx, |prefs, cx| prefs.show_updates(window, cx));
+                                        this.preferences(window, cx).update(cx, |prefs, cx| {
+                                            prefs.show_updates(window, cx);
+                                        });
                                     })),
                             ),
                         )
                     })
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(match self.active_page {
-                        NavPage::Home => self.home.clone().into_any_element(),
-                        NavPage::Search => self.search_view.clone().into_any_element(),
-                        NavPage::Playlist => self.playlist_view.clone().into_any_element(),
-                        NavPage::Compressor => self.compressor_view.clone().into_any_element(),
-                        NavPage::History => self.history_view.clone().into_any_element(),
-                        NavPage::Preferences => self.prefs_view.clone().into_any_element(),
-                        NavPage::Logs => self.logs_view.clone().into_any_element(),
-                        NavPage::About => self.about_view.clone().into_any_element(),
-                    }))
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(active_view))
                     .with_animation(
                         ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
                         Animation::new(Duration::from_millis(sidebar::COLLAPSE_ANIMATION_MS))
@@ -997,7 +1011,10 @@ fn install_app_update(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let shell = active.shell.read(cx);
     if shell.home.read(cx).has_active_downloads()
         || shell.playlist_view.read(cx).has_active_downloads()
-        || shell.compressor_view.read(cx).has_active_compression()
+        || shell
+            .compressor_view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).has_active_compression())
         || runtime.state.read(cx).ytdlp_download_progress.is_some()
     {
         let label = runtime
@@ -1129,6 +1146,21 @@ fn main() {
         apply_zoom(state_val.config.zoom_factor(), cx);
         state_val.sync_layout_direction(cx);
         let state = cx.new(|_| state_val);
+
+        let binaries = state.read(cx).binaries.clone();
+        AppState::probe_binaries_async(&state, Some(binaries), cx);
+        let state_for_history = state.clone();
+        let history_task = cx
+            .background_executor()
+            .spawn(async { DownloadHistory::load() });
+        cx.spawn(async move |cx| {
+            let history = history_task.await;
+            state_for_history.update(cx, |st, cx| {
+                st.apply_loaded_history(history);
+                cx.notify();
+            });
+        })
+        .detach();
 
         let (tray, tray_rx) = TrayController::new(initial_tray_enabled, initial_tray_labels);
         let (hotkey, hotkey_rx) = HotkeyController::new();
@@ -1403,6 +1435,32 @@ mod ui_tests {
             window.click("hist-confirm-yes", cx);
             assert!(window.try_find(last_row).is_none());
             assert!(window.try_find(("hist-item", MAX_HISTORY_ITEMS - 2)).is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn secondary_views_are_created_on_first_visit_and_retained(cx: &mut TestAppContext) {
+        let (window, shell) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let initial = shell.read(cx);
+            assert!(initial.prefs_view.is_none());
+            assert!(initial.history_view.is_none());
+            assert!(initial.compressor_view.is_none());
+
+            for page in [NavPage::Preferences, NavPage::History, NavPage::Compressor] {
+                shell.update(cx, |shell, cx| shell.switch_page(page, window, cx));
+                window.render_frame(cx);
+            }
+            let opened = shell.read(cx);
+            let prefs_id = opened.prefs_view.as_ref().unwrap().entity_id();
+            assert!(opened.history_view.is_some());
+            assert!(opened.compressor_view.is_some());
+
+            shell.update(cx, |shell, cx| shell.switch_page(NavPage::Preferences, window, cx));
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).prefs_view.as_ref().unwrap().entity_id(), prefs_id);
         })
         .unwrap();
     }

@@ -4,7 +4,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 /// Resolved paths to external binaries used by ytDownloader.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BinaryPaths {
     pub yt_dlp: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
@@ -154,15 +154,17 @@ pub fn update_ytdlp(binaries: &BinaryPaths) -> Result<String, String> {
 }
 
 /// Checks for and installs an update for the app-managed yt-dlp binary on its configured channel.
-/// System-installed binaries are left to their package manager.
-pub fn auto_update_ytdlp(binaries: &BinaryPaths, channel: &str) -> Result<String, String> {
+/// Returns the log message and a refreshed version if an update command ran successfully.
+pub fn auto_update_ytdlp(
+    binaries: &BinaryPaths,
+    channel: &str,
+) -> Result<(String, Option<String>), String> {
     let Some(path) = binaries.yt_dlp.as_deref() else {
         return Err("yt-dlp binary not found.".to_string());
     };
     let mut cmd;
     #[cfg(target_os = "macos")]
     {
-        let _ = path;
         let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
             .into_iter()
             .find(|candidate| Path::new(candidate).exists())
@@ -174,10 +176,16 @@ pub fn auto_update_ytdlp(binaries: &BinaryPaths, channel: &str) -> Result<String
     #[cfg(not(target_os = "macos"))]
     {
         let Some(managed_dir) = home_dir().map(|home| home.join(".ytDownloader")) else {
-            return Ok("Skipped yt-dlp auto-update: home directory is unavailable.".into());
+            return Ok((
+                "Skipped yt-dlp auto-update: home directory is unavailable.".into(),
+                None,
+            ));
         };
         if !path.starts_with(&managed_dir) {
-            return Ok("Skipped yt-dlp auto-update for a system or user-managed binary.".into());
+            return Ok((
+                "Skipped yt-dlp auto-update for a system or user-managed binary.".into(),
+                None,
+            ));
         }
         cmd = std::process::Command::new(path);
         cmd.args(["--update-to", channel]);
@@ -200,7 +208,7 @@ pub fn auto_update_ytdlp(binaries: &BinaryPaths, channel: &str) -> Result<String
         (true, true) => format!("yt-dlp exited with {}", out.status),
     };
     if out.status.success() {
-        Ok(combined)
+        Ok((combined, ytdlp_version(path)))
     } else {
         Err(combined)
     }

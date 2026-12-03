@@ -29,7 +29,7 @@ use ytdl_core::config::{
 };
 use ytdl_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
 
-use crate::app_state::{AppState, AppStateEvent, h_flex_dir, probe_binaries};
+use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
 use crate::updater::{self, Status as AppUpdateStatus};
@@ -331,8 +331,6 @@ pub struct PrefsView {
 
     // yt-dlp update / channel download & async binary probe
     updating_ytdlp: bool,
-    reloading_binaries: bool,
-    binary_probe_epoch: u64,
     ytdlp_update_status: Option<(String, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -611,7 +609,6 @@ impl PrefsView {
                                 st.config.proxy_mode = "system".into();
                                 st.save();
                             });
-                            this.refresh_system_proxy_async(cx);
                         }
                         _ => {
                             let url = this.build_proxy_from_inputs(val, cx);
@@ -773,8 +770,6 @@ impl PrefsView {
             hotkey_focus,
             recording_hotkey: false,
             updating_ytdlp: false,
-            reloading_binaries: false,
-            binary_probe_epoch: 0,
             ytdlp_update_status: None,
             _subscriptions: subs,
         };
@@ -813,57 +808,6 @@ impl PrefsView {
             st.config.proxy = url;
             st.save();
         });
-    }
-
-    fn reload_binaries_async(&mut self, cx: &mut Context<Self>) {
-        self.reloading_binaries = true;
-        self.binary_probe_epoch = self.binary_probe_epoch.wrapping_add(1);
-        let epoch = self.binary_probe_epoch;
-        cx.notify();
-        let (ytdlp_source, ytdlp_path, ffmpeg_source) = {
-            let cfg = &self.state.read(cx).config;
-            (
-                cfg.ytdlp_source.clone(),
-                cfg.ytdlp_path.clone(),
-                cfg.ffmpeg_source.clone(),
-            )
-        };
-        let task = cx
-            .background_executor()
-            .spawn(async move { probe_binaries(&ytdlp_source, &ytdlp_path, &ffmpeg_source) });
-        cx.spawn(async move |this, cx| {
-            let probed = task.await;
-            let _ = this.update(cx, |view, cx| {
-                if view.binary_probe_epoch != epoch {
-                    return;
-                }
-                view.reloading_binaries = false;
-                view.state.update(cx, |st, _| {
-                    st.apply_probed_binaries(probed);
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn refresh_system_proxy_async(&mut self, cx: &mut Context<Self>) {
-        let cfg = self.state.read(cx).config.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { cfg.effective_proxy() });
-        cx.spawn(async move |this, cx| {
-            let detected = task.await;
-            let _ = this.update(cx, |view, cx| {
-                view.state.update(cx, |st, _| {
-                    if st.config.proxy_mode == "system" {
-                        st.apply_system_proxy(detected);
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn template_input(&self, field: TemplateField) -> &Entity<InputState> {
@@ -1352,7 +1296,7 @@ impl PrefsView {
                             st.save();
                         });
                         view.ytdlp_update_status = Some((path, false));
-                        view.reload_binaries_async(cx);
+                        AppState::probe_binaries_async(&view.state, None, cx);
                     }
                     Err(err) => {
                         view.ytdlp_update_status = Some((err, true));
@@ -1401,7 +1345,7 @@ impl PrefsView {
                 match res {
                     Ok(msg) => {
                         view.ytdlp_update_status = Some((msg, false));
-                        view.reload_binaries_async(cx);
+                        AppState::probe_binaries_async(&view.state, None, cx);
                     }
                     Err(err) => {
                         view.ytdlp_update_status = Some((err, true));
@@ -1435,7 +1379,7 @@ impl PrefsView {
                         st.config.ytdlp_path = file.to_string_lossy().into_owned();
                         st.save();
                     });
-                    view.reload_binaries_async(cx);
+                    AppState::probe_binaries_async(&view.state, None, cx);
                 });
             }
         })
@@ -1486,7 +1430,7 @@ impl Render for PrefsView {
                 .as_deref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| not_found.clone());
-            let yt_ver = if self.reloading_binaries {
+            let yt_ver = if st.probing_binaries {
                 checking_lbl.clone()
             } else {
                 st.ytdlp_version.clone().unwrap_or_else(|| not_found.clone())
@@ -1497,20 +1441,24 @@ impl Render for PrefsView {
                 .as_deref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| not_found.clone());
-            let ff_ver = if self.reloading_binaries {
+            let ff_ver = if st.probing_binaries {
                 checking_lbl.clone()
             } else {
                 st.ffmpeg_version.clone().unwrap_or_else(|| not_found.clone())
             };
-            let fp_ver = if self.reloading_binaries {
-                checking_lbl
+            let fp_ver = if st.probing_binaries {
+                checking_lbl.clone()
             } else {
                 st.ffprobe_version
                     .clone()
                     .unwrap_or_else(|| not_found.clone())
             };
             let js_runtime = st.binaries.js_runtime.clone();
-            let js_ver = st.js_runtime_version.clone().unwrap_or_else(|| not_found.clone());
+            let js_ver = if st.probing_binaries {
+                checking_lbl
+            } else {
+                st.js_runtime_version.clone().unwrap_or(not_found)
+            };
             (
                 st.config.clone(),
                 st.resolved_proxy.clone(),
@@ -3235,7 +3183,7 @@ fn dep_binary_source(
                                                 *field(&mut st.config) = source.into();
                                                 st.save();
                                             });
-                                            this.reload_binaries_async(cx);
+                                            AppState::probe_binaries_async(&this.state, None, cx);
                                         }
                                     })),
                             )

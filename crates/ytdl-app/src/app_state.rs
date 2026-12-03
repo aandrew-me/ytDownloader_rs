@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
-use gpui_kit::{App, Div, EventEmitter, Styled as _, div};
+use gpui_kit::{App, Div, Entity, EventEmitter, Styled as _, div};
 use ytdl_core::binaries::{
     BinaryPaths, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
@@ -28,21 +28,15 @@ pub fn select_option_cursor() -> impl gpui_kit::IntoElement {
     cursor
 }
 
-pub struct ProbedBinaries {
-    pub binaries: BinaryPaths,
-    pub ytdlp_version: Option<String>,
-    pub ffmpeg_version: Option<String>,
-    pub ffprobe_version: Option<String>,
-    pub js_runtime_version: Option<String>,
+struct ProbedBinaries {
+    binaries: BinaryPaths,
+    ytdlp_version: Option<String>,
+    ffmpeg_version: Option<String>,
+    ffprobe_version: Option<String>,
+    js_runtime_version: Option<String>,
 }
 
-/// Resolves binary paths and queries tool versions (runs subprocesses; call off the UI thread).
-pub fn probe_binaries(
-    ytdlp_source: &str,
-    ytdlp_path: &str,
-    ffmpeg_source: &str,
-) -> ProbedBinaries {
-    let binaries = BinaryPaths::resolve_for_config(ytdlp_source, ytdlp_path, ffmpeg_source);
+fn probe_binary_versions(binaries: BinaryPaths) -> ProbedBinaries {
     let ytdlp_ver = binaries.yt_dlp.as_deref().and_then(ytdlp_version);
     let ffmpeg_ver = binaries.ffmpeg.as_deref().and_then(ffmpeg_version);
     let ffprobe_ver = binaries.ffprobe.as_deref().and_then(ffprobe_version);
@@ -53,6 +47,25 @@ pub fn probe_binaries(
         ffmpeg_version: ffmpeg_ver,
         ffprobe_version: ffprobe_ver,
         js_runtime_version: js_runtime_ver,
+    }
+}
+
+fn log_binary_paths(logs: &LogBuffer, binaries: &BinaryPaths) {
+    let runtime_path = binaries
+        .js_runtime
+        .as_deref()
+        .and_then(|spec| spec.split_once(':'))
+        .map(|(_, path)| std::path::Path::new(path));
+    for (tool, path) in [
+        ("yt-dlp", binaries.yt_dlp.as_deref()),
+        ("ffmpeg", binaries.ffmpeg.as_deref()),
+        ("JS runtime", runtime_path),
+    ] {
+        let message = match path {
+            Some(path) => format!("{tool} path: {}", path.display()),
+            None => format!("{tool} path: not resolved"),
+        };
+        logs.push(LogLevel::Info, "binaries", message);
     }
 }
 
@@ -75,7 +88,10 @@ pub struct AppState {
     pub ffmpeg_version: Option<String>,
     pub ffprobe_version: Option<String>,
     pub js_runtime_version: Option<String>,
+    pub probing_binaries: bool,
+    binary_probe_epoch: u64,
     pub history: DownloadHistory,
+    history_loaded: bool,
     pub resolved_proxy: Option<String>,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_download_error: Option<String>,
@@ -86,16 +102,17 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Loads settings and paths needed by the first window. Version probes and history run off-thread.
     pub fn load() -> Self {
         let config = AppConfig::load();
-        let probed = probe_binaries(
+        let binaries = BinaryPaths::resolve_for_config(
             &config.ytdlp_source,
             &config.ytdlp_path,
             &config.ffmpeg_source,
         );
         let translations = Translations::load(&config.locale);
         let logs = LogBuffer::new();
-        let history = DownloadHistory::load();
+        let history = DownloadHistory::empty();
         let active_proxy = config.effective_proxy();
         crate::http_img::set_proxy_policy(&config.proxy_mode, active_proxy.clone());
 
@@ -103,28 +120,29 @@ impl AppState {
             LogLevel::Info,
             "app",
             format!(
-                "Initialized ytDownloader v{} (OS: {} ({}), locale: {}, yt-dlp: {}, FFmpeg: {}, JS Runtime: {}, proxy: {})",
+                "Initialized ytDownloader v{} (OS: {} ({}), locale: {}, proxy mode: {})",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,
                 translations.locale,
-                probed.ytdlp_version.as_deref().unwrap_or("version unavailable"),
-                probed.ffmpeg_version.as_deref().unwrap_or("version unavailable"),
-                probed.js_runtime_version.as_deref().unwrap_or("version unavailable"),
-                active_proxy.as_deref().unwrap_or("direct")
+                config.proxy_mode,
             ),
         );
+        log_binary_paths(&logs, &binaries);
 
         Self {
             config,
-            binaries: probed.binaries,
+            binaries,
             translations,
             logs,
-            ytdlp_version: probed.ytdlp_version,
-            ffmpeg_version: probed.ffmpeg_version,
-            ffprobe_version: probed.ffprobe_version,
-            js_runtime_version: probed.js_runtime_version,
+            ytdlp_version: None,
+            ffmpeg_version: None,
+            ffprobe_version: None,
+            js_runtime_version: None,
+            probing_binaries: false,
+            binary_probe_epoch: 0,
             history,
+            history_loaded: false,
             resolved_proxy: active_proxy,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
@@ -132,6 +150,13 @@ impl AppState {
             app_update_epoch: 0,
             session_download_dir: None,
             persist: true,
+        }
+    }
+
+    pub fn apply_loaded_history(&mut self, history: DownloadHistory) {
+        if !self.history_loaded {
+            self.history = history;
+            self.history_loaded = true;
         }
     }
 
@@ -146,9 +171,12 @@ impl AppState {
             ffmpeg_version: None,
             ffprobe_version: None,
             js_runtime_version: None,
+            probing_binaries: false,
+            binary_probe_epoch: 0,
             history: DownloadHistory::load_from(
-                &std::env::temp_dir().join("ytdl_app_test_history_nonexistent.json"),
+                std::env::temp_dir().join("ytdl_app_test_history_nonexistent.json"),
             ),
+            history_loaded: true,
             resolved_proxy: None,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
@@ -163,6 +191,10 @@ impl AppState {
         if !self.persist {
             return;
         }
+        if !self.history_loaded {
+            self.history.reload();
+            self.history_loaded = true;
+        }
         if let Err(err) = self.history.add_download(item) {
             self.logs.push(
                 LogLevel::Error,
@@ -172,11 +204,8 @@ impl AppState {
         }
     }
 
-    /// Persists config to disk without running blocking system-proxy detection on the UI thread.
     pub fn save(&mut self) {
-        if self.config.proxy_mode != "system" {
-            self.resolved_proxy = self.config.effective_proxy();
-        }
+        self.resolved_proxy = self.config.effective_proxy();
         crate::http_img::set_proxy_policy(&self.config.proxy_mode, self.resolved_proxy.clone());
         if !self.persist {
             return;
@@ -187,43 +216,86 @@ impl AppState {
         }
     }
 
-    pub fn apply_system_proxy(&mut self, detected: Option<String>) {
-        self.resolved_proxy = detected;
-        crate::http_img::set_proxy_policy(&self.config.proxy_mode, self.resolved_proxy.clone());
+    /// Uses the already resolved paths at startup and rediscovers them for a settings reload.
+    pub fn probe_binaries_async(state: &Entity<Self>, paths: Option<BinaryPaths>, cx: &mut App) {
+        let (epoch, source, path, ffmpeg_source) = state.update(cx, |st, cx| {
+            st.binary_probe_epoch = st.binary_probe_epoch.wrapping_add(1);
+            st.probing_binaries = true;
+            cx.notify();
+            (
+                st.binary_probe_epoch,
+                st.config.ytdlp_source.clone(),
+                st.config.ytdlp_path.clone(),
+                st.config.ffmpeg_source.clone(),
+            )
+        });
+        let startup = paths.is_some();
+        let task = cx.background_executor().spawn(async move {
+            let binaries = paths
+                .unwrap_or_else(|| BinaryPaths::resolve_for_config(&source, &path, &ffmpeg_source));
+            probe_binary_versions(binaries)
+        });
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            let probed = task.await;
+            state.update(cx, |st, cx| {
+                if st.finish_binary_probe(epoch, startup, probed) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
-    pub fn apply_probed_binaries(&mut self, probed: ProbedBinaries) {
+    fn finish_binary_probe(
+        &mut self,
+        epoch: u64,
+        startup: bool,
+        mut probed: ProbedBinaries,
+    ) -> bool {
+        if self.binary_probe_epoch != epoch {
+            return false;
+        }
+        // The automatic yt-dlp update can finish before the startup version probe.
+        if startup && self.ytdlp_version.is_some() {
+            probed.ytdlp_version.clone_from(&self.ytdlp_version);
+        }
+        self.apply_probed_binaries(probed);
+        true
+    }
+
+    fn apply_probed_binaries(&mut self, probed: ProbedBinaries) {
+        self.probing_binaries = false;
+        if self.binaries != probed.binaries {
+            log_binary_paths(&self.logs, &probed.binaries);
+        }
         self.binaries = probed.binaries;
         self.ytdlp_version = probed.ytdlp_version;
         self.ffmpeg_version = probed.ffmpeg_version;
         self.ffprobe_version = probed.ffprobe_version;
         self.js_runtime_version = probed.js_runtime_version;
+        let unavailable = "version unavailable";
         self.logs.push(
             LogLevel::Info,
             "binaries",
             format!(
-                "Reloaded binaries (yt-dlp: {}, ffmpeg: {})",
-                self.binaries
-                    .yt_dlp
-                    .as_deref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "missing".into()),
-                self.binaries
-                    .ffmpeg
-                    .as_deref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "missing".into()),
+                "Binary versions (yt-dlp: {}, ffmpeg: {}, ffprobe: {}, JS runtime: {})",
+                self.ytdlp_version.as_deref().unwrap_or(unavailable),
+                self.ffmpeg_version.as_deref().unwrap_or(unavailable),
+                self.ffprobe_version.as_deref().unwrap_or(unavailable),
+                self.js_runtime_version.as_deref().unwrap_or(unavailable),
             ),
         );
     }
 
     pub fn reload_binaries(&mut self) {
-        let probed = probe_binaries(
+        self.binary_probe_epoch = self.binary_probe_epoch.wrapping_add(1);
+        let binaries = BinaryPaths::resolve_for_config(
             &self.config.ytdlp_source,
             &self.config.ytdlp_path,
             &self.config.ffmpeg_source,
         );
-        self.apply_probed_binaries(probed);
+        self.apply_probed_binaries(probe_binary_versions(binaries));
     }
 
     pub fn set_locale(&mut self, locale: &str) {
@@ -297,6 +369,69 @@ mod tests {
 
         let after = std::fs::read(&cfg_path).ok();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn binary_path_logs_include_windows_runtime_path_and_missing_tools() {
+        let logs = LogBuffer::new();
+        let binaries = BinaryPaths {
+            yt_dlp: Some(PathBuf::from(r"C:\Tools\yt-dlp.exe")),
+            js_runtime: Some(r"node:C:\Program Files\nodejs\node.exe".into()),
+            ..Default::default()
+        };
+        log_binary_paths(&logs, &binaries);
+        let entries = logs.snapshot();
+        assert_eq!(entries[0].message, r"yt-dlp path: C:\Tools\yt-dlp.exe");
+        assert_eq!(entries[1].message, "ffmpeg path: not resolved");
+        assert_eq!(entries[2].message, r"JS runtime path: C:\Program Files\nodejs\node.exe");
+    }
+
+    #[test]
+    fn recording_before_startup_history_load_preserves_existing_downloads() {
+        let dir = tempfile::tempdir().expect("create temporary history directory");
+        let path = dir.path().join("download_history.json");
+        let mut st = AppState::new_for_test();
+        st.persist = true;
+        st.history = DownloadHistory::load_from(&path);
+        st.history_loaded = false;
+
+        let mut loaded = DownloadHistory::load_from(&path);
+        loaded
+            .add_download(HistoryItem {
+                id: "old".into(),
+                ..Default::default()
+            })
+            .expect("seed saved history");
+        st.record_history(HistoryItem {
+            id: "new".into(),
+            ..Default::default()
+        });
+        st.apply_loaded_history(loaded);
+
+        let saved = DownloadHistory::load_from(&path);
+        assert_eq!(st.history.items(), saved.items());
+        let ids: Vec<_> = saved.items().iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["new", "old"]);
+    }
+
+    #[test]
+    fn older_binary_probe_cannot_replace_newer_paths_or_updated_version() {
+        let mut st = AppState::new_for_test();
+        st.binary_probe_epoch = 2;
+        st.binaries.yt_dlp = Some(PathBuf::from("current-yt-dlp"));
+        st.ytdlp_version = Some("new".into());
+        let startup_result = |binaries| ProbedBinaries {
+            binaries,
+            ytdlp_version: Some("old".into()),
+            ffmpeg_version: None,
+            ffprobe_version: None,
+            js_runtime_version: None,
+        };
+
+        assert!(!st.finish_binary_probe(1, true, startup_result(BinaryPaths::default())));
+        assert!(st.binaries.yt_dlp.is_some());
+        assert!(st.finish_binary_probe(2, true, startup_result(st.binaries.clone())));
+        assert_eq!(st.ytdlp_version.as_deref(), Some("new"));
     }
 
     #[test]

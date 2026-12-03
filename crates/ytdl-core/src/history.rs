@@ -161,13 +161,28 @@ pub struct DownloadHistory {
 }
 
 impl DownloadHistory {
+    /// Empty history bound to the default on-disk path; contents load off-thread at startup.
+    pub fn empty() -> Self {
+        Self {
+            path: history_file_path(),
+            items: Vec::new(),
+        }
+    }
+
     pub fn load_from(path: impl AsRef<Path>) -> Self {
-        let path = path.as_ref().to_path_buf();
-        let items = std::fs::read_to_string(&path)
+        let mut history = Self {
+            path: path.as_ref().to_path_buf(),
+            items: Vec::new(),
+        };
+        history.reload();
+        history
+    }
+
+    pub fn reload(&mut self) {
+        self.items = std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<HistoryItem>>(&raw).ok())
             .unwrap_or_default();
-        Self { path, items }
     }
 
     pub fn load() -> Self {
