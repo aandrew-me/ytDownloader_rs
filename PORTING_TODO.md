@@ -8,7 +8,7 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 ## OS & Desktop Shell Integrations
 - [x] **System tray (`closeToTray`)** — Tray icon/menu (Open, Paste video link, Download playlist, Quit) and hide-to-tray on window close (`../ytDownloader/main.js`, `crates/ytdl-app/src/main.rs`).
 - [x] **Global hotkey (`globalHotkeyEnabled` / `globalHotkeyAccelerator`)** — Global shortcut registration and shortcut recorder UI to focus window and paste clipboard URL (`../ytDownloader/main.js`, `../ytDownloader/src/preferences.js`, `crates/ytdl-app/src/main.rs`, `crates/ytdl-app/src/hotkey.rs`).
-- [ ] **Second-instance window-focus IPC** — Focus/restore existing window on relaunch instead of exiting on lock contention (`crates/ytdl-core/src/config.rs`, `crates/ytdl-app/src/main.rs`).
+- [x] **Second-instance window-focus IPC** — Focus or restore the existing window on relaunch, including reopening from the tray on Wayland (`crates/ytdl-app/src/instance_activation.rs`, `crates/ytdl-app/src/main.rs`).
 - [x] **In-app app auto-updater (`autoUpdate`, `updateChannel`)** — Startup and manual checks, Stable/Beta selection, signed downloads and restart and install for NSIS and AppImage, and a manual-update popup on macOS.
 - [x] **Taskbar progress bar** — Mirror active downloads on the Windows taskbar, macOS Dock, and Unity-compatible Linux launchers (`crates/ytdl-app/src/taskbar_progress.rs`).
 - [x] **Initial OS locale auto-detection** — Detect system locale on first run instead of defaulting directly to `"en"` (`crates/ytdl-core/src/config.rs`).

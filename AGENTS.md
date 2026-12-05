@@ -27,7 +27,6 @@ NSIS keeps one installer copy beside the installed app (about 54 MB for current 
 
 ## Deferred OS Extras (`shortcut:` Markers)
 - System tray (`closeToTray`, Windows implemented in `tray.rs`; macOS/Linux parity pending) & global hotkey (`main.rs`)
-- Second-instance window-focus IPC (`config.rs`, currently advisory lock file only)
 - OS desktop completion notifications (playlist)
 
 ## Verification Commands (PowerShell)

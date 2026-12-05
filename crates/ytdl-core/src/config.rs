@@ -430,26 +430,25 @@ impl AppConfig {
 }
 
 /// Acquires an OS-level advisory lock on `path` and returns the open file guard while running.
-pub fn acquire_single_instance_lock_at(path: &Path) -> Option<std::fs::File> {
+pub fn acquire_single_instance_lock_at(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(path)
-        .ok()?;
+        .open(path)?;
     match file.try_lock() {
-        Ok(()) => Some(file),
-        Err(_) => None,
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }
 
 /// Acquires the app-wide single-instance lock under `user_data_dir()`.
-/// shortcut: advisory file lock prevents duplicate instances cleanly; focusing the existing window on relaunch needs an IPC pipe + tray/hotkey crate.
-pub fn acquire_single_instance_lock() -> Option<std::fs::File> {
+pub fn acquire_single_instance_lock() -> std::io::Result<Option<std::fs::File>> {
     acquire_single_instance_lock_at(&user_data_dir().join(".ytdownloader.lock"))
 }
 
@@ -761,10 +760,20 @@ mod tests {
     fn enforces_single_instance_file_lock() {
         let dir = env::temp_dir().join("ytdl_rust_lock_test");
         let lock_path = dir.join(".ytdownloader.lock");
-        let guard = acquire_single_instance_lock_at(&lock_path).expect("first lock should succeed");
-        assert!(acquire_single_instance_lock_at(&lock_path).is_none());
+        let guard = acquire_single_instance_lock_at(&lock_path)
+            .expect("open lock file")
+            .expect("first lock should succeed");
+        assert!(
+            acquire_single_instance_lock_at(&lock_path)
+                .expect("open lock file")
+                .is_none()
+        );
         drop(guard);
-        assert!(acquire_single_instance_lock_at(&lock_path).is_some());
+        assert!(
+            acquire_single_instance_lock_at(&lock_path)
+                .expect("open lock file")
+                .is_some()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

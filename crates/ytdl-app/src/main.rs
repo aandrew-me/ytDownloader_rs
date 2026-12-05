@@ -8,6 +8,7 @@ mod history_view;
 mod home;
 mod hotkey;
 mod http_img;
+mod instance_activation;
 mod logs_view;
 mod mode_toggle;
 mod notifications;
@@ -20,6 +21,8 @@ mod taskbar_progress;
 mod themes;
 mod tray;
 mod updater;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod wayland_activation;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -49,7 +52,7 @@ use ytdl_core::binaries::{
     auto_update_ytdlp, download_ytdlp_for_channel_with_progress, find_system_yt_dlp,
     ytdlp_version,
 };
-use ytdl_core::config::acquire_single_instance_lock;
+use ytdl_core::config::{acquire_single_instance_lock, user_data_dir};
 use ytdl_core::history::DownloadHistory;
 use ytdl_core::logs::LogLevel;
 use compressor_view::CompressorView;
@@ -916,6 +919,15 @@ fn focus_main_window(
     cx: &mut gpui_kit::App,
     on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
 ) {
+    focus_main_window_with_token(runtime, cx, "", on_ready);
+}
+
+fn focus_main_window_with_token(
+    runtime: &TrayAppRuntime,
+    cx: &mut gpui_kit::App,
+    activation_token: &str,
+    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
+) {
     if runtime.active_window.borrow().is_none() {
         open_main_window(runtime, cx);
     }
@@ -929,7 +941,16 @@ fn focus_main_window(
         tray::show_and_focus_window(native);
     }
     let _ = active.handle.update(cx, |_, window, cx| {
-        window.activate_window();
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let activated = wayland_activation::activate(window, activation_token).is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let activated = {
+            let _ = activation_token;
+            false
+        };
+        if !activated {
+            window.activate_window();
+        }
         active.shell.update(cx, |shell, cx| {
             shell.taskbar_progress.reapply(window);
             on_ready(shell, window, cx);
@@ -1096,9 +1117,27 @@ fn main() {
             startup_update_error = args.next().map(|arg| arg.to_string_lossy().into_owned());
         }
     }
-    let Some(_instance_lock) = acquire_single_instance_lock() else {
-        eprintln!("ytDownloader is already running.");
-        return;
+    let data_dir = user_data_dir();
+    let _instance_lock = match acquire_single_instance_lock() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            if let Err(error) = instance_activation::request(&data_dir) {
+                eprintln!("Could not activate the running ytDownloader window: {error}");
+            }
+            return;
+        }
+        Err(error) => {
+            eprintln!("Could not acquire the ytDownloader instance lock: {error}");
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let _primary_pid = match instance_activation::windows_foreground::PrimaryPid::publish(&data_dir) {
+        Ok(pid) => Some(pid),
+        Err(error) => {
+            eprintln!("Could not publish the ytDownloader process ID: {error}");
+            None
+        }
     };
 
     // Keep the app alive when the last window closes on Wayland (`QuitMode::Default` quits on
@@ -1210,6 +1249,42 @@ fn main() {
         cx.spawn(async move |cx| {
             while let Ok(action) = tray_rx.recv().await {
                 cx.update(|cx| apply_tray_action(action, &rt_tray, cx));
+            }
+        })
+        .detach();
+
+        let rt_activation = runtime.clone();
+        let (activation_tx, activation_rx) = async_channel::bounded(1);
+        let executor = cx.background_executor().clone();
+        let activation_watcher = cx.background_executor().spawn(async move {
+            let mut reported_error = false;
+            loop {
+                match instance_activation::take_request(&data_dir) {
+                    Ok(request) => {
+                        reported_error = false;
+                        if let Some(token) = request
+                            && activation_tx.send(token).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) if !reported_error => {
+                        eprintln!("Could not read the ytDownloader activation request: {error}");
+                        reported_error = true;
+                    }
+                    Err(_) => {}
+                }
+                executor.timer(Duration::from_millis(200)).await;
+            }
+        });
+        cx.spawn(async move |cx| {
+            let _watcher = activation_watcher;
+            while let Ok(token) = activation_rx.recv().await {
+                cx.update(|cx| {
+                    if !rt_activation.quitting.load(Ordering::Acquire) {
+                        focus_main_window_with_token(&rt_activation, cx, &token, |_, _, _| {});
+                    }
+                });
             }
         })
         .detach();

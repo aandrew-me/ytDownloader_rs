@@ -51,6 +51,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+wayland-backend = { version = "0.3.15", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 x11rb = { version = "0.13", default-features = false }

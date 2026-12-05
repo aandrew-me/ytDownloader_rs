@@ -361,7 +361,7 @@ pub fn apply_staged(dir: &Path) -> Result<(), String> {
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let guard = loop {
-        if let Some(guard) = acquire_single_instance_lock() {
+        if let Ok(Some(guard)) = acquire_single_instance_lock() {
             break guard;
         }
         if Instant::now() >= deadline {
