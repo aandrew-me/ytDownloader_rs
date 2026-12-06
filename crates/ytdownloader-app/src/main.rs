@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub(crate) const APP_DISPLAY_NAME: &str = "YTDownloader RS";
+
 mod about_view;
 mod app_state;
 mod assets;
@@ -49,13 +51,13 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
-use ytdl_core::binaries::{
+use ytdownloader_core::binaries::{
     auto_update_ytdlp, download_ytdlp_for_channel_with_progress, find_system_yt_dlp,
     ytdlp_version,
 };
-use ytdl_core::config::{acquire_single_instance_lock, user_data_dir};
-use ytdl_core::history::DownloadHistory;
-use ytdl_core::logs::LogLevel;
+use ytdownloader_core::config::{acquire_single_instance_lock, user_data_dir};
+use ytdownloader_core::history::DownloadHistory;
+use ytdownloader_core::logs::LogLevel;
 use compressor_view::CompressorView;
 use history_view::HistoryView;
 use home::{HomeEvent, HomeView};
@@ -795,7 +797,7 @@ impl Render for MainShell {
     }
 }
 
-fn initial_window_bounds(cfg: &ytdl_core::config::AppConfig, cx: &gpui_kit::App) -> WindowBounds {
+fn initial_window_bounds(cfg: &ytdownloader_core::config::AppConfig, cx: &gpui_kit::App) -> WindowBounds {
     let bounds = cfg
         .saved_window_bounds()
         .map(|(x, y, w, h)| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
@@ -833,7 +835,7 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
         window_min_size: Some(size(px(680.), px(500.))),
         app_id: Some(taskbar_progress::DESKTOP_APP_ID.into()),
         titlebar: Some(TitlebarOptions {
-            title: Some("ytDownloader".into()),
+            title: Some(APP_DISPLAY_NAME.into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -906,7 +908,7 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
 
         shell
     })
-    .expect("failed to open ytDownloader window");
+    .expect("failed to open YTDownloader RS window");
 
     *runtime.active_window.borrow_mut() = Some(ActiveWindow {
         handle,
@@ -1123,12 +1125,12 @@ fn main() {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             if let Err(error) = instance_activation::request(&data_dir) {
-                eprintln!("Could not activate the running ytDownloader window: {error}");
+                eprintln!("Could not activate the running {APP_DISPLAY_NAME} window: {error}");
             }
             return;
         }
         Err(error) => {
-            eprintln!("Could not acquire the ytDownloader instance lock: {error}");
+            eprintln!("Could not acquire the {APP_DISPLAY_NAME} instance lock: {error}");
             return;
         }
     };
@@ -1136,7 +1138,7 @@ fn main() {
     let _primary_pid = match instance_activation::windows_foreground::PrimaryPid::publish(&data_dir) {
         Ok(pid) => Some(pid),
         Err(error) => {
-            eprintln!("Could not publish the ytDownloader process ID: {error}");
+            eprintln!("Could not publish the {APP_DISPLAY_NAME} process ID: {error}");
             None
         }
     };
@@ -1270,7 +1272,7 @@ fn main() {
                         }
                     }
                     Err(error) if !reported_error => {
-                        eprintln!("Could not read the ytDownloader activation request: {error}");
+                        eprintln!("Could not read the {APP_DISPLAY_NAME} activation request: {error}");
                         reported_error = true;
                     }
                     Err(_) => {}
@@ -1361,7 +1363,7 @@ mod ui_tests {
     #[gpui_kit::test]
     fn manual_update_popup_opens_only_the_chosen_release(cx: &mut TestAppContext) {
         let (window, shell) = open_shell(cx);
-        let url = format!("{}/tag/v1.2.3", ytdl_core::updater::RELEASES);
+        let url = format!("{}/tag/v1.2.3", ytdownloader_core::updater::RELEASES);
         let show_popup = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 let state = shell.read(cx).state.clone();
@@ -1486,12 +1488,12 @@ mod ui_tests {
 
             shell.update(cx, |s, cx| s.switch_page(NavPage::Logs, window, cx));
             shell.read(cx).state.read(cx).logs.push(
-                ytdl_core::logs::LogLevel::Info,
+                ytdownloader_core::logs::LogLevel::Info,
                 "app",
                 "App initialized",
             );
             shell.read(cx).state.read(cx).logs.push(
-                ytdl_core::logs::LogLevel::Info,
+                ytdownloader_core::logs::LogLevel::Info,
                 "ytdlp",
                 "This is a very long diagnostic log line with lots of arguments --format bestvideo+bestaudio --merge-output-format mp4 https://www.youtube.com/watch?v=dQw4w9WgXcQ that must wrap cleanly inside the log viewer without pushing the header buttons off-screen",
             );
@@ -1521,7 +1523,7 @@ mod ui_tests {
 
     #[gpui_kit::test]
     fn history_virtualizes_a_full_list_and_scrolls_to_the_last_download(cx: &mut TestAppContext) {
-        use ytdl_core::history::{DownloadHistory, MAX_HISTORY_ITEMS};
+        use ytdownloader_core::history::{DownloadHistory, MAX_HISTORY_ITEMS};
 
         let history_dir = tempfile::tempdir().unwrap();
         let history_path = history_dir.path().join("history.json");
@@ -1617,7 +1619,7 @@ mod ui_tests {
             state.update(cx, |st, cx| {
                 st.config.locale = "ar-SA".into();
                 st.config.right_to_left = Some(true);
-                st.translations = ytdl_core::i18n::Translations::load("ar-SA");
+                st.translations = ytdownloader_core::i18n::Translations::load("ar-SA");
                 st.sync_layout_direction(cx);
             });
             window.render_frame(cx);
@@ -1639,7 +1641,7 @@ mod ui_tests {
             state.update(cx, |st, cx| {
                 st.config.locale = "en".into();
                 st.config.right_to_left = Some(false);
-                st.translations = ytdl_core::i18n::Translations::load("en");
+                st.translations = ytdownloader_core::i18n::Translations::load("en");
                 st.sync_layout_direction(cx);
             });
             window.render_frame(cx);
@@ -1651,7 +1653,7 @@ mod ui_tests {
     #[gpui_kit::test]
     fn initial_window_bounds_respects_maximized_flag(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut cfg = ytdl_core::config::AppConfig::default();
+            let mut cfg = ytdownloader_core::config::AppConfig::default();
             cfg.set_window_bounds(40.0, 50.0, 900.0, 640.0);
             let expected = Bounds::new(point(px(40.0), px(50.0)), size(px(900.0), px(640.0)));
             assert_eq!(initial_window_bounds(&cfg, cx), WindowBounds::Windowed(expected));
@@ -1774,8 +1776,8 @@ mod ui_tests {
 
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |s, cx| s.switch_page(NavPage::Playlist, window, cx));
-            let entries: Vec<ytdl_core::playlist::PlaylistEntry> = (1..=500)
-                .map(|i| ytdl_core::playlist::PlaylistEntry {
+            let entries: Vec<ytdownloader_core::playlist::PlaylistEntry> = (1..=500)
+                .map(|i| ytdownloader_core::playlist::PlaylistEntry {
                     index: i,
                     id: format!("id{i}"),
                     title: format!("Playlist Video #{i}"),

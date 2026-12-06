@@ -6,7 +6,7 @@ use gpui_kit::{
     ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
-use ytdl_core::logs::{LogLevel, build_github_issue_url, build_issue_markdown, format_logs_text};
+use ytdownloader_core::logs::{LogLevel, build_github_issue_url, build_issue_markdown, format_logs_text};
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;

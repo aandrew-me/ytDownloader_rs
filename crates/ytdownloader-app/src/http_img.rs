@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::Result;
 use gpui_kit::http_client::http::{HeaderValue, Request, Response, StatusCode};
 use gpui_kit::http_client::{AsyncBody, HttpClient, RedirectPolicy, Url};
-use ytdl_core::config::ProxyPolicy;
+use ytdownloader_core::config::ProxyPolicy;
 
 type BoxHttpFuture = Pin<Box<dyn Future<Output = Result<Response<AsyncBody>>> + Send>>;
 

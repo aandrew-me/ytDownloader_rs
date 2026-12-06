@@ -12,9 +12,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px, relative, rems, rgb, svg,
 };
-use ytdl_core::i18n::Translations;
-use ytdl_core::logs::LogLevel;
-use ytdl_core::playlist::{SearchResultItem, search_youtube};
+use ytdownloader_core::i18n::Translations;
+use ytdownloader_core::logs::LogLevel;
+use ytdownloader_core::playlist::{SearchResultItem, search_youtube};
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::thumbnail_img;

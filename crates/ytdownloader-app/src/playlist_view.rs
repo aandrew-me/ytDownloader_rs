@@ -24,14 +24,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb, size,
 };
-use ytdl_core::history::HistoryItem;
-use ytdl_core::i18n::Translations;
-use ytdl_core::logs::LogLevel;
-use ytdl_core::playlist::{
+use ytdownloader_core::history::HistoryItem;
+use ytdownloader_core::i18n::Translations;
+use ytdownloader_core::logs::LogLevel;
+use ytdownloader_core::playlist::{
     BatchPlaylistKind, BatchPlaylistSpec, PlaylistBatchEvent, PlaylistEntry,
     fetch_playlist_metadata, run_batch_playlist, sanitize_playlist_folder_name,
 };
-use ytdl_core::ytdlp::{
+use ytdownloader_core::ytdlp::{
     CancelHandle, DownloadMode, DownloadSpec, YtdlError, reveal_in_file_manager,
     run_download_with_logs, validate_url,
 };
@@ -1026,7 +1026,7 @@ impl PlaylistView {
                 };
 
                 enum ItemMsg {
-                    Prog(ytdl_core::ytdlp::ProgressEvent),
+                    Prog(ytdownloader_core::ytdlp::ProgressEvent),
                     Done(Result<PathBuf, YtdlError>),
                 }
 

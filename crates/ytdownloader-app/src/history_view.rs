@@ -18,10 +18,10 @@ use gpui_kit::{
     Render, ScrollEvent, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
     canvas, div, list, prelude::FluentBuilder as _, px, rgb,
 };
-use ytdl_core::history::{HistoryItem, HistoryStats, format_display_date, format_duration_short};
-use ytdl_core::i18n::Translations;
-use ytdl_core::utils::format_bytes;
-use ytdl_core::ytdlp::reveal_in_file_manager;
+use ytdownloader_core::history::{HistoryItem, HistoryStats, format_display_date, format_duration_short};
+use ytdownloader_core::i18n::Translations;
+use ytdownloader_core::utils::format_bytes;
+use ytdownloader_core::ytdlp::reveal_in_file_manager;
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};

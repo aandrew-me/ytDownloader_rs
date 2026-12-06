@@ -465,14 +465,14 @@ fn packaged_resource_roots(exe_dir: &Path) -> Vec<PathBuf> {
     if let Some(parent) = exe_dir.parent() {
         // macOS .app puts resources in Contents/Resources; Linux .deb/AppImage uses usr/lib/<bin>.
         roots.push(parent.join("Resources"));
-        roots.push(parent.join("lib").join("ytdl-app"));
+        roots.push(parent.join("lib").join("ytdownloader-rs"));
     }
     roots
 }
 
 #[cfg(debug_assertions)]
 fn development_resource_bin_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ytdl-app/resources/bin")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ytdownloader-app/resources/bin")
 }
 
 fn find_yt_dlp_in_path() -> Option<PathBuf> {
@@ -563,7 +563,7 @@ fn resolve_ffmpeg_pair(
     #[cfg(debug_assertions)]
     {
         // During development, keep tool binaries in the app crate's ignored
-        // resources directory. CARGO_MANIFEST_DIR here is crates/ytdl-core.
+        // resources directory. CARGO_MANIFEST_DIR here is crates/ytdownloader-core.
         candidate_dirs.push(development_resource_bin_dir().join("ffmpeg/bin"));
         let _ = (app_dir, exe_dir);
     }
@@ -587,7 +587,7 @@ fn resolve_ffmpeg_pair(
         }
     }
 
-    // In development, prefer the ignored tools in crates/ytdl-app/resources.
+    // In development, prefer the ignored tools in crates/ytdownloader-app/resources.
     // If they are absent, use PATH. Packaged builds also use PATH as a fallback.
     (find_in_path(&ffmpeg_bin), find_in_path(&ffprobe_bin))
 }
@@ -696,7 +696,7 @@ mod tests {
             vec![
                 PathBuf::from("/opt/bundle/Contents/MacOS"),
                 PathBuf::from("/opt/bundle/Contents/Resources"),
-                PathBuf::from("/opt/bundle/Contents/lib/ytdl-app"),
+                PathBuf::from("/opt/bundle/Contents/lib/ytdownloader-rs"),
             ]
         );
     }

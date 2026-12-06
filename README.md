@@ -1,4 +1,4 @@
-# ytDownloader (Rust)
+# YTDownloader RS
 
 An experimental Rust port of [ytDownloader](https://github.com/aandrew-me/ytDownloader) built with `gpui`.
 
@@ -7,14 +7,14 @@ An experimental Rust port of [ytDownloader](https://github.com/aandrew-me/ytDown
 Run the app in debug mode:
 
 ```powershell
-cargo run -p ytdl-app
+cargo run -p ytdownloader-app
 ```
 
 Build debug or release binaries:
 
 ```powershell
-cargo build -p ytdl-app
-cargo build --release -p ytdl-app
+cargo build -p ytdownloader-app
+cargo build --release -p ytdownloader-app
 ```
 
 Run tests, Clippy, and build verification:
@@ -22,7 +22,7 @@ Run tests, Clippy, and build verification:
 ```powershell
 cargo test --workspace
 cargo clippy --workspace -- -D warnings
-cargo build -p ytdl-app
+cargo build -p ytdownloader-app
 ```
 
 ## Packaging (`cargo-packager`)

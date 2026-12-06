@@ -4,13 +4,13 @@ use std::path::PathBuf;
 
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
 use gpui_kit::{App, Div, Entity, EventEmitter, Styled as _, div};
-use ytdl_core::binaries::{
+use ytdownloader_core::binaries::{
     BinaryPaths, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
-use ytdl_core::config::{AppConfig, ProxyPolicy};
-use ytdl_core::history::{DownloadHistory, HistoryItem};
-use ytdl_core::i18n::{Translations, is_rtl_locale};
-use ytdl_core::logs::{LogBuffer, LogLevel, SystemDiagnostics};
+use ytdownloader_core::config::{AppConfig, ProxyPolicy};
+use ytdownloader_core::history::{DownloadHistory, HistoryItem};
+use ytdownloader_core::i18n::{Translations, is_rtl_locale};
+use ytdownloader_core::logs::{LogBuffer, LogLevel, SystemDiagnostics};
 
 /// Horizontal flex row that flips to right-to-left when `LayoutDirection::global(cx)` is RTL.
 pub fn h_flex_dir(cx: &App) -> Div {
@@ -120,7 +120,8 @@ impl AppState {
             LogLevel::Info,
             "app",
             format!(
-                "Initialized ytDownloader v{} (OS: {} ({}), locale: {}, proxy mode: {})",
+                "Initialized {} v{} (OS: {} ({}), locale: {}, proxy mode: {})",
+                crate::APP_DISPLAY_NAME,
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,
@@ -359,7 +360,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ytdl_core::config::config_file_path;
+    use ytdownloader_core::config::config_file_path;
 
     #[test]
     fn test_state_save_does_not_touch_user_config() {

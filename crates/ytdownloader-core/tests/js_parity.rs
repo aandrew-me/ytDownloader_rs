@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
-use ytdl_core::args::{filter_playlist_args, parse_custom_args};
-use ytdl_core::utils::{format_bytes, format_time, format_video_codec, time_to_seconds};
+use ytdownloader_core::args::{filter_playlist_args, parse_custom_args};
+use ytdownloader_core::utils::{format_bytes, format_time, format_video_codec, time_to_seconds};
 
 #[derive(Deserialize)]
 struct JsParityOutput {

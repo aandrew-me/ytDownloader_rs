@@ -1,4 +1,4 @@
-name = "ytDownloader-rs"
+name = "ytdownloader-rs"
 product-name = "YTDownloader RS"
 version = "0.3.0"
 identifier = "io.github.aandrew-me.ytdn"
@@ -11,24 +11,24 @@ category = "Utility"
 
 out-dir = "dist"
 binaries-dir = "target/release"
-before-packaging-command = "cargo build --release -p ytdl-app"
+before-packaging-command = "cargo build --release -p ytdownloader-app"
 
-binaries = [{ path = "ytdl-app", main = true }]
+binaries = [{ path = "ytdownloader-rs", main = true }]
 
 icons = [
-  "crates/ytdl-app/assets/images/icon.png",
-  "crates/ytdl-app/assets/app.ico",
+  "crates/ytdownloader-app/assets/images/icon.png",
+  "crates/ytdownloader-app/assets/app.ico",
 ]
 
 resources = [
-  "crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt",
-  "crates/ytdl-app/resources/bin/node*",
-  { src = "crates/ytdl-app/resources/bin/ffmpeg", target = "ffmpeg" },
+  "crates/ytdownloader-app/resources/THIRD-PARTY-NOTICES.txt",
+  "crates/ytdownloader-app/resources/bin/node*",
+  { src = "crates/ytdownloader-app/resources/bin/ffmpeg", target = "ffmpeg" },
 ]
 
 [nsis]
 template = "scripts/installer.nsi"
-installer-icon = "crates/ytdl-app/assets/app.ico"
+installer-icon = "crates/ytdownloader-app/assets/app.ico"
 appdata-paths = ["$APPDATA/ytdownloader"]
 
 [deb]

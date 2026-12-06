@@ -7,7 +7,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: update-blockmap <package> <output>");
         return ExitCode::FAILURE;
     };
-    if let Err(error) = ytdl_core::updater::write_block_map(Path::new(package), Path::new(output)) {
+    if let Err(error) = ytdownloader_core::updater::write_block_map(Path::new(package), Path::new(output)) {
         eprintln!("Could not generate update block map: {error}");
         return ExitCode::FAILURE;
     }

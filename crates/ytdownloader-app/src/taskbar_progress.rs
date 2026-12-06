@@ -3,7 +3,7 @@
 use gpui_kit::Window;
 
 // cargo-packager names the Linux desktop entry after the main binary.
-pub(crate) const DESKTOP_APP_ID: &str = "ytdl-app";
+pub(crate) const DESKTOP_APP_ID: &str = "ytdownloader-rs";
 
 /// Each running download or playlist job contributes equally to the indicator.
 pub(crate) fn average_percent(percents: impl Iterator<Item = f32>) -> Option<u8> {

@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ytdl_core::ytdlp::reveal_in_file_manager;
+use ytdownloader_core::ytdlp::reveal_in_file_manager;
 
+use crate::APP_DISPLAY_NAME;
 use crate::http_img::fetch_notification_thumbnail;
 
 pub fn download_completed(title: String, path: PathBuf, thumbnail: String) {
@@ -62,7 +63,7 @@ fn show_native(
     use tauri_winrt_notification::{IconCrop, Toast, ToastDismissalReason};
 
     const APP_ID: &str = "io.github.aandrew-me.ytdn"; // Matches Packager.toml.
-    const APP_NAME: &str = "ytDownloader";
+
     static REGISTRATION: OnceLock<std::io::Result<()>> = OnceLock::new();
     // Register per user so unpackaged builds also have a name in Notification Center.
     REGISTRATION
@@ -76,7 +77,7 @@ fn show_native(
                     "/t",
                     "REG_SZ",
                     "/d",
-                    APP_NAME,
+                    APP_DISPLAY_NAME,
                     "/f",
                 ])
                 .creation_flags(0x0800_0000)
@@ -91,7 +92,7 @@ fn show_native(
         })
         .as_ref()?;
 
-    let mut toast = Toast::new(APP_ID).title(APP_NAME).text1(body);
+    let mut toast = Toast::new(APP_ID).title(APP_DISPLAY_NAME).text1(body);
     if let Some(icon) = icon {
         toast = toast.icon(icon, IconCrop::Square, "Video thumbnail");
     }
@@ -129,8 +130,8 @@ fn show_native(
 
     let mut notification = Notification::new();
     notification
-        .appname("ytDownloader")
-        .summary("ytDownloader")
+        .appname(APP_DISPLAY_NAME)
+        .summary(APP_DISPLAY_NAME)
         .body(body);
     #[cfg(not(target_os = "macos"))]
     notification.action("default", action_label);

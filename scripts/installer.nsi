@@ -29,6 +29,7 @@ ${StrLoc}
 !define SIDEBARIMAGE "{{sidebar_image}}"
 !define HEADERIMAGE "{{header_image}}"
 !define MAINBINARYNAME "{{main_binary_name}}"
+!define LEGACYBINARYNAME "ytdl-app"
 !define MAINBINARYSRCPATH "{{main_binary_path}}"
 !define IDENTIFIER "{{identifier}}"
 !define COPYRIGHT "{{copyright}}"
@@ -279,6 +280,7 @@ Function PageLeaveReinstall
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${OrIf} ${FileExists} "$INSTDIR\${LEGACYBINARYNAME}.exe"
       ${If} $0 = 1 ; User aborted uninstaller?
         StrCmp $R5 "2" 0 +2 ; Is the existing install the same version?
           Quit ; ...yes, already installed, we are done
@@ -439,21 +441,21 @@ SectionEnd
 {{unescape_newlines preinstall_section}}
 {{/if}}
 
-!macro CheckIfAppIsRunning
-  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+!macro CheckIfAppIsRunning binary
+  nsis_tauri_utils::FindProcess "${binary}.exe"
   Pop $R0
   ${If} $R0 = 0
-      IfSilent kill 0
-      ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill IDCANCEL cancel ${|}
-      kill:
-        nsis_tauri_utils::KillProcess "${MAINBINARYNAME}.exe"
+      IfSilent kill_${binary} 0
+      ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill_${binary} IDCANCEL cancel_${binary} ${|}
+      kill_${binary}:
+        nsis_tauri_utils::KillProcess "${binary}.exe"
         Pop $R0
         Sleep 500
         ${If} $R0 = 0
-          Goto app_check_done
+          Goto app_check_done_${binary}
         ${Else}
-          IfSilent silent ui
-          silent:
+          IfSilent silent_${binary} ui_${binary}
+          silent_${binary}:
             System::Call 'kernel32::AttachConsole(i -1)i.r0'
             ${If} $0 != 0
               System::Call 'kernel32::GetStdHandle(i -11)i.r0'
@@ -461,22 +463,26 @@ SectionEnd
               FileWrite $0 "$(appRunning)$\n"
             ${EndIf}
             Abort
-          ui:
+          ui_${binary}:
             Abort "$(failedToKillApp)"
         ${EndIf}
-      cancel:
+      cancel_${binary}:
         Abort "$(appRunning)"
   ${EndIf}
-  app_check_done:
+  app_check_done_${binary}:
 !macroend
 
 Section Install
   SetOutPath $INSTDIR
 
-  !insertmacro CheckIfAppIsRunning
+  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}"
+  ${If} ${FileExists} "$INSTDIR\${LEGACYBINARYNAME}.exe"
+    !insertmacro CheckIfAppIsRunning "${LEGACYBINARYNAME}"
+  ${EndIf}
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+  Delete "$INSTDIR\${LEGACYBINARYNAME}.exe"
 
   ; Create resources directory structure
   {{#each resources_dirs}}
@@ -588,7 +594,7 @@ Function un.onInit
 FunctionEnd
 
 Section Uninstall
-  !insertmacro CheckIfAppIsRunning
+  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

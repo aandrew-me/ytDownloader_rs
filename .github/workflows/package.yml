@@ -111,7 +111,7 @@ jobs:
           if (-not $fxc) { throw 'fxc.exe was not found in the Windows SDK.' }
           "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
 
-          $bin = 'crates/ytdl-app/resources/bin'
+          $bin = 'crates/ytdownloader-app/resources/bin'
           New-Item -ItemType Directory -Force "$bin/ffmpeg" | Out-Null
           curl.exe -fsSL --retry 3 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
           curl.exe -fsSL --retry 3 'https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-win64-gpl-shared-6.1-lto.zip' -o ffmpeg.zip
@@ -122,7 +122,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bin=crates/ytdl-app/resources/bin
+          bin=crates/ytdownloader-app/resources/bin
           mkdir -p "$bin/ffmpeg"
           if [ '${{ matrix.target }}' = linux-arm64 ]; then ffarch=linuxarm64; nodearch=arm64; else ffarch=linux64; nodearch=x64; fi
           curl -fsSL --retry 3 "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
@@ -139,7 +139,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bin=crates/ytdl-app/resources/bin
+          bin=crates/ytdownloader-app/resources/bin
           mkdir -p "$bin/ffmpeg/bin"
           if [ '${{ matrix.target }}' = macos-arm64 ]; then arch=arm64; nodearch=arm64; else arch=amd64; nodearch=x64; fi
           curl -fsSL --retry 3 "https://nodejs.org/dist/v22.22.3/node-v22.22.3-darwin-${nodearch}.tar.gz" -o node.tar.gz
@@ -152,7 +152,7 @@ jobs:
       - name: Build Rust app
         env:
           YTDL_UPDATE_PUBLIC_KEY: ${{ !startsWith(matrix.target, 'macos-') && vars.YTDL_UPDATE_PUBLIC_KEY || '' }}
-        run: cargo build --locked --release -p ytdl-app
+        run: cargo build --locked --release -p ytdownloader-app
 
       - name: Assemble portable package
         shell: bash
@@ -162,9 +162,9 @@ jobs:
           mkdir -p "$package"
           exe=""
           if [[ '${{ matrix.target }}' == windows-* ]]; then exe=".exe"; fi
-          cp "target/release/ytdl-app$exe" "$package/"
-          cp -a crates/ytdl-app/resources/bin/. "$package/"
-          cp crates/ytdl-app/resources/THIRD-PARTY-NOTICES.txt "$package/"
+          cp "target/release/ytdownloader-rs$exe" "$package/"
+          cp -a crates/ytdownloader-app/resources/bin/. "$package/"
+          cp crates/ytdownloader-app/resources/THIRD-PARTY-NOTICES.txt "$package/"
           "$package/node$exe" --version
           "$package/ffmpeg/bin/ffmpeg$exe" -version
           "$package/ffmpeg/bin/ffprobe$exe" -version
@@ -198,7 +198,7 @@ jobs:
             linux-*)
               formats=deb,appimage
               export APPIMAGE_EXTRACT_AND_RUN=1
-              export XDG_CACHE_HOME="$RUNNER_TEMP/ytdl-packager"
+              export XDG_CACHE_HOME="$RUNNER_TEMP/ytdownloader-packager"
               apprun="$XDG_CACHE_HOME/.cargo-packager/AppImage/AppRun-$(uname -m)"
               mkdir -p "$(dirname "$apprun")"
               # cargo-packager 0.11.8 gives AppRun mode 0764, which appimagetool rejects.
@@ -255,7 +255,7 @@ jobs:
         run: |
           gh release download "$RELEASE_TAG" --dir update-assets \
             --pattern '*-setup.exe' --pattern '*.AppImage'
-          cargo build --locked --release -p ytdl-core --bin update-blockmap
+          cargo build --locked --release -p ytdownloader-core --bin update-blockmap
           python3 scripts/update_manifest.py "$RELEASE_TAG" update-assets target/release/update-blockmap > updater.json
           cargo install cargo-packager --version 0.11.8 --locked
 

@@ -7,7 +7,7 @@ use gpui_kit::{
     Context, Entity, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
     px, rgb,
 };
-use ytdl_core::i18n::Translations;
+use ytdownloader_core::i18n::Translations;
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::themes::{ThemePalette, hsla, palette_for};
@@ -133,7 +133,9 @@ impl Render for AboutView {
                                         h_flex_dir(cx)
                                             .items_center()
                                             .gap_2()
-                                            .child(div().text_2xl().font_bold().child("ytDownloader"))
+                                            .child(
+                                                div().text_2xl().font_bold().child(crate::APP_DISPLAY_NAME),
+                                            )
                                             .child(
                                                 div()
                                                     .px_2()
@@ -228,7 +230,7 @@ impl Render for AboutView {
                                     .icon(LucideIcon::RefreshCw)
                                     .label("Releases")
                                     .on_click(|_, _, cx| {
-                                        cx.open_url(ytdl_core::updater::RELEASES);
+                                        cx.open_url(ytdownloader_core::updater::RELEASES);
                                     }),
                             ),
                     )

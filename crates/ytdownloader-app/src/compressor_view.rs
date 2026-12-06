@@ -19,13 +19,13 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
-use ytdl_core::compressor::{
+use ytdownloader_core::compressor::{
     CompressionQuality, CompressionSpec, HardwareEncoders, compress_file, probe_hardware_encoders,
 };
-use ytdl_core::i18n::Translations;
-use ytdl_core::logs::{LogBuffer, LogLevel};
-use ytdl_core::utils::format_bytes;
-use ytdl_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
+use ytdownloader_core::i18n::Translations;
+use ytdownloader_core::logs::{LogBuffer, LogLevel};
+use ytdownloader_core::utils::format_bytes;
+use ytdownloader_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::progress_bar::ProgressBar;
@@ -182,7 +182,7 @@ fn encoder_options_for(hw: HardwareEncoders) -> Vec<SelectOpt> {
 }
 
 fn probe_gpu_encoders(
-    binaries: &ytdl_core::binaries::BinaryPaths,
+    binaries: &ytdownloader_core::binaries::BinaryPaths,
     logs: &LogBuffer,
 ) -> HardwareEncoders {
     let ffmpeg = probe_hardware_encoders(binaries);
@@ -615,7 +615,7 @@ impl CompressorView {
                 });
 
                 enum Msg {
-                    Progress(ytdl_core::ytdlp::ProgressEvent),
+                    Progress(ytdownloader_core::ytdlp::ProgressEvent),
                     Finished(Result<PathBuf, YtdlError>),
                 }
 

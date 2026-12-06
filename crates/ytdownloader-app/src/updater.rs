@@ -10,8 +10,8 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use tempfile::TempDir;
-use ytdl_core::config::acquire_single_instance_lock;
-use ytdl_core::updater::{self, Offer};
+use ytdownloader_core::config::acquire_single_instance_lock;
+use ytdownloader_core::updater::{self, Offer};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::progress_bar::ProgressBar;

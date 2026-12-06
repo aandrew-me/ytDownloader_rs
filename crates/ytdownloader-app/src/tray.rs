@@ -28,7 +28,7 @@ use async_channel::{Receiver, Sender};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use ytdl_core::i18n::Translations;
+use ytdownloader_core::i18n::Translations;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/images/icon.png");
 const TRAY_ID: &str = "ytdownloader-tray";
@@ -313,7 +313,7 @@ impl TrayController {
         let mut builder = TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_menu(Box::new(menu))
-            .with_tooltip("ytDownloader")
+            .with_tooltip(crate::APP_DISPLAY_NAME)
             // Left click activates/restores the app window; right click opens the context menu.
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(true)

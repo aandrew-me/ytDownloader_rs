@@ -9106,7 +9106,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ytdl-app"
+name = "ytdownloader-app"
 version = "0.3.0"
 dependencies = [
  "async-channel",
@@ -9130,12 +9130,12 @@ dependencies = [
  "wayland-protocols",
  "windows 0.62.2",
  "x11rb",
- "ytdl-core",
+ "ytdownloader-core",
  "zbus 5.19.0",
 ]
 
 [[package]]
-name = "ytdl-core"
+name = "ytdownloader-core"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",

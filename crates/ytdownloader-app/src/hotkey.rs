@@ -11,7 +11,7 @@ use std::sync::{Mutex, Once};
 use async_channel::{Receiver, Sender};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use ytdl_core::config::default_hotkey_accelerator;
+use ytdownloader_core::config::default_hotkey_accelerator;
 
 static EVENT_HANDLER_INIT: Once = Once::new();
 static EVENT_SINK: Mutex<Option<Sender<u32>>> = Mutex::new(None);

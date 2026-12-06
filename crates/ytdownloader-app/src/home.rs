@@ -31,14 +31,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, radians,
 };
-use ytdl_core::formats::{
+use ytdownloader_core::formats::{
     AudioFormatOption, FormatSelection, SubtitleOption, VideoFormatOption, VideoMetadata,
     build_format_selection, build_subtitle_options,
 };
-use ytdl_core::history::HistoryItem;
-use ytdl_core::logs::LogLevel;
-use ytdl_core::utils::{format_time, time_to_seconds};
-use ytdl_core::ytdlp::{
+use ytdownloader_core::history::HistoryItem;
+use ytdownloader_core::logs::LogLevel;
+use ytdownloader_core::utils::{format_time, time_to_seconds};
+use ytdownloader_core::ytdlp::{
     CancelHandle, DownloadMode, DownloadSpec, YtdlError, build_download_args,
     extract_urls_from_text, fetch_metadata_with_opts, format_ytdlp_command,
     reveal_in_file_manager, run_download_with_logs,
@@ -1719,7 +1719,7 @@ impl HomeView {
         let logs = st.logs.clone();
 
         enum Msg {
-            Progress(ytdl_core::ytdlp::ProgressEvent),
+            Progress(ytdownloader_core::ytdlp::ProgressEvent),
             Finished(Result<PathBuf, YtdlError>),
         }
 
@@ -4428,7 +4428,7 @@ fn keycap(label: &str) -> impl IntoElement {
         .child(label.to_string())
 }
 
-fn tr_or(tr: &ytdl_core::i18n::Translations, key: &str, fallback: &str) -> String {
+fn tr_or(tr: &ytdownloader_core::i18n::Translations, key: &str, fallback: &str) -> String {
     let val = tr.t(key);
     if val == key {
         fallback.to_string()
@@ -4646,7 +4646,7 @@ mod tests {
             home.apply_loaded_metadata(
                 VideoMetadata {
                     title: "Test audio".into(),
-                    formats: vec![ytdl_core::formats::MediaFormat {
+                    formats: vec![ytdownloader_core::formats::MediaFormat {
                         format_id: "140".into(),
                         ext: "m4a".into(),
                         vcodec: Some("none".into()),

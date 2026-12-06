@@ -6,10 +6,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$resourceBin = Join-Path $repoRoot "crates\ytdl-app\resources\bin"
+$resourceBin = Join-Path $repoRoot "crates\ytdownloader-app\resources\bin"
 $ffmpegBin = Join-Path $resourceBin "ffmpeg\bin"
 $cargoProfile = if ($Configuration -eq "release") { "release" } else { "debug" }
-$appExe = Join-Path $repoRoot "target\$cargoProfile\ytdl-app.exe"
+$appExe = Join-Path $repoRoot "target\$cargoProfile\ytdownloader-rs.exe"
 $outputPath = Join-Path $repoRoot $OutputDirectory
 
 if (-not $IsWindows -and $env:OS -ne "Windows_NT") {
@@ -46,7 +46,7 @@ foreach ($name in @("ffmpeg.exe", "ffprobe.exe")) {
 
 Push-Location $repoRoot
 try {
-    cargo build -p ytdl-app --$Configuration
+    cargo build -p ytdownloader-app --$Configuration
 } finally {
     Pop-Location
 }
@@ -63,6 +63,6 @@ Copy-Item -LiteralPath (Join-Path $resourceBin "node.exe") -Destination $outputP
 $packagedFfmpegBin = Join-Path $outputPath "ffmpeg\bin"
 New-Item -ItemType Directory -Path $packagedFfmpegBin -Force | Out-Null
 Get-ChildItem -LiteralPath $ffmpegBin -File | Copy-Item -Destination $packagedFfmpegBin
-Copy-Item -LiteralPath (Join-Path $repoRoot "crates\ytdl-app\resources\THIRD-PARTY-NOTICES.txt") -Destination $outputPath
+Copy-Item -LiteralPath (Join-Path $repoRoot "crates\ytdownloader-app\resources\THIRD-PARTY-NOTICES.txt") -Destination $outputPath
 
 Write-Host "Packaged portable Windows x64 app at $outputPath"

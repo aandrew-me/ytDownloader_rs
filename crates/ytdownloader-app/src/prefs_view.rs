@@ -22,12 +22,12 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
-use ytdl_core::binaries::{download_ytdlp_for_channel, update_ytdlp};
-use ytdl_core::config::{
+use ytdownloader_core::binaries::{download_ytdlp_for_channel, update_ytdlp};
+use ytdownloader_core::config::{
     AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
     extract_domains_from_netscape, parse_proxy_url,
 };
-use ytdl_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
+use ytdownloader_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
