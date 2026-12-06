@@ -30,7 +30,8 @@ pub fn activate(window: &gpui_kit::Window, token: &str) -> Option<()> {
     let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
         return None;
     };
-    let RawWindowHandle::Wayland(surface) = window.window_handle().ok()?.as_raw() else {
+    let RawWindowHandle::Wayland(surface) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
         return None;
     };
     // Both handles are borrowed from the live window. The foreign backend neither owns
