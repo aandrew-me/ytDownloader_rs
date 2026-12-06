@@ -48,7 +48,7 @@ use ytdl_core::ytdlp::{
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
-use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
 #[derive(Clone)]
@@ -464,6 +464,8 @@ pub struct HomeView {
     is_batch_running: bool,
     batch_cancelled: bool,
     downloads: Vec<DownloadEntry>,
+    scroll_handle: AutoScroll,
+    pending_download_reveal: Option<u64>,
     download_details: Option<DownloadDetails>,
     details_focus: FocusHandle,
     queued_ids: VecDeque<u64>,
@@ -681,6 +683,8 @@ impl HomeView {
             is_batch_running: false,
             batch_cancelled: false,
             downloads: Vec::new(),
+            scroll_handle: AutoScroll::default(),
+            pending_download_reveal: None,
             download_details: None,
             details_focus: cx.focus_handle(),
             queued_ids: VecDeque::new(),
@@ -1605,6 +1609,12 @@ impl HomeView {
             self.spawn_download_entry(id, cx);
         } else {
             self.queued_ids.push_back(id);
+            self.pending_download_reveal = self
+                .state
+                .read(cx)
+                .config
+                .auto_scroll_downloads
+                .then_some(id);
         }
         cx.notify();
     }
@@ -1704,6 +1714,7 @@ impl HomeView {
         let spec = entry.spec.clone();
         let cancel = entry.cancel.clone();
         let st = self.state.read(cx);
+        self.pending_download_reveal = st.config.auto_scroll_downloads.then_some(id);
         let binaries = st.binaries.clone();
         let logs = st.logs.clone();
 
@@ -3546,6 +3557,7 @@ impl HomeView {
     fn render_downloads(
         &self,
         palette: &ThemePalette,
+        reveal: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3592,6 +3604,9 @@ impl HomeView {
             .max_w(px(960.))
             .mx_auto()
             .px_6()
+            .when_some(reveal, |list, index| {
+                list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
+            })
             .when(
                 self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching,
                 |this| {
@@ -4168,8 +4183,18 @@ impl HomeView {
 
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_id = self.state.read(cx).config.theme.clone();
-        let palette = palette_for(&theme_id);
+        let config = &self.state.read(cx).config;
+        let palette = palette_for(&config.theme);
+        let auto_scroll = config.auto_scroll_downloads && self.download_details.is_none();
+        let reveal = self
+            .pending_download_reveal
+            .take()
+            .filter(|_| auto_scroll)
+            .and_then(|id| {
+                self.downloads
+                    .iter()
+                    .position(|row| row.id == id && row.exit_started_at.is_none())
+            });
         let meta_clone = self.loaded_meta.clone();
 
         div()
@@ -4178,6 +4203,7 @@ impl Render for HomeView {
             .bg(hsla(palette.background))
             .text_color(hsla(palette.text))
             .smooth_y_scrollbar()
+            .with_auto_scroll(&self.scroll_handle, auto_scroll)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
@@ -4213,7 +4239,7 @@ impl Render for HomeView {
                                 .child(self.render_video_panel(&meta, palette, window, cx)),
                         )
                     })
-                    .child(self.render_downloads(palette, window, cx)),
+                    .child(self.render_downloads(palette, reveal, window, cx)),
             )
             .when_some(self.download_details.as_ref(), |this, dialog| {
                 this.child(self.render_download_details(dialog, palette, window, cx))

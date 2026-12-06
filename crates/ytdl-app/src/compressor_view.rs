@@ -29,7 +29,7 @@ use ytdl_core::utils::format_bytes;
 use ytdl_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 
 use crate::app_state::{AppState, h_flex_dir};
-use crate::smooth_scroll::SmoothScrollElement as _;
+use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{hsla, palette_for};
 
 #[derive(Clone)]
@@ -113,6 +113,8 @@ pub struct CompressorView {
     cancelled: bool,
     active_cancel: Option<CancelHandle>,
     jobs: Vec<CompressionJobRow>,
+    scroll_handle: AutoScroll,
+    pending_job_reveal: Option<usize>,
     error_message: Option<String>,
 
     _subs: Vec<Subscription>,
@@ -421,6 +423,8 @@ impl CompressorView {
             cancelled: false,
             active_cancel: None,
             jobs: Vec::new(),
+            scroll_handle: AutoScroll::default(),
+            pending_job_reveal: None,
             error_message: None,
             _subs: vec![crf_sub],
         }
@@ -583,6 +587,7 @@ impl CompressorView {
             })
             .collect();
         self.is_compressing = true;
+        self.pending_job_reveal = None;
         self.cancelled = false;
         self.error_message = None;
         cx.notify();
@@ -604,6 +609,7 @@ impl CompressorView {
                     if let Some(job) = view.jobs.get_mut(idx) {
                         job.status = CompressStatus::Running;
                         job.status_text = "Starting...".into();
+                        view.pending_job_reveal = Some(idx);
                     }
                     cx.notify();
                 });
@@ -724,6 +730,10 @@ impl CompressorView {
 
 impl Render for CompressorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let job_to_reveal = self
+            .pending_job_reveal
+            .take()
+            .filter(|_| self.is_compressing);
         let (
             palette,
             drag_drop_label,
@@ -824,6 +834,7 @@ impl Render for CompressorView {
         v_flex()
             .size_full()
             .smooth_y_scrollbar()
+            .with_auto_scroll(&self.scroll_handle, true)
             .p_5()
             .gap_4()
             .bg(bg)
@@ -1252,6 +1263,9 @@ impl Render for CompressorView {
                             v_flex()
                                 .w_full()
                                 .gap_2()
+                                .when_some(job_to_reveal, |list, index| {
+                                    list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
+                                })
                                 .children(self.jobs.iter().enumerate().map(|(idx, job)| {
                                     let status_color = match &job.status {
                                         CompressStatus::Completed(_) => green,

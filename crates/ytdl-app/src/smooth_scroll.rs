@@ -1,14 +1,17 @@
 //! Frame-rate-independent smooth vertical scrolling wrapper for GPUI scroll containers.
 
+use std::cell::Cell;
 use std::panic::Location;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::base::{InteractiveElementExt as _, ScrollbarHandle};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_kit::{
-    App, Div, Element, ElementId, InteractiveElement, IntoElement, OngoingScroll, ParentElement,
-    RenderOnce, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, Bounds, Div, Element, ElementId, InteractiveElement, IntoElement, OngoingScroll,
+    ParentElement, Pixels, RenderOnce, ScrollEvent, ScrollHandle, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 #[derive(Default)]
@@ -16,8 +19,53 @@ struct SmoothScrollState {
     target_y: f32,
     current_y: f32,
     animating: bool,
+    automatic: bool,
     last_tick: Option<Instant>,
     gesture: OngoingScroll,
+}
+
+#[derive(Clone, Default)]
+pub struct AutoScroll {
+    handle: ScrollHandle,
+    reveal: Rc<Cell<Option<Reveal>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Reveal {
+    from: Pixels,
+    target: Pixels,
+}
+
+impl AutoScroll {
+    pub fn handle(&self) -> &ScrollHandle {
+        &self.handle
+    }
+
+    pub fn reveal(&self, viewport: Bounds<Pixels>, row: Bounds<Pixels>, window: &Window) {
+        let from = self.handle.offset().y;
+        self.reveal.set(Some(Reveal {
+            from,
+            target: from + reveal_delta(viewport, row),
+        }));
+        window.request_animation_frame();
+    }
+
+    pub fn on_scroll(
+        &self,
+        id: ElementId,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<> {
+        scroll_listener(id, &self.handle, self.pending_reveal(enabled), window, cx)
+    }
+
+    fn pending_reveal(&self, enabled: bool) -> Option<&Rc<Cell<Option<Reveal>>>> {
+        if !enabled {
+            self.reveal.set(None);
+        }
+        enabled.then_some(&self.reveal)
+    }
 }
 
 pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
@@ -26,7 +74,18 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
     window: &mut Window,
     cx: &mut App,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<H> {
+    scroll_listener(id, handle, None, window, cx)
+}
+
+fn scroll_listener<H: ScrollbarHandle + Clone>(
+    id: ElementId,
+    handle: &H,
+    reveal: Option<&Rc<Cell<Option<Reveal>>>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<H> {
     let handle = handle.clone();
+    let reveal = reveal.cloned();
     let max_y = |handle: &H| {
         (handle.content_size().height - handle.viewport_bounds().size.height)
             .as_f32()
@@ -37,14 +96,32 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
         let mut offset = handle.offset();
         let current_y = offset.y.as_f32();
         let max_y = max_y(&handle);
-        if st.animating && (current_y - st.current_y).abs() < 0.01 && !cx.reduce_motion() {
+        let reduce_motion = cx.reduce_motion();
+        if let Some(request) = reveal.as_ref().and_then(|pending| pending.take())
+            && request.from == offset.y
+        {
+            st.current_y = current_y;
+            st.target_y = request.target.as_f32().clamp(-max_y, 0.0);
+            st.automatic = true;
+            st.animating = st.target_y != current_y;
+            st.last_tick = None;
+        }
+        if st.animating
+            && (current_y - st.current_y).abs() < 0.01
+            && (!st.automatic || reveal.is_some())
+            && (!reduce_motion || st.automatic)
+        {
             let now = cx.background_executor().now();
             let dt = st
                 .last_tick
                 .replace(now)
                 .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32());
             st.target_y = st.target_y.clamp(-max_y, 0.0);
-            (st.current_y, st.animating) = advance_scroll(current_y, st.target_y, max_y, dt);
+            (st.current_y, st.animating) = if reduce_motion {
+                (st.target_y, false)
+            } else {
+                advance_scroll(current_y, st.target_y, max_y, dt)
+            };
             offset.y = px(st.current_y);
             handle.set_offset(offset);
             if st.animating {
@@ -54,6 +131,7 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
             st.animating = false;
         }
         if !st.animating {
+            st.automatic = false;
             st.last_tick = None;
         }
     });
@@ -71,6 +149,13 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
                 return;
             }
             cx.stop_propagation();
+            if let Some(reveal) = &reveal {
+                reveal.set(None);
+            }
+            if st.automatic {
+                st.animating = false;
+                st.automatic = false;
+            }
             let mut offset = handle.offset();
             let current_y = offset.y.as_f32();
             if precise || reduce_motion {
@@ -93,12 +178,15 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
 }
 
 /// Extension trait adding smooth eased mouse-wheel scrolling with an overlaid scrollbar.
-pub trait SmoothScrollElement: InteractiveElement + Styled + ParentElement + Element + Sized {
+pub trait SmoothScrollElement:
+    InteractiveElement + Styled + ParentElement + Element + Sized
+{
     #[track_caller]
     fn smooth_y_scrollbar(self) -> SmoothScroll<Self> {
         SmoothScroll {
             id: ElementId::CodeLocation(*Location::caller()),
             element: self,
+            auto_scroll: None,
         }
     }
 }
@@ -115,6 +203,14 @@ where
 pub struct SmoothScroll<E: InteractiveElement + Styled + ParentElement + Element> {
     id: ElementId,
     element: E,
+    auto_scroll: Option<(AutoScroll, bool)>,
+}
+
+impl<E: InteractiveElement + Styled + ParentElement + Element> SmoothScroll<E> {
+    pub fn with_auto_scroll(mut self, scroll: &AutoScroll, enabled: bool) -> Self {
+        self.auto_scroll = Some((scroll.clone(), enabled));
+        self
+    }
 }
 
 impl<E: InteractiveElement + Styled + ParentElement + Element> Styled for SmoothScroll<E> {
@@ -129,7 +225,9 @@ impl<E: InteractiveElement + Styled + ParentElement + Element> ParentElement for
     }
 }
 
-impl<E: InteractiveElement + Styled + ParentElement + Element> InteractiveElement for SmoothScroll<E> {
+impl<E: InteractiveElement + Styled + ParentElement + Element> InteractiveElement
+    for SmoothScroll<E>
+{
     fn interactivity(&mut self) -> &mut gpui_kit::Interactivity {
         self.element.interactivity()
     }
@@ -144,11 +242,21 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
     for SmoothScroll<E>
 {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window
-            .use_keyed_state((self.id.clone(), "handle"), cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
-        let on_scroll = smooth_scroll_listener(self.id.clone(), &handle, window, cx);
+        let handle = self
+            .auto_scroll
+            .as_ref()
+            .map(|(scroll, _)| scroll.handle().clone())
+            .unwrap_or_else(|| {
+                window
+                    .use_keyed_state((self.id.clone(), "handle"), cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            });
+        let enabled_reveal = self
+            .auto_scroll
+            .as_ref()
+            .and_then(|(scroll, enabled)| scroll.pending_reveal(*enabled));
+        let on_scroll = scroll_listener(self.id.clone(), &handle, enabled_reveal, window, cx);
         let is_inspector_picking = window.is_inspector_picking(cx);
 
         let outer_style = take_outer_layout_style(&mut self.element);
@@ -203,6 +311,27 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
     }
 }
 
+/// Reveal a nested row once its bounds include the scroll offset for this frame.
+pub fn reveal_child(
+    scroll: &AutoScroll,
+    index: usize,
+) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + use<> {
+    let scroll = scroll.clone();
+    move |children, window, _| {
+        if let Some(row) = children.get(index) {
+            scroll.reveal(scroll.handle().bounds(), *row, window);
+        }
+    }
+}
+
+fn reveal_delta(viewport: Bounds<Pixels>, row: Bounds<Pixels>) -> Pixels {
+    if row.top() < viewport.top() || row.size.height > viewport.size.height {
+        viewport.top() - row.top()
+    } else {
+        (viewport.bottom() - row.bottom()).min(px(0.))
+    }
+}
+
 fn take_outer_layout_style<E: Styled>(element: &mut E) -> StyleRefinement {
     let style = element.style();
     StyleRefinement {
@@ -230,7 +359,110 @@ fn advance_scroll(current_y: f32, target_y: f32, max_y: f32, dt: f32) -> (f32, b
 
 #[cfg(test)]
 mod tests {
-    use super::advance_scroll;
+    use std::time::Duration;
+
+    use super::{AutoScroll, SmoothScrollElement as _, advance_scroll, reveal_child, reveal_delta};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        Window, div, point, px, size,
+    };
+
+    #[gpui_kit::test]
+    fn animates_a_nested_row_once_and_respects_reduced_motion(cx: &mut TestAppContext) {
+        struct ScrollView {
+            scroll: AutoScroll,
+            reveal: bool,
+        }
+
+        impl Render for ScrollView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut rows = div().flex().flex_col();
+                if std::mem::take(&mut self.reveal) {
+                    rows = rows.on_children_prepainted(reveal_child(&self.scroll, 1));
+                }
+                div()
+                    .w(px(200.))
+                    .h(px(200.))
+                    .smooth_y_scrollbar()
+                    .with_auto_scroll(&self.scroll, true)
+                    .child(
+                        rows.child(div().h(px(400.)).flex_shrink_0())
+                            .child(div().h(px(60.)).flex_shrink_0()),
+                    )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let executor = cx.executor();
+        let scroll = AutoScroll::default();
+        let handle = scroll.handle().clone();
+        let (view, cx) = cx.add_window_view(|_, _| ScrollView {
+            scroll,
+            reveal: false,
+        });
+        handle.set_offset(point(px(0.), px(-50.)));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.reveal = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!((px(-260.)..px(-50.)).contains(&handle.offset().y));
+        });
+        for _ in 0..15 {
+            executor.advance_clock(Duration::from_millis(32));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            });
+        }
+        cx.update(|window, cx| {
+            assert_eq!(handle.offset().y, px(-260.));
+
+            handle.set_offset(point(px(0.), px(-100.)));
+            window.refresh();
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            assert_eq!(handle.offset().y, px(-100.));
+
+            view.update(cx, |view, cx| {
+                view.reveal = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!((px(-260.)..px(-100.)).contains(&handle.offset().y));
+
+            handle.set_offset(point(px(0.), px(-70.)));
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(handle.offset().y, px(-70.));
+
+            cx.set_reduce_motion(true);
+            view.update(cx, |view, cx| {
+                view.reveal = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(handle.offset().y, px(-260.));
+        });
+    }
+
+    #[test]
+    fn reveal_moves_only_as_far_as_needed() {
+        let bounds = |top, height| Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
+        let viewport = bounds(100., 200.);
+        assert_eq!(reveal_delta(viewport, bounds(130., 100.)), px(0.));
+        assert_eq!(reveal_delta(viewport, bounds(60., 100.)), px(40.));
+        assert_eq!(reveal_delta(viewport, bounds(250., 100.)), px(-50.));
+        assert_eq!(reveal_delta(viewport, bounds(130., 250.)), px(-30.));
+    }
 
     #[test]
     fn advance_scroll_clamps_and_converges() {

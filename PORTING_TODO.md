@@ -18,7 +18,7 @@ Tracks features present in the reference Electron app (`../ytDownloader`) that a
 - [x] **Localize Preferences view** — Wire `crates/ytdl-app/src/prefs_view.rs` labels/descriptions to `st.translations` instead of hardcoded English strings.
 - [x] **UI Zoom (`zoomLevel`)** — 75%–200% interface scaling preference (`../ytDownloader/html/index.html`, `../ytDownloader/src/preferences.js`).
 - [x] **RTL layout support (`rightToLeft`)** — Right-to-left layout mirroring for locales like `ar-SA` and `fa-IR`.
-- [ ] **Auto-scroll downloads (`autoScrollDownloads`)** — Preferences toggle and per-list auto-scroll toggle in Batch/Selective Playlist views (`../ytDownloader/html/index.html`).
+- [x] **Auto-scroll downloads (`autoScrollDownloads`)** — Smoothly reveal download cards on Home and in Batch and Selective Playlist, with a shared Preferences switch and a toggle in each Playlist mode. Compressor follows newly started jobs independently.
 - [x] **Expanded Media audio format options** — Include `mp3`, `aac`, `wav`, `alac`, `flac` alongside `m4a`/`opus` in `crates/ytdl-app/src/prefs_view.rs`.
 - [x] **Output template helpers** — Quick-insert tag chips (`%(title)s`, `%(uploader)s`, etc.), preset template buttons, and per-field Reset buttons.
 - [ ] **Output template syntax highlighting** — Highlight template tags in the filename template fields (`../ytDownloader/html/index.html`, `../ytDownloader/src/preferences.js`).

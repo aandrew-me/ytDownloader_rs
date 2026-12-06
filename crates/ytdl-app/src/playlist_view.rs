@@ -19,11 +19,11 @@ use gpui_kit::component::{
     VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, BoxShadow, Context, ElementId, Entity,
+    Animation, AnimationExt as _, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
     FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rgb, size,
+    PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb, size,
 };
 use ytdl_core::history::HistoryItem;
 use ytdl_core::i18n::Translations;
@@ -40,7 +40,7 @@ use ytdl_core::ytdlp::{
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
-use crate::smooth_scroll::{SmoothScrollElement as _, smooth_scroll_listener};
+use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
 #[derive(Clone)]
@@ -164,6 +164,8 @@ pub struct PlaylistView {
     batch_total_count: usize,
     batch_completed_count: usize,
     batch_items: Vec<BatchItemCard>,
+    page_scroll_handle: AutoScroll,
+    pending_batch_reveal: bool,
 
     batch_video_quality: Entity<SelectState<Vec<SelectOpt>>>,
     batch_video_type: Entity<SelectState<Vec<SelectOpt>>>,
@@ -187,6 +189,8 @@ pub struct PlaylistView {
     selective_current_percent: f32,
     selective_total_selected: usize,
     selective_scroll_handle: VirtualListScrollHandle,
+    selective_auto_scroll: AutoScroll,
+    pending_selective_reveal: Option<usize>,
     selective_item_sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
 
     bulk_is_video: bool,
@@ -261,7 +265,7 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
 impl PlaylistView {
     pub(crate) fn active_download_percents(&self) -> impl Iterator<Item = f32> {
         let batch = self.batch_is_downloading.then(|| {
-            let current = self.batch_items.first().map_or(0.0, |item| item.percent);
+            let current = self.batch_items.last().map_or(0.0, |item| item.percent);
             if self.batch_total_count == 0 {
                 current
             } else {
@@ -350,6 +354,7 @@ impl PlaylistView {
             },
         );
 
+        let selective_auto_scroll = AutoScroll::default();
         Self {
             state,
             mode: PlaylistMode::Batch,
@@ -372,6 +377,8 @@ impl PlaylistView {
             batch_total_count: 0,
             batch_completed_count: 0,
             batch_items: Vec::new(),
+            page_scroll_handle: AutoScroll::default(),
+            pending_batch_reveal: false,
             batch_video_quality,
             batch_video_type,
             batch_audio_format,
@@ -391,7 +398,11 @@ impl PlaylistView {
             selective_completed_count: 0,
             selective_current_percent: 0.0,
             selective_total_selected: 0,
-            selective_scroll_handle: VirtualListScrollHandle::new(),
+            selective_scroll_handle: VirtualListScrollHandle::from(
+                selective_auto_scroll.handle().clone(),
+            ),
+            selective_auto_scroll,
+            pending_selective_reveal: None,
             selective_item_sizes: Rc::new(Vec::new()),
             bulk_is_video: true,
             bulk_quality,
@@ -625,6 +636,7 @@ impl PlaylistView {
         self.batch_show_error_details = false;
         self.batch_playlist_name.clear();
         self.batch_items.clear();
+        self.pending_batch_reveal = false;
         self.batch_completed_count = 0;
         self.batch_total_count = range_end
             .map(|end| (end - range_start + 1) as usize)
@@ -661,7 +673,7 @@ impl PlaylistView {
                             title,
                             total_count,
                         }) => {
-                            if let Some(prev) = view.batch_items.first_mut() {
+                            if let Some(prev) = view.batch_items.last_mut() {
                                 prev.percent = 100.0;
                                 prev.status_text = "Completed".into();
                                 prev.completed = true;
@@ -675,20 +687,19 @@ impl PlaylistView {
                                 };
                             }
                             view.batch_completed_count = view.batch_items.len();
-                            view.batch_items.insert(
-                                0,
-                                BatchItemCard {
-                                    index,
-                                    title,
-                                    kind_label: kind_label.clone(),
-                                    percent: 0.0,
-                                    status_text: "Downloading...".into(),
-                                    completed: false,
-                                },
-                            );
+                            view.batch_items.push(BatchItemCard {
+                                index,
+                                title,
+                                kind_label: kind_label.clone(),
+                                percent: 0.0,
+                                status_text: "Downloading...".into(),
+                                completed: false,
+                            });
+                            view.pending_batch_reveal = view.mode == PlaylistMode::Batch
+                                && view.state.read(cx).config.auto_scroll_downloads;
                         }
                         BatchMsg::Event(PlaylistBatchEvent::Progress(prog)) => {
-                            if let Some(cur) = view.batch_items.first_mut() {
+                            if let Some(cur) = view.batch_items.last_mut() {
                                 if let Some(pct) = prog.percent {
                                     if cur.percent >= 99.0 && pct < cur.percent {
                                         cur.percent = pct;
@@ -715,7 +726,7 @@ impl PlaylistView {
                             view.batch_cancel = None;
                             match res {
                                 Ok(()) => {
-                                    if let Some(cur) = view.batch_items.first_mut() {
+                                    if let Some(cur) = view.batch_items.last_mut() {
                                         cur.percent = 100.0;
                                         cur.status_text = "Completed".into();
                                         cur.completed = true;
@@ -743,7 +754,7 @@ impl PlaylistView {
                                     }
                                 }
                                 Err(YtdlError::Cancelled) => {
-                                    if let Some(cur) = view.batch_items.first_mut()
+                                    if let Some(cur) = view.batch_items.last_mut()
                                         && !cur.completed
                                     {
                                         cur.status_text = "Cancelled".into();
@@ -783,6 +794,7 @@ impl PlaylistView {
         self.selective_error = None;
         self.selective_show_error_details = false;
         self.selective_entries.clear();
+        self.pending_selective_reveal = None;
         self.sync_selective_item_sizes();
         cx.notify();
 
@@ -968,6 +980,11 @@ impl PlaylistView {
                     v.selective_active_cancel = Some(cancel.clone());
                     if let Some(item) = v.selective_entries.get_mut(idx) {
                         item.status_text = "Downloading...".into();
+                        if v.mode == PlaylistMode::Selective
+                            && v.state.read(cx).config.auto_scroll_downloads
+                        {
+                            v.pending_selective_reveal = Some(idx);
+                        }
                     }
                     cx.notify();
                 });
@@ -1251,9 +1268,29 @@ impl PlaylistView {
             .child(div().text_sm().text_color(muted).child(hint))
     }
 
+    fn auto_scroll_toggle(&self, id: &'static str, cx: &Context<Self>) -> Switch {
+        let st = self.state.read(cx);
+        Switch::new(id)
+            .cursor_pointer()
+            .with_size(Size::Small)
+            .label(tr_or(&st.translations, "autoScroll", "Auto-scroll").to_string())
+            .checked(st.config.auto_scroll_downloads)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.pending_batch_reveal = false;
+                this.pending_selective_reveal = None;
+                this.state.update(cx, |st, cx| {
+                    st.config.auto_scroll_downloads = *checked;
+                    st.save();
+                    cx.notify();
+                });
+                cx.notify();
+            }))
+    }
+
     fn render_batch_section(
         &self,
         palette: ThemePalette,
+        reveal: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let paste_banner = self.render_paste_banner(self.batch_is_downloading, cx);
@@ -2105,6 +2142,8 @@ impl PlaylistView {
                                 .w_full()
                                 .items_center()
                                 .justify_between()
+                                .flex_wrap()
+                                .gap_2()
                                 .child(
                                     div()
                                         .text_base()
@@ -2117,7 +2156,9 @@ impl PlaylistView {
                                 )
                                 .child(
                                     h_flex()
+                                        .flex_wrap()
                                         .gap_2()
+                                        .child(self.auto_scroll_toggle("pl-batch-auto-scroll", cx))
                                         .child(
                                             Button::new("pl-batch-open-dir")
                                                 .cursor_pointer()
@@ -2182,6 +2223,12 @@ impl PlaylistView {
                             v_flex()
                                 .w_full()
                                 .gap_2()
+                                .when_some(
+                                    self.batch_items.len().checked_sub(1).filter(|_| reveal),
+                                    |list, index| {
+                                        list.on_children_prepainted(reveal_child(&self.page_scroll_handle, index))
+                                    },
+                                )
                                 .children(self.batch_items.iter().enumerate().map(|(idx, item)| {
                                     v_flex()
                                         .w_full()
@@ -2447,6 +2494,7 @@ impl PlaylistView {
     fn render_selective_section(
         &self,
         palette: ThemePalette,
+        reveal: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2463,6 +2511,19 @@ impl PlaylistView {
         let total = self.selective_entries.len();
         let selected_count = self.selective_entries.iter().filter(|e| e.selected).count();
         let all_selected = total > 0 && selected_count == total;
+        let auto_scroll = self.state.read(cx).config.auto_scroll_downloads;
+        let list_gap = rems(0.5);
+        let list_padding = rems(0.625);
+        // Off-screen rows have sizes but no rendered bounds in the virtual list.
+        let reveal = reveal.and_then(|index| {
+            let sizes = &self.selective_item_sizes;
+            let row = sizes.get(index)?;
+            let gap = list_gap.to_pixels(window.rem_size());
+            let top = sizes[..index]
+                .iter()
+                .fold(px(0.), |top, size| top + size.height + gap);
+            Some((top, row.height, list_padding.to_pixels(window.rem_size())))
+        });
         let overall_pct = if self.selective_total_selected > 0 {
             ((self.selective_completed_count as f32 / self.selective_total_selected as f32) * 100.0)
                 .clamp(0.0, 100.0)
@@ -2681,7 +2742,9 @@ impl PlaylistView {
                                 .child(
                                     h_flex()
                                         .items_center()
+                                        .flex_wrap()
                                         .gap_2()
+                                        .child(self.auto_scroll_toggle("pl-selective-auto-scroll", cx))
                                         .child(
                                             Button::new("sel-open-folder")
                                                 .cursor_pointer()
@@ -2765,6 +2828,20 @@ impl PlaylistView {
                         })
                         .child(
                             div()
+                                .when_some(reveal, |list, (top, height, padding)| {
+                                    let scroll = self.selective_auto_scroll.clone();
+                                    list.on_children_prepainted(move |_, window, _| {
+                                        let handle = scroll.handle();
+                                        let mut viewport = handle.bounds();
+                                        viewport.origin.y += padding;
+                                        viewport.size.height = (viewport.size.height - padding * 2.).max(px(0.));
+                                        let row = Bounds::new(
+                                            point(viewport.left(), viewport.top() + top + handle.offset().y),
+                                            size(viewport.size.width, height),
+                                        );
+                                        scroll.reveal(viewport, row, window);
+                                    })
+                                })
                                 .id("sel-list-container")
                                 .test_support()
                                 .relative()
@@ -2776,9 +2853,9 @@ impl PlaylistView {
                                 .border_color(border)
                                 .bg(mix_hex(palette.item_bg, palette.box_main, 0.35))
                                 .overflow_hidden()
-                                .on_scroll(smooth_scroll_listener(
+                                .on_scroll(self.selective_auto_scroll.on_scroll(
                                     "selective-playlist-scroll".into(),
-                                    self.selective_scroll_handle.base_handle(),
+                                    auto_scroll,
                                     window,
                                     cx,
                                 ))
@@ -2802,9 +2879,9 @@ impl PlaylistView {
                                         },
                                     )
                                     .size_full()
-                                    .p_2p5()
+                                    .p(list_padding)
                                     .pr_4()
-                                    .gap_2()
+                                    .gap(list_gap)
                                     // The container drives the same handle for wheel and touchpad input.
                                     .overflow_hidden()
                                     .track_scroll(&self.selective_scroll_handle),
@@ -2848,6 +2925,13 @@ impl Render for PlaylistView {
         let selective_list_active = self.mode == PlaylistMode::Selective
             && !self.selective_is_fetching
             && !self.selective_entries.is_empty();
+        let auto_scroll = self.state.read(cx).config.auto_scroll_downloads;
+        let reveal_batch = std::mem::take(&mut self.pending_batch_reveal)
+            && auto_scroll
+            && self.batch_is_downloading;
+        let reveal_selective = self.pending_selective_reveal.take().filter(|_| {
+            selective_list_active && auto_scroll && self.selective_is_downloading
+        });
 
         let toggle = ModeToggle::new(
             "playlist-mode-highlight",
@@ -2949,10 +3033,10 @@ impl Render for PlaylistView {
                     )
                     .child(match self.mode {
                         PlaylistMode::Batch => {
-                            self.render_batch_section(palette, cx).into_any_element()
+                            self.render_batch_section(palette, reveal_batch, cx).into_any_element()
                         }
                         PlaylistMode::Selective => self
-                            .render_selective_section(palette, window, cx)
+                            .render_selective_section(palette, reveal_selective, window, cx)
                             .into_any_element(),
                     }),
             );
@@ -2963,8 +3047,66 @@ impl Render for PlaylistView {
                 .into_any_element()
         } else {
             root.smooth_y_scrollbar()
+                .with_auto_scroll(
+                    &self.page_scroll_handle,
+                    auto_scroll && self.mode == PlaylistMode::Batch,
+                )
                 .track_focus(&self.focus_handle)
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn smoothly_reveals_an_offscreen_selective_row(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let executor = cx.executor();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            PlaylistView::new(state, window, cx)
+        });
+        let last = 29;
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let entries = (0..=last)
+                    .map(|index| PlaylistEntry {
+                        index: index + 1,
+                        id: index.to_string(),
+                        title: format!("Playlist video {index}"),
+                        url: format!("https://example.com/{index}"),
+                        thumbnail: String::new(),
+                        duration: 0.,
+                        duration_str: String::new(),
+                        channel: String::new(),
+                    })
+                    .collect();
+                view.set_selective_entries_for_test("Playlist".into(), entries, cx);
+                view.selective_is_downloading = true;
+                view.pending_selective_reveal = Some(last);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("sel-row", last)).is_none());
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).selective_scroll_handle.offset().y < px(0.));
+            assert!(window.try_find(("sel-row", last)).is_none());
+        });
+        for _ in 0..18 {
+            executor.advance_clock(Duration::from_millis(32));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            });
+        }
+        cx.update(|window, _| {
+            let row = window.find(("sel-row", last)).bounds();
+            let viewport = window.find("sel-list-container").bounds();
+            assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+        });
     }
 }
