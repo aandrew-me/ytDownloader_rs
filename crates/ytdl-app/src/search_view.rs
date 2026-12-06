@@ -99,7 +99,7 @@ impl SearchView {
 
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
-        let proxy = st.config.effective_proxy();
+        let proxy = st.proxy_url();
         let cookie_args = st.config.cookie_args();
         let logs = st.logs.clone();
 

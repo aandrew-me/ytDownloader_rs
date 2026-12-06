@@ -13,6 +13,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+use crate::config::ProxyPolicy;
+
 mod blockmap;
 pub use blockmap::write_block_map;
 
@@ -133,7 +135,7 @@ pub fn check(
     beta: bool,
     target: Option<&str>,
     public_key: Option<&str>,
-    proxy: Option<&str>,
+    proxy: &ProxyPolicy,
 ) -> Result<Option<Offer>, String> {
     let current = Version::parse(current).map_err(|e| e.to_string())?;
     let data = fetch(RELEASE_API, proxy, MAX_METADATA)?;
@@ -212,7 +214,7 @@ fn verified_manifest(
 /// Stages the update privately so a separate process can apply it after the UI exits.
 pub fn download(
     offer: &Offer,
-    proxy: Option<&str>,
+    proxy: &ProxyPolicy,
     local_package: Option<&Path>,
     mut progress: impl FnMut(u8),
 ) -> Result<TempDir, String> {
@@ -330,7 +332,7 @@ pub fn load_staged(
     Ok(bytes)
 }
 
-fn fetch(url: &str, proxy: Option<&str>, limit: u64) -> Result<Vec<u8>, String> {
+fn fetch(url: &str, proxy: &ProxyPolicy, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     curl(url, proxy, limit, "20", None, |source| {
         source.take(limit + 1).read_to_end(&mut bytes)?;
@@ -344,7 +346,7 @@ fn fetch(url: &str, proxy: Option<&str>, limit: u64) -> Result<Vec<u8>, String> 
 
 fn transfer(
     url: &str,
-    proxy: Option<&str>,
+    proxy: &ProxyPolicy,
     size: u64,
     sink: &mut impl Write,
     mut progress: impl FnMut(u8),
@@ -382,7 +384,7 @@ fn transfer(
 
 fn download_range(
     url: &str,
-    proxy: Option<&str>,
+    proxy: &ProxyPolicy,
     total: u64,
     range: Range<u64>,
     sink: &mut File,
@@ -441,9 +443,20 @@ fn verify_range_headers(headers: &str, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn configure_update_proxy(command: &mut Command, proxy: &ProxyPolicy) {
+    if matches!(proxy, ProxyPolicy::Unconfigured) {
+        command.args(["--noproxy", "*"]);
+        return;
+    }
+    if proxy.url().is_some() {
+        command.args(["--noproxy", ""]);
+    }
+    proxy.configure_curl(command);
+}
+
 fn curl(
     url: &str,
-    proxy: Option<&str>,
+    proxy: &ProxyPolicy,
     limit: u64,
     timeout: &str,
     range: Option<(&str, &Path)>,
@@ -467,17 +480,7 @@ fn curl(
     if let Some((range, headers)) = range {
         cmd.args(["--range", range, "--dump-header"]).arg(headers);
     }
-    match proxy {
-        Some(proxy) => {
-            let proxy = proxy
-                .strip_prefix("socks5://")
-                .map_or_else(|| proxy.to_owned(), |addr| format!("socks5h://{addr}"));
-            cmd.args(["--noproxy", "", "--proxy", &proxy]);
-        }
-        None => {
-            cmd.args(["--noproxy", "*"]);
-        }
-    }
+    configure_update_proxy(&mut cmd, proxy);
     cmd.arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -509,6 +512,31 @@ fn curl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_requests_respect_the_proxy_policy() {
+        let cases = [
+            (ProxyPolicy::System(None), &[][..]),
+            (
+                ProxyPolicy::System(Some("http://127.0.0.1:8080".into())),
+                &["--noproxy", "", "--proxy", "http://127.0.0.1:8080"],
+            ),
+            (
+                ProxyPolicy::Custom("socks5://127.0.0.1:1080".into()),
+                &["--noproxy", "", "--proxy", "socks5h://127.0.0.1:1080"],
+            ),
+            (ProxyPolicy::Direct, &["--noproxy", "*"]),
+            (ProxyPolicy::Unconfigured, &["--noproxy", "*"]),
+        ];
+        for (policy, expected) in cases {
+            let mut command = Command::new("curl");
+            configure_update_proxy(&mut command, &policy);
+            assert!(
+                command.get_args().eq(expected.iter().copied()),
+                "{policy:?}"
+            );
+        }
+    }
 
     #[test]
     fn validates_the_final_range_response() {

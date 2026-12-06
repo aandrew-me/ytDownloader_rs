@@ -613,7 +613,7 @@ impl PlaylistView {
             embed_thumbnail: st.config.embed_thumbnail,
             concurrent_fragments: st.config.concurrent_fragments,
             custom_args: st.config.custom_yt_dlp_args.clone(),
-            proxy: st.config.effective_proxy(),
+            proxy: st.proxy_url(),
             cookie_args: st.config.cookie_args(),
         };
 
@@ -803,7 +803,7 @@ impl PlaylistView {
 
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
-        let proxy = st.config.effective_proxy();
+        let proxy = st.proxy_url();
         let cookie_args = st.config.cookie_args();
         let logs = st.logs.clone();
         let def_q = st.config.preferred_video_quality.to_string();
@@ -955,7 +955,7 @@ impl PlaylistView {
         let filename_tpl = st.config.filename_format.clone();
         let preferred_codec = st.config.preferred_video_codec.clone();
         let custom_args = st.config.custom_yt_dlp_args.clone();
-        let proxy = st.config.effective_proxy();
+        let proxy = st.proxy_url();
         let cookie_args = st.config.cookie_args();
         let concurrent_fragments = st.config.concurrent_fragments;
         let embed_thumbnail = st.config.embed_thumbnail;

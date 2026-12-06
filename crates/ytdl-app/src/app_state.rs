@@ -7,7 +7,7 @@ use gpui_kit::{App, Div, Entity, EventEmitter, Styled as _, div};
 use ytdl_core::binaries::{
     BinaryPaths, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
-use ytdl_core::config::AppConfig;
+use ytdl_core::config::{AppConfig, ProxyPolicy};
 use ytdl_core::history::{DownloadHistory, HistoryItem};
 use ytdl_core::i18n::{Translations, is_rtl_locale};
 use ytdl_core::logs::{LogBuffer, LogLevel, SystemDiagnostics};
@@ -92,7 +92,7 @@ pub struct AppState {
     binary_probe_epoch: u64,
     pub history: DownloadHistory,
     history_loaded: bool,
-    pub resolved_proxy: Option<String>,
+    pub proxy_policy: ProxyPolicy,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_download_error: Option<String>,
     pub app_update: crate::updater::Status,
@@ -113,8 +113,8 @@ impl AppState {
         let translations = Translations::load(&config.locale);
         let logs = LogBuffer::new();
         let history = DownloadHistory::empty();
-        let active_proxy = config.effective_proxy();
-        crate::http_img::set_proxy_policy(&config.proxy_mode, active_proxy.clone());
+        let proxy_policy = config.proxy_policy();
+        crate::http_img::set_proxy_policy(proxy_policy.clone());
 
         logs.push(
             LogLevel::Info,
@@ -143,7 +143,7 @@ impl AppState {
             binary_probe_epoch: 0,
             history,
             history_loaded: false,
-            resolved_proxy: active_proxy,
+            proxy_policy,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
             app_update: Default::default(),
@@ -177,7 +177,7 @@ impl AppState {
                 std::env::temp_dir().join("ytdl_app_test_history_nonexistent.json"),
             ),
             history_loaded: true,
-            resolved_proxy: None,
+            proxy_policy: ProxyPolicy::Direct,
             ytdlp_download_progress: None,
             ytdlp_download_error: None,
             app_update: Default::default(),
@@ -205,15 +205,19 @@ impl AppState {
     }
 
     pub fn save(&mut self) {
-        self.resolved_proxy = self.config.effective_proxy();
-        crate::http_img::set_proxy_policy(&self.config.proxy_mode, self.resolved_proxy.clone());
+        self.proxy_policy = self.config.proxy_policy();
         if !self.persist {
             return;
         }
+        crate::http_img::set_proxy_policy(self.proxy_policy.clone());
         if let Err(err) = self.config.save() {
             self.logs
                 .push(LogLevel::Error, "config", format!("Failed to save config: {err}"));
         }
+    }
+
+    pub fn proxy_url(&self) -> Option<String> {
+        self.proxy_policy.url().map(str::to_owned)
     }
 
     /// Uses the already resolved paths at startup and rediscovers them for a settings reload.

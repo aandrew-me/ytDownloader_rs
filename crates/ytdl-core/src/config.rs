@@ -3,6 +3,7 @@
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -25,6 +26,36 @@ pub struct ParsedProxyUrl {
     pub port: String,
     pub username: String,
     pub password: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyPolicy {
+    Direct,
+    System(Option<String>),
+    Custom(String),
+    Unconfigured,
+}
+
+impl ProxyPolicy {
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::System(Some(url)) | Self::Custom(url) => Some(url),
+            Self::Direct | Self::System(None) | Self::Unconfigured => None,
+        }
+    }
+
+    pub fn configure_curl(&self, command: &mut Command) {
+        if let Some(url) = self.url() {
+            // Resolve DNS through a SOCKS5 proxy.
+            if let Some(address) = url.strip_prefix("socks5://") {
+                command.args(["--proxy", &format!("socks5h://{address}")]);
+            } else {
+                command.args(["--proxy", url]);
+            }
+        } else if matches!(self, Self::Direct) {
+            command.args(["--noproxy", "*"]);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,12 +416,22 @@ impl AppConfig {
         }
     }
 
-    /// Returns normalized proxy URL for `"custom"` (or protocol modes) or detected OS/env proxy for `"system"`.
-    pub fn effective_proxy(&self) -> Option<String> {
+    pub fn proxy_policy(&self) -> ProxyPolicy {
         match self.proxy_mode.as_str() {
-            "custom" | "socks5" | "socks5h" | "http" | "https" => normalize_proxy_url(&self.proxy),
-            "system" => detect_system_proxy(),
-            _ => None,
+            "none" => ProxyPolicy::Direct,
+            "system" => ProxyPolicy::System(detect_system_proxy()),
+            "custom" | "socks5" | "socks5h" | "http" | "https" => normalize_proxy_url(&self.proxy)
+                .map_or(ProxyPolicy::Unconfigured, ProxyPolicy::Custom),
+            _ => ProxyPolicy::Unconfigured,
+        }
+    }
+
+    /// Returns the configured or detected proxy URL when available.
+    pub fn effective_proxy(&self) -> Option<String> {
+        match self.proxy_policy() {
+            ProxyPolicy::Custom(url) => Some(url),
+            ProxyPolicy::System(url) => url,
+            ProxyPolicy::Direct | ProxyPolicy::Unconfigured => None,
         }
     }
 
@@ -806,12 +847,17 @@ mod tests {
             custom_cfg.effective_proxy().as_deref(),
             Some("http://127.0.0.1:7890")
         );
+        assert_eq!(
+            custom_cfg.proxy_policy(),
+            ProxyPolicy::Custom("http://127.0.0.1:7890".into())
+        );
         let no_proxy_cfg = AppConfig {
             proxy_mode: "none".into(),
             proxy: "127.0.0.1:7890".into(),
             ..Default::default()
         };
         assert_eq!(no_proxy_cfg.effective_proxy(), None);
+        assert_eq!(no_proxy_cfg.proxy_policy(), ProxyPolicy::Direct);
     }
 
     #[test]

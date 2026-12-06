@@ -1453,7 +1453,7 @@ impl Render for PrefsView {
             };
             (
                 st.config.clone(),
-                st.resolved_proxy.clone(),
+                st.proxy_url(),
                 yt_path,
                 yt_ver,
                 ff_path,

@@ -832,7 +832,7 @@ impl HomeView {
 
         let snapshot = self.state.read(cx);
         let binaries = snapshot.binaries.clone();
-        let proxy = snapshot.config.effective_proxy();
+        let proxy = snapshot.proxy_url();
         let cookie_args = snapshot.config.cookie_args();
         let logs = snapshot.logs.clone();
         let raw_url = url.clone();
@@ -1101,7 +1101,7 @@ impl HomeView {
             download_dir: st.download_dir(),
             mode,
             custom_args: self.combined_custom_args(cx),
-            proxy: st.config.effective_proxy(),
+            proxy: st.proxy_url(),
             cookie_args: st.config.cookie_args(),
             concurrent_fragments: st.config.concurrent_fragments,
             embed_thumbnail: st.config.embed_thumbnail,
@@ -1442,7 +1442,7 @@ impl HomeView {
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
         let preferred_codec = st.config.preferred_video_codec.clone();
-        let proxy = st.config.effective_proxy();
+        let proxy = st.proxy_url();
         let cookie_args = st.config.cookie_args();
         let logs = st.logs.clone();
         let window_handle = window.window_handle();

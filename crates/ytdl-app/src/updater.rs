@@ -61,7 +61,7 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
         Some((
             state.app_update_epoch,
             state.config.update_channel == "beta",
-            state.resolved_proxy.clone(),
+            state.proxy_policy.clone(),
         ))
     }) else {
         return;
@@ -76,7 +76,7 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
             beta,
             target.as_deref(),
             public_key(),
-            proxy.as_deref(),
+            &proxy,
         )
     });
     let state = state.clone();
@@ -224,7 +224,7 @@ pub fn download(state: &Entity<AppState>, cx: &mut App) {
         let offer = offer.clone();
         state.app_update = Status::Downloading(offer.clone(), 0);
         cx.notify();
-        Some((state.app_update_epoch, offer, state.resolved_proxy.clone()))
+        Some((state.app_update_epoch, offer, state.proxy_policy.clone()))
     }) else {
         return;
     };
@@ -234,7 +234,7 @@ pub fn download(state: &Entity<AppState>, cx: &mut App) {
         let local = installed_package().and_then(|package| package.differential_source());
         updater::download(
             &download_offer,
-            proxy.as_deref(),
+            &proxy,
             local.as_deref(),
             |percent| {
                 let _ = progress_tx.try_send(percent);

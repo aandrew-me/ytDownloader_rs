@@ -9,34 +9,23 @@ use std::time::Duration;
 use gpui_kit::Result;
 use gpui_kit::http_client::http::{HeaderValue, Request, Response, StatusCode};
 use gpui_kit::http_client::{AsyncBody, HttpClient, RedirectPolicy, Url};
+use ytdl_core::config::ProxyPolicy;
 
 type BoxHttpFuture = Pin<Box<dyn Future<Output = Result<Response<AsyncBody>>> + Send>>;
 
 const MAX_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 15;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProxyPolicy {
-    Direct,
-    Auto,
-    Use(String),
-}
-
 static PROXY_POLICY: OnceLock<RwLock<ProxyPolicy>> = OnceLock::new();
 
 fn proxy_lock() -> &'static RwLock<ProxyPolicy> {
-    PROXY_POLICY.get_or_init(|| RwLock::new(ProxyPolicy::Auto))
+    PROXY_POLICY.get_or_init(|| RwLock::new(ProxyPolicy::System(None)))
 }
 
 /// Updates the active proxy policy used by `CurlHttpClient` for subsequent image fetches.
-pub fn set_proxy_policy(proxy_mode: &str, effective_proxy: Option<String>) {
-    let next = match (proxy_mode, effective_proxy) {
-        (_, Some(p)) => ProxyPolicy::Use(p),
-        ("none", None) => ProxyPolicy::Direct,
-        _ => ProxyPolicy::Auto,
-    };
+pub fn set_proxy_policy(policy: ProxyPolicy) {
     if let Ok(mut guard) = proxy_lock().write() {
-        *guard = next;
+        *guard = policy;
     }
 }
 
@@ -44,16 +33,7 @@ fn current_proxy_policy() -> ProxyPolicy {
     proxy_lock()
         .read()
         .map(|g| g.clone())
-        .unwrap_or(ProxyPolicy::Auto)
-}
-
-/// Formats a proxy URL for `curl --proxy`, using `socks5h://` so DNS also routes via SOCKS5.
-fn format_curl_proxy(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix("socks5://") {
-        format!("socks5h://{rest}")
-    } else {
-        raw.to_string()
-    }
+        .unwrap_or(ProxyPolicy::System(None))
 }
 
 /// Minimal HTTP(S) client for `gpui::img` URLs using system `curl`.
@@ -149,15 +129,7 @@ fn fetch_bytes(
     if follow {
         cmd.arg("-L");
     }
-    match proxy {
-        ProxyPolicy::Direct => {
-            cmd.args(["--noproxy", "*"]);
-        }
-        ProxyPolicy::Use(url) => {
-            cmd.args(["--proxy", &format_curl_proxy(url)]);
-        }
-        ProxyPolicy::Auto => {}
-    }
+    proxy.configure_curl(&mut cmd);
     cmd.args(["--", uri])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
@@ -194,7 +166,7 @@ fn fetch_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::{ProxyPolicy, current_proxy_policy, format_curl_proxy, is_allowed_http_uri, set_proxy_policy};
+    use super::is_allowed_http_uri;
 
     #[test]
     fn allows_only_http_and_https() {
@@ -202,19 +174,5 @@ mod tests {
         assert!(is_allowed_http_uri("http://example.com/thumb.png"));
         assert!(!is_allowed_http_uri("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_http_uri("javascript:alert(1)"));
-    }
-
-    #[test]
-    fn updates_proxy_policy_and_formats_socks5h() {
-        set_proxy_policy("custom", Some("socks5://127.0.0.1:1080".into()));
-        assert_eq!(
-            current_proxy_policy(),
-            ProxyPolicy::Use("socks5://127.0.0.1:1080".into())
-        );
-        assert_eq!(format_curl_proxy("socks5://127.0.0.1:1080"), "socks5h://127.0.0.1:1080");
-        assert_eq!(format_curl_proxy("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
-
-        set_proxy_policy("none", None);
-        assert_eq!(current_proxy_policy(), ProxyPolicy::Direct);
     }
 }
