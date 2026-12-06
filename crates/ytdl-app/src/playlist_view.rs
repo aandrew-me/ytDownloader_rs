@@ -5,9 +5,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{
-    LayoutDirection, LogicalStyledExt as _, Progress as BaseProgress, Transition, transition,
-};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -17,7 +14,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
     VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
@@ -25,8 +22,7 @@ use gpui_kit::{
     FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     PathPromptOptions, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, relative, rems, rgb,
-    size,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb, size,
 };
 use ytdl_core::history::HistoryItem;
 use ytdl_core::i18n::Translations;
@@ -43,6 +39,7 @@ use ytdl_core::ytdlp::{
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
+use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
@@ -1293,56 +1290,10 @@ impl PlaylistView {
             }))
     }
 
-    fn download_progress(
-        id: ElementId,
-        percent: f32,
-        palette: ThemePalette,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement + use<> {
-        let motion = cx.theme().motion_tokens();
-        let value = transition(
-            (id.clone(), "indicator"),
-            percent,
-            Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
-            window,
-            cx,
-        );
-        let angle = if LayoutDirection::global(cx).is_rtl() {
-            270.
-        } else {
-            90.
-        };
-
-        BaseProgress::new(id)
-            .value(percent)
-            .w_full()
-            .h(px(6.))
-            .relative()
-            .rounded(px(3.))
-            .overflow_hidden()
-            .bg(hsla(palette.box_separation))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .inset_s(px(0.), cx)
-                    .h_full()
-                    .w(relative((value / 100.).clamp(0., 1.)))
-                    .rounded(px(3.))
-                    .bg(linear_gradient(
-                        angle,
-                        linear_color_stop(hsla(palette.blue_btn), 0.),
-                        linear_color_stop(hsla(0x38bdf8), 1.),
-                    )),
-            )
-    }
-
     fn render_batch_section(
         &self,
         palette: ThemePalette,
         reveal: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let paste_banner = self.render_paste_banner(self.batch_is_downloading, cx);
@@ -2184,7 +2135,6 @@ impl PlaylistView {
                 )
             })
             .when(self.batch_is_downloading || !self.batch_items.is_empty(), |col| {
-                let tr = &self.state.read(cx).translations;
                 col.child(
                     v_flex()
                         .w_full()
@@ -2271,9 +2221,7 @@ impl PlaylistView {
                                             overall_pct.round() as u32
                                         ))),
                                 )
-                                .child(Self::download_progress(
-                                    "pl-batch-overall".into(), overall_pct, palette, window, cx,
-                                )),
+                                .child(ProgressBar::new("pl-batch-overall", overall_pct).compact()),
                         )
                         .child(
                             v_flex()
@@ -2331,9 +2279,7 @@ impl PlaylistView {
                                                         .font_semibold()
                                                         .child(format!("{}. {}", item.index, item.title)),
                                                 )
-                                                .child(Self::download_progress(
-                                                    ("pl-batch-prog", idx).into(), item.percent, palette, window, cx,
-                                                ))
+                                                .child(ProgressBar::new(("pl-batch-prog", idx), item.percent).compact())
                                                 .child(
                                                     div()
                                                         .truncate()
@@ -2352,7 +2298,6 @@ impl PlaylistView {
         &self,
         idx: usize,
         palette: ThemePalette,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let row = &self.selective_entries[idx];
@@ -2550,9 +2495,7 @@ impl PlaylistView {
                                 .w_full()
                                 .gap_1()
                                 .pt_1()
-                                .child(Self::download_progress(
-                                    ("pl-sel-prog", idx).into(), row.percent, palette, window, cx,
-                                ))
+                                .child(ProgressBar::new(("pl-sel-prog", idx), row.percent).compact())
                                 .child(
                                     div()
                                         .truncate()
@@ -2897,9 +2840,7 @@ impl PlaylistView {
                                                 overall_pct.round() as u32
                                             ))),
                                     )
-                                    .child(Self::download_progress(
-                                        "pl-selective-overall".into(), overall_pct, palette, window, cx,
-                                    )),
+                                    .child(ProgressBar::new("pl-selective-overall", overall_pct).compact()),
                             )
                         })
                         .child(
@@ -2940,14 +2881,13 @@ impl PlaylistView {
                                         cx.entity(),
                                         "sel-virtual-list",
                                         self.selective_item_sizes.clone(),
-                                        move |view, visible_range, window, cx| {
+                                        move |view, visible_range, _, cx| {
                                             let mut items = Vec::with_capacity(visible_range.len());
                                             for idx in visible_range {
                                                 if idx < view.selective_entries.len() {
                                                     items.push(view.render_selective_row(
                                                         idx,
                                                         palette,
-                                                        window,
                                                         cx,
                                                     ));
                                                 }
@@ -3110,7 +3050,7 @@ impl Render for PlaylistView {
                     )
                     .child(match self.mode {
                         PlaylistMode::Batch => {
-                            self.render_batch_section(palette, reveal_batch, window, cx).into_any_element()
+                            self.render_batch_section(palette, reveal_batch, cx).into_any_element()
                         }
                         PlaylistMode::Selective => self
                             .render_selective_section(palette, reveal_selective, window, cx)

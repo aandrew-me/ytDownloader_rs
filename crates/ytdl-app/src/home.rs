@@ -14,7 +14,6 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
@@ -48,6 +47,7 @@ use ytdl_core::ytdlp::{
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
+use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, hsla, palette_for};
 
@@ -3999,8 +3999,7 @@ impl HomeView {
                                                 .test_support()
                                                 .w_full()
                                                 .child(
-                                                    Progress::new(("prog", entry_id))
-                                                        .value(entry.percent),
+                                                    ProgressBar::new(("prog", entry_id), entry.percent),
                                                 ),
                                         )
                                     },

@@ -295,7 +295,7 @@ pub fn apply_theme(id: &str, cx: &mut App) {
         theme.colors.sidebar_accent_foreground = fg;
         theme.colors.sidebar_primary = blue;
         theme.colors.sidebar_primary_foreground = white;
-        theme.colors.progress_bar = green;
+        theme.colors.progress_bar = blue;
         theme.colors.slider_bar = blue;
         theme.colors.slider_thumb = white;
         theme.colors.switch = box_toggle;

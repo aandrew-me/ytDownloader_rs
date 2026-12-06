@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use cargo_packager_updater::{Update, UpdateFormat};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, Entity, InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
@@ -15,6 +14,7 @@ use ytdl_core::config::acquire_single_instance_lock;
 use ytdl_core::updater::{self, Offer};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
+use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::SmoothScrollElement as _;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -159,8 +159,7 @@ pub fn show_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) 
             Status::Downloading(_, percent) => {
                 let label = tr.t("downloadingUpdate");
                 body = body.child(format!("{label} · {percent}%")).child(
-                    Progress::new("app-update-progress")
-                        .value(f32::from(*percent))
+                    ProgressBar::new("app-update-progress", f32::from(*percent))
                         .accessibility_label(label.to_owned()),
                 );
                 None

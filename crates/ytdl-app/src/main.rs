@@ -14,6 +14,7 @@ mod mode_toggle;
 mod notifications;
 mod playlist_view;
 mod prefs_view;
+mod progress_bar;
 mod search_view;
 mod sidebar;
 mod smooth_scroll;
