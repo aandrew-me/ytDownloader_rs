@@ -1258,72 +1258,75 @@ impl Render for CompressorView {
                                 )
                             }),
                     )
-                    .when(!self.jobs.is_empty(), |col| {
-                        col.child(
-                            v_flex()
-                                .w_full()
-                                .gap_2()
-                                .when_some(job_to_reveal, |list, index| {
-                                    list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
-                                })
-                                .children(self.jobs.iter().enumerate().map(|(idx, job)| {
-                                    let status_color = match &job.status {
-                                        CompressStatus::Completed(_) => green,
-                                        CompressStatus::Failed(_) | CompressStatus::Cancelled => red,
-                                        _ => muted,
-                                    };
-                                    let done_path = match &job.status {
-                                        CompressStatus::Completed(p) => Some(p.clone()),
-                                        _ => None,
-                                    };
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .p_3()
-                                        .gap_3()
-                                        .items_center()
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(box_main)
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .child(job.filename.clone()),
-                                                )
-                                                .child(
-                                                    ProgressBar::new(("comp-job-prog", idx), job.percent),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(status_color)
-                                                        .child(job.status_text.clone()),
-                                                ),
-                                        )
-                                        .when_some(done_path, |row, p| {
-                                            row.child(
-                                                Button::new(("comp-open-out", idx))
-                                                    .cursor_pointer()
-                                                    .outline()
-                                                    .with_size(Size::Small)
-                                                    .icon(IconName::FolderOpen)
-                                                    .label("Open")
-                                                    .on_click(move |_, _, _| {
-                                                        let _ = reveal_in_file_manager(&p);
-                                                    }),
-                                            )
-                                        })
-                                })),
-                        )
-                    }),
             )
+            .when(!self.jobs.is_empty(), |page| {
+                page.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .max_w(px(980.))
+                        .mx_auto()
+                        .gap_2()
+                        .when_some(job_to_reveal, |list, index| {
+                            list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
+                        })
+                        .children(self.jobs.iter().enumerate().map(|(idx, job)| {
+                            let status_color = match &job.status {
+                                CompressStatus::Completed(_) => green,
+                                CompressStatus::Failed(_) | CompressStatus::Cancelled => red,
+                                _ => muted,
+                            };
+                            let done_path = match &job.status {
+                                CompressStatus::Completed(p) => Some(p.clone()),
+                                _ => None,
+                            };
+                            h_flex_dir(cx)
+                                .w_full()
+                                .p_3()
+                                .gap_3()
+                                .items_center()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(box_main)
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .child(job.filename.clone()),
+                                        )
+                                        .child(
+                                            ProgressBar::new(("comp-job-prog", idx), job.percent),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(status_color)
+                                                .child(job.status_text.clone()),
+                                        ),
+                                )
+                                .when_some(done_path, |row, p| {
+                                    row.child(
+                                        Button::new(("comp-open-out", idx))
+                                            .cursor_pointer()
+                                            .outline()
+                                            .with_size(Size::Small)
+                                            .icon(IconName::FolderOpen)
+                                            .label("Open")
+                                            .on_click(move |_, _, _| {
+                                                let _ = reveal_in_file_manager(&p);
+                                            }),
+                                    )
+                                })
+                        })),
+                )
+            })
     }
 }
 
