@@ -80,6 +80,7 @@ pub enum PlaylistBatchEvent {
     ItemStarted {
         index: String,
         title: String,
+        thumbnail: String,
         total_count: Option<usize>,
     },
     Progress(ProgressEvent),
@@ -432,6 +433,7 @@ pub fn build_batch_playlist_args(binaries: &BinaryPaths, spec: &BatchPlaylistSpe
         format!("{start}:{end_str}"),
         "--newline".to_string(),
         "--progress".to_string(),
+        "--no-quiet".to_string(),
         "--encoding".to_string(),
         "utf-8".to_string(),
     ];
@@ -460,9 +462,9 @@ pub fn build_batch_playlist_args(binaries: &BinaryPaths, spec: &BatchPlaylistSpe
     }
     args.push("--compat-options".to_string());
     args.push("no-youtube-unavailable-videos".to_string());
-    args.push("--exec".to_string());
+    args.push("--print".to_string());
     args.push(
-        "before_dl:echo [Item info]:::%(playlist_index)q:::%(title)q:::%(thumbnail)q:::%(playlist_count)q"
+        "before_dl:[Item info] %(.{playlist_index,title,thumbnail,playlist_count})j"
             .to_string(),
     );
 
@@ -566,18 +568,6 @@ pub fn build_batch_playlist_args(binaries: &BinaryPaths, spec: &BatchPlaylistSpe
     args
 }
 
-fn unquote_exec_field(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 /// Parses a single stdout line during a Batch Playlist download.
 pub fn parse_batch_playlist_line(line: &str) -> Option<PlaylistBatchEvent> {
     let trimmed = line.trim();
@@ -585,26 +575,27 @@ pub fn parse_batch_playlist_line(line: &str) -> Option<PlaylistBatchEvent> {
         return None;
     }
 
+    if let Some(json) = trimmed.strip_prefix("[Item info] ") {
+        #[derive(Deserialize)]
+        struct ItemInfo {
+            playlist_index: Option<usize>,
+            title: Option<String>,
+            thumbnail: Option<String>,
+            playlist_count: Option<usize>,
+        }
+
+        let item: ItemInfo = serde_json::from_str(json).ok()?;
+        return Some(PlaylistBatchEvent::ItemStarted {
+            index: item.playlist_index.map_or_else(|| "NA".into(), |n| n.to_string()),
+            title: item.title.unwrap_or_else(|| "NA".into()),
+            thumbnail: item.thumbnail.unwrap_or_default(),
+            total_count: item.playlist_count.filter(|&n| n > 0),
+        });
+    }
+
     if let Some((_, after)) = trimmed.split_once("Downloading playlist: ") {
         let name = sanitize_playlist_folder_name(after.trim());
         return Some(PlaylistBatchEvent::PlaylistTitle(name));
-    }
-
-    if trimmed.starts_with("[Item info]:::") {
-        let parts: Vec<&str> = trimmed.split(":::").collect();
-        if parts.len() >= 3 {
-            let index = unquote_exec_field(parts[1]);
-            let title = unquote_exec_field(parts[2]);
-            let total_count = parts
-                .get(4)
-                .and_then(|s| unquote_exec_field(s).parse::<usize>().ok())
-                .filter(|&n| n > 0);
-            return Some(PlaylistBatchEvent::ItemStarted {
-                index,
-                title,
-                total_count,
-            });
-        }
     }
 
     parse_ytdlp_line(trimmed).map(PlaylistBatchEvent::Progress)
@@ -777,7 +768,7 @@ bad json line
             .expect("playlist title");
         assert_eq!(ev1, PlaylistBatchEvent::PlaylistTitle("Rust Talks".into()));
 
-        let item_info = "[Item info]:::2:::\"Intro Video\":::https://img:::10";
+        let item_info = r#"[Item info] {"playlist_index":2,"title":"Intro ::: \"Video\"","thumbnail":"https://img/1.jpg?a=1&b=2","playlist_count":10}"#;
         assert_eq!(
             parse_batch_playlist_line(&format!("[Exec] Executing command: echo {item_info}")),
             None
@@ -788,9 +779,19 @@ bad json line
             ev2,
             PlaylistBatchEvent::ItemStarted {
                 index: "2".into(),
-                title: "Intro Video".into(),
+                title: "Intro ::: \"Video\"".into(),
+                thumbnail: "https://img/1.jpg?a=1&b=2".into(),
                 total_count: Some(10),
             }
+        );
+        assert_eq!(
+            parse_batch_playlist_line(r#"[Item info] {"title":"Single video","thumbnail":null}"#),
+            Some(PlaylistBatchEvent::ItemStarted {
+                index: "NA".into(),
+                title: "Single video".into(),
+                thumbnail: String::new(),
+                total_count: None,
+            })
         );
     }
 }
