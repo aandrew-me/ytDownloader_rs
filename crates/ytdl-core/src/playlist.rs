@@ -590,9 +590,8 @@ pub fn parse_batch_playlist_line(line: &str) -> Option<PlaylistBatchEvent> {
         return Some(PlaylistBatchEvent::PlaylistTitle(name));
     }
 
-    if let Some(info_pos) = trimmed.find("[Item info]") {
-        let slice = &trimmed[info_pos..];
-        let parts: Vec<&str> = slice.split(":::").collect();
+    if trimmed.starts_with("[Item info]:::") {
+        let parts: Vec<&str> = trimmed.split(":::").collect();
         if parts.len() >= 3 {
             let index = unquote_exec_field(parts[1]);
             let title = unquote_exec_field(parts[2]);
@@ -778,10 +777,13 @@ bad json line
             .expect("playlist title");
         assert_eq!(ev1, PlaylistBatchEvent::PlaylistTitle("Rust Talks".into()));
 
-        let ev2 = parse_batch_playlist_line(
-            "[Item info]:::\"2\":::\"Intro Video\":::\"https://img\":::\"10\"",
-        )
-        .expect("item info");
+        let item_info = "[Item info]:::2:::\"Intro Video\":::https://img:::10";
+        assert_eq!(
+            parse_batch_playlist_line(&format!("[Exec] Executing command: echo {item_info}")),
+            None
+        );
+
+        let ev2 = parse_batch_playlist_line(item_info).expect("item info");
         assert_eq!(
             ev2,
             PlaylistBatchEvent::ItemStarted {
