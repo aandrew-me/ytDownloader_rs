@@ -997,15 +997,18 @@ impl Render for CompressorView {
                                     .w_full()
                                     .min_w_0()
                                     .flex_wrap()
+                                    .items_stretch()
                                     .gap_2p5()
                                     .children(presets.iter().take(5).cloned().enumerate().map(
                                         |(idx, (kind, label, desc))| {
                                             let active = self.quality_preset == kind;
                                             v_flex()
                                                 .id(("comp-preset", idx))
+                                                .test_support()
                                                 .flex_1()
                                                 .min_w(px(140.))
-                                                .h(px(88.))
+                                                .min_h(px(88.))
+                                                .overflow_hidden()
                                                 .p_4()
                                                 .gap_1()
                                                 .rounded(px(12.))
@@ -1019,6 +1022,11 @@ impl Render for CompressorView {
                                                 }))
                                                 .child(
                                                     div()
+                                                        .id(("comp-preset-label", idx))
+                                                        .test_support()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .whitespace_normal()
                                                         .text_sm()
                                                         .font_semibold()
                                                         .text_color(if active { white() } else { fg })
@@ -1026,6 +1034,11 @@ impl Render for CompressorView {
                                                 )
                                                 .child(
                                                     div()
+                                                        .id(("comp-preset-desc", idx))
+                                                        .test_support()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .whitespace_normal()
                                                         .text_xs()
                                                         .text_color(if active {
                                                             white().opacity(0.85)
@@ -1042,8 +1055,11 @@ impl Render for CompressorView {
                                 let active = self.quality_preset == kind;
                                 v_flex()
                                     .id("comp-preset-target-percent")
+                                    .test_support()
                                     .w_full()
-                                    .h(px(72.))
+                                    .min_w_0()
+                                    .min_h(px(72.))
+                                    .overflow_hidden()
                                     .items_center()
                                     .justify_center()
                                     .p_3()
@@ -1057,8 +1073,31 @@ impl Render for CompressorView {
                                         this.quality_preset = kind;
                                         cx.notify();
                                     }))
-                                    .child(div().text_sm().font_semibold().text_color(if active { white() } else { fg }).child(label))
-                                    .child(div().text_xs().text_color(if active { white().opacity(0.85) } else { muted }).child(desc))
+                                    .child(
+                                        div()
+                                            .id("comp-preset-target-percent-label")
+                                            .test_support()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_center()
+                                            .whitespace_normal()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(if active { white() } else { fg })
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("comp-preset-target-percent-desc")
+                                            .test_support()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_center()
+                                            .whitespace_normal()
+                                            .text_xs()
+                                            .text_color(if active { white().opacity(0.85) } else { muted })
+                                            .child(desc),
+                                    )
                             })
                             .when(self.quality_preset == QualityPresetKind::Custom, |card| {
                                 card.child(
@@ -1653,6 +1692,41 @@ mod tests {
                     .as_deref(),
                 Some("ffmpeg exited with status 1\nfull stderr line")
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn quality_preset_cards_contain_wrapped_text_without_overflow(cx: &mut TestAppContext) {
+        let (win, _view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| CompressorView::new(state, window, cx))
+            })
+            .expect("open test CompressorView window")
+        });
+        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            for idx in 0..5usize {
+                let card = window.find(("comp-preset", idx)).bounds();
+                let label = window.find(("comp-preset-label", idx)).bounds();
+                let desc = window.find(("comp-preset-desc", idx)).bounds();
+                assert!(
+                    label.right() <= card.right() && desc.right() <= card.right(),
+                    "preset {idx} text overflowed horizontally: card={card:?}, label={label:?}, desc={desc:?}"
+                );
+                assert!(
+                    desc.bottom() <= card.bottom(),
+                    "preset {idx} text overflowed vertically: card={card:?}, desc={desc:?}"
+                );
+            }
+            let pct_card = window.find("comp-preset-target-percent").bounds();
+            let pct_label = window.find("comp-preset-target-percent-label").bounds();
+            let pct_desc = window.find("comp-preset-target-percent-desc").bounds();
+            assert!(pct_label.right() <= pct_card.right() && pct_desc.right() <= pct_card.right());
+            assert!(pct_desc.bottom() <= pct_card.bottom());
         })
         .unwrap();
     }
