@@ -19,6 +19,16 @@ Pure-Rust desktop port of `../ytDownloader` using `gpui-kit` (`gpui-pre` + `gpui
 - **Fonts & icons**: `assets::AppAssets` serves `crates/ytdownloader-app/assets/` (`Inter.ttf`, `Ubuntu-Regular.ttf`, `JetBrainsMono-Regular.ttf`, PNGs, inline `AppIcon` SVGs) and falls back to `gpui_kit::assets::AllAssets`.
 - **`#[gpui_kit::test]` UI tests**: Configured via `[dev-dependencies] gpui-kit = { features = ["test-support"] }`. Plain `div().id(...)` elements are only queryable with `window.find` / `window.try_find` if `.test_support()` is attached; `ElementSnapshot` has no `.exists()` (use `window.try_find(...).is_some()`). Windows has no GPUI headless pixel renderer.
 
+## GPUI Code Readability
+
+Follow GPUI Kit's Coding Guides and Design Guides.
+
+- Keep `render()` declarative. Make the main regions and their order easy to see.
+- Aim for at most 2–3 levels of inline `.child()` nesting. Use deeper nesting when it makes a small layout easier to read as a whole.
+- Give complex one-off elements descriptive local names. Extract substantial UI regions into focused helpers named for their role, such as `render_toolbar` or `render_empty_state`.
+- Reuse existing layout and styling helpers. Extract a shared helper when repeated styling serves the same UI purpose. Keep simple elements inline and avoid new components, entities, traits, or macros solely to reduce indentation.
+- Preserve the layout, appearance, and behavior of the view when refactoring. Favor code that is easy to scan, even if it takes more lines.
+
 ## Differential app updates
 
 The release workflow publishes a signed manifest that includes the size and SHA-256 of each NSIS and AppImage block map. The updater uses the installed AppImage or a cached NSIS installer to download only missing byte ranges when the savings are sufficient. It falls back to the full signed package when needed.
