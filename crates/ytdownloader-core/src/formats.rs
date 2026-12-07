@@ -63,6 +63,8 @@ pub struct MediaFormat {
     #[serde(default)]
     pub format_note: Option<String>,
     #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
     pub height: Option<u32>,
     #[serde(default)]
     pub fps: Option<f64>,
@@ -238,70 +240,28 @@ pub fn build_format_selection(
 ) -> FormatSelection {
     let formats = &meta.formats;
 
-    let mut best_match_height = formats
-        .iter()
-        .filter(|f| f.video_ext.as_deref() != Some("none"))
-        .filter_map(|f| f.height)
-        .filter(|&h| h <= preferred_height)
-        .max()
-        .unwrap_or(0);
-
-    if best_match_height == 0 {
-        best_match_height = formats.iter().filter_map(|f| f.height).max().unwrap_or(0);
-    }
-
-    let mut available_codecs: Vec<&str> = Vec::new();
-    for f in formats {
-        if f.height == Some(best_match_height)
-            && let Some(vc) = f.vcodec.as_deref()
-        {
-            let prefix = vc.split('.').next().unwrap_or(vc);
-            if !available_codecs.contains(&prefix) {
-                available_codecs.push(prefix);
-            }
-        }
-    }
-
-    let final_codec = if available_codecs.contains(&preferred_codec) {
-        preferred_codec
-    } else {
-        available_codecs.last().copied().unwrap_or(preferred_codec)
-    };
-
-    let audio_only: Vec<&MediaFormat> = formats.iter().filter(|f| f.is_audio_only()).collect();
-    let standalone_pref = if preferred_audio_ext.eq_ignore_ascii_case("opus")
+    let audio_pref = if preferred_audio_ext.eq_ignore_ascii_case("opus")
         || preferred_audio_ext.eq_ignore_ascii_case("webm")
     {
         "opus"
     } else {
         "m4a"
     };
-    let video_is_webm = final_codec == "vp9" || final_codec == "av01";
-    let video_audio_pref = if video_is_webm { "opus" } else { "m4a" };
-
-    let best_standalone_id = audio_only
+    let best_audio_id = formats
         .iter()
+        .filter(|f| f.is_audio_only() && (show_more_formats || f.ext != "webm"))
         .max_by(|a, b| {
-            score_audio(a, standalone_pref)
-                .partial_cmp(&score_audio(b, standalone_pref))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|f| f.format_id.as_str());
-
-    let best_audio_for_video_id = audio_only
-        .iter()
-        .max_by(|a, b| {
-            score_audio(a, video_audio_pref)
-                .partial_cmp(&score_audio(b, video_audio_pref))
+            score_audio(a, audio_pref)
+                .partial_cmp(&score_audio(b, audio_pref))
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .map(|f| f.format_id.as_str());
 
     let mut video_options = Vec::new();
     let mut audio_options = Vec::new();
+    let mut best_video_rank = None;
     let mut default_video_index = None;
     let mut default_audio_index = None;
-    let mut selected_video_has_audio = false;
 
     for format in formats {
         let display_size = format_display_size(format, meta.duration);
@@ -314,12 +274,20 @@ pub fn build_format_selection(
 
             let has_audio = format.has_audio();
             let height = format.height.unwrap_or(0);
-            if default_video_index.is_none()
-                && height == best_match_height
-                && vc.starts_with(final_codec)
-            {
+            // The same quality setting applies to portrait and landscape video.
+            let resolution = format
+                .width
+                .filter(|&width| width > 0)
+                .unwrap_or(height)
+                .min(height);
+            let rank = (
+                resolution > 0 && resolution <= preferred_height,
+                !preferred_codec.is_empty() && vc.starts_with(preferred_codec),
+                resolution,
+            );
+            if best_video_rank.is_none_or(|best| rank > best) {
+                best_video_rank = Some(rank);
                 default_video_index = Some(video_options.len());
-                selected_video_has_audio = has_audio;
             }
 
             let fps_suffix = if format.fps.is_some_and(|fps| (fps - 60.0).abs() < 0.5) {
@@ -327,8 +295,8 @@ pub fn build_format_selection(
             } else {
                 ""
             };
-            let quality = if height > 0 {
-                format!("{height}p{fps_suffix}")
+            let quality = if resolution > 0 {
+                format!("{resolution}p{fps_suffix}")
             } else {
                 "???p".to_string()
             };
@@ -388,7 +356,7 @@ pub fn build_format_selection(
                 .map(|l| format!(" ({l})"))
                 .unwrap_or_default();
 
-            if best_standalone_id == Some(format.format_id.as_str()) {
+            if best_audio_id == Some(format.format_id.as_str()) {
                 default_audio_index = Some(audio_options.len());
             }
 
@@ -401,25 +369,7 @@ pub fn build_format_selection(
         }
     }
 
-    if default_video_index.is_none() && !video_options.is_empty() {
-        default_video_index = Some(0);
-        selected_video_has_audio = video_options[0].has_audio;
-    }
-    if default_audio_index.is_none() && !audio_options.is_empty() {
-        default_audio_index = Some(0);
-    }
-
     let mut audio_for_video_options = audio_options.clone();
-    let mut default_audio_for_video_index = if !selected_video_has_audio {
-        best_audio_for_video_id.and_then(|best_id| {
-            audio_for_video_options
-                .iter()
-                .position(|opt| opt.format_id == best_id)
-        })
-    } else {
-        None
-    };
-
     let no_audio_idx = audio_for_video_options.len();
     audio_for_video_options.push(AudioFormatOption {
         format_id: "none".to_string(),
@@ -427,9 +377,10 @@ pub fn build_format_selection(
         label: "No Audio".to_string(),
         value: "none|none".to_string(),
     });
-    if default_audio_for_video_index.is_none() {
-        default_audio_for_video_index = Some(no_audio_idx);
-    }
+    let default_audio_for_video_index = match default_video_index {
+        Some(i) if !video_options[i].has_audio => default_audio_index.or(Some(no_audio_idx)),
+        _ => Some(no_audio_idx),
+    };
 
     FormatSelection {
         video_options,
@@ -586,6 +537,59 @@ mod tests {
         assert_eq!(sel.audio_options.len(), 2);
         assert_eq!(sel.default_audio_index, Some(0));
         assert_eq!(sel.default_audio_for_video_index, Some(0));
+    }
+
+    #[test]
+    fn prefers_avc_and_original_m4a_for_portrait_video() {
+        let mut meta: VideoMetadata = serde_json::from_str(
+            r#"{"formats": [
+                {"format_id": "135", "ext": "mp4", "width": 480, "height": 854, "vcodec": "avc1.4D401F", "acodec": "none"},
+                {"format_id": "788", "ext": "mp4", "width": 608, "height": 1080, "vcodec": "av01.0.04M.08", "acodec": "none"},
+                {"format_id": "137", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1.640028", "acodec": "none"},
+                {"format_id": "399", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "av01.0.08M.08", "acodec": "none"},
+                {"format_id": "140-1", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "format_note": "original (default)", "abr": 130.0},
+                {"format_id": "251-1", "ext": "webm", "vcodec": "none", "acodec": "opus", "format_note": "original (default)", "abr": 142.0}
+            ]}"#,
+        )
+        .expect("format fixture");
+
+        let selection = build_format_selection(&meta, 1080, "avc1", "m4a", true);
+        assert_eq!(
+            selection
+                .default_video_index
+                .map(|i| selection.video_options[i].format_id.as_str()),
+            Some("137")
+        );
+        assert_eq!(
+            selection
+                .default_audio_for_video_index
+                .map(|i| selection.audio_for_video_options[i].format_id.as_str()),
+            Some("140-1")
+        );
+
+        meta.formats.remove(2);
+        let selection = build_format_selection(&meta, 1080, "avc1", "m4a", true);
+        assert_eq!(
+            selection
+                .default_video_index
+                .map(|i| selection.video_options[i].format_id.as_str()),
+            Some("135")
+        );
+
+        meta.formats.remove(0);
+        let selection = build_format_selection(&meta, 1080, "avc1", "m4a", true);
+        assert_eq!(
+            selection
+                .default_video_index
+                .map(|i| selection.video_options[i].format_id.as_str()),
+            Some("399")
+        );
+        assert_eq!(
+            selection
+                .default_audio_for_video_index
+                .map(|i| selection.audio_for_video_options[i].ext.as_str()),
+            Some("m4a")
+        );
     }
 
     #[test]
