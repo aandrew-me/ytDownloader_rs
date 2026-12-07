@@ -34,7 +34,7 @@ use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, reso
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
-use crate::themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
+use crate::themes::{AVAILABLE_THEMES, apply_zoom, transition_theme};
 use crate::updater::{self, Status as AppUpdateStatus};
 
 const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
@@ -602,7 +602,7 @@ impl PrefsView {
 
         subs.push(cx.subscribe(&theme_select, |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
             if let SelectEvent::Confirm(Some(val)) = ev {
-                apply_theme(val, cx);
+                transition_theme(val, cx);
                 this.state.update(cx, |st, _| {
                     st.config.theme = val.clone();
                     st.save();
@@ -3454,6 +3454,7 @@ mod tests {
     use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
 
     use crate::assets::register_app_fonts;
+    use crate::themes::apply_theme;
 
     #[test]
     fn language_search_matches_native_and_english_names_and_locale_codes() {

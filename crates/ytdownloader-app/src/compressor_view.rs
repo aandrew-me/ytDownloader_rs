@@ -33,7 +33,7 @@ use ytdownloader_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 use crate::app_state::{AppState, h_flex_dir};
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
-use crate::themes::{hsla, palette_for};
+use crate::themes::{active_palette_or, hsla};
 
 #[derive(Clone)]
 struct SelectOpt {
@@ -766,7 +766,7 @@ impl Render for CompressorView {
             presets,
         ) = {
             let st = self.state.read(cx);
-            let palette = *palette_for(&st.config.theme);
+            let palette = active_palette_or(&st.config.theme, cx);
             let tr = &st.translations;
             let (crf_desc_key, crf_desc_fallback) = Self::crf_description_key(self.crf_value);
             (

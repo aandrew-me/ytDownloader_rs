@@ -67,7 +67,7 @@ use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
 use search_view::{SearchEvent, SearchView};
 use sidebar::app_sidebar;
-use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom};
+use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom, transition_theme};
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
 const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
@@ -345,7 +345,7 @@ impl MainShell {
 
         let sub = cx.subscribe(&theme_select, |this, _, ev: &SelectEvent<Vec<ThemeItem>>, cx| {
             if let SelectEvent::Confirm(Some(val)) = ev {
-                apply_theme(val, cx);
+                transition_theme(val, cx);
                 this.state.update(cx, |st, _| {
                     st.config.theme = val.clone();
                     st.save();
@@ -427,7 +427,7 @@ impl Render for MainShell {
         let theme = cx.theme();
         let st = self.state.read(cx);
         let collapsed = st.config.sidebar_collapsed;
-        let palette = themes::palette_for(&st.config.theme);
+        let palette = themes::active_palette_or(&st.config.theme, cx);
         let theme_hdr = st.translations.t_or("theme", "THEME").to_uppercase();
         let dl_ytdlp_title = st
             .translations
@@ -616,7 +616,7 @@ impl Render for MainShell {
                                 .unwrap_or(0);
                             AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
                         };
-                        apply_theme(next_id, cx);
+                        transition_theme(next_id, cx);
                         this.state.update(cx, |st, _| {
                             st.config.theme = next_id.to_string();
                             st.save();

@@ -1,9 +1,11 @@
 //! All 9 ytDownloader color themes ported from `assets/css/themes.css`.
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, px, rgb};
+use std::time::Duration;
 
-#[derive(Debug, Clone, Copy)]
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+use gpui_kit::{App, Global, Hsla, px, rgb};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
     pub id: &'static str,
     pub label: &'static str,
@@ -198,11 +200,66 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
     },
 ];
 
+const THEME_TRANSITION_DURATION: Duration = Duration::from_millis(220);
+const THEME_TRANSITION_FRAME: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy)]
+struct ThemeTransitionState {
+    active: ThemePalette,
+    generation: u64,
+}
+
+impl Global for ThemeTransitionState {}
+
+fn lerp_rgb(from: u32, to: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |shift: u32| -> u32 {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        (a + (b - a) * t).round().clamp(0.0, 255.0) as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+impl ThemePalette {
+    /// Linearly interpolates all color channels between two palettes.
+    pub fn lerp(from: &Self, to: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let pick_to = t >= 0.5;
+        Self {
+            id: if pick_to { to.id } else { from.id },
+            label: if pick_to { to.label } else { from.label },
+            is_dark: if pick_to { to.is_dark } else { from.is_dark },
+            background: lerp_rgb(from.background, to.background, t),
+            text: lerp_rgb(from.text, to.text, t),
+            box_main: lerp_rgb(from.box_main, to.box_main, t),
+            box_toggle: lerp_rgb(from.box_toggle, to.box_toggle, t),
+            box_separation: lerp_rgb(from.box_separation, to.box_separation, t),
+            box_toggle_on: lerp_rgb(from.box_toggle_on, to.box_toggle_on, t),
+            item_bg: lerp_rgb(from.item_bg, to.item_bg, t),
+            select: lerp_rgb(from.select, to.select, t),
+            green_btn: lerp_rgb(from.green_btn, to.green_btn, t),
+            green_btn_bottom: lerp_rgb(from.green_btn_bottom, to.green_btn_bottom, t),
+            red_btn: lerp_rgb(from.red_btn, to.red_btn, t),
+            red_btn_bottom: lerp_rgb(from.red_btn_bottom, to.red_btn_bottom, t),
+            blue_btn: lerp_rgb(from.blue_btn, to.blue_btn, t),
+            blue_btn_bottom: lerp_rgb(from.blue_btn_bottom, to.blue_btn_bottom, t),
+        }
+    }
+}
+
 pub fn palette_for(id: &str) -> &'static ThemePalette {
     AVAILABLE_THEMES
         .iter()
         .find(|t| t.id.eq_ignore_ascii_case(id))
         .unwrap_or(&AVAILABLE_THEMES[0])
+}
+
+/// Returns the active (possibly mid-transition) palette, falling back to `palette_for(id)`.
+pub fn active_palette_or(id: &str, cx: &App) -> ThemePalette {
+    cx.try_global::<ThemeTransitionState>()
+        .map(|s| s.active)
+        .unwrap_or_else(|| *palette_for(id))
 }
 
 pub fn hsla(hex: u32) -> Hsla {
@@ -219,19 +276,11 @@ pub fn apply_zoom(factor: f32, cx: &mut App) {
     cx.refresh_windows();
 }
 
-pub fn apply_theme(id: &str, cx: &mut App) {
+fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
     let (prev_font_size, prev_mono_font_size) = {
         let t = cx.theme();
         (t.font_size, t.mono_font_size)
     };
-    let p = palette_for(id);
-    let mode = if p.is_dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-    Theme::change(mode, None, cx);
-
     let bg = hsla(p.background);
     let fg = hsla(p.text);
     let box_main = hsla(p.box_main);
@@ -308,4 +357,144 @@ pub fn apply_theme(id: &str, cx: &mut App) {
         theme.colors.ring = blue;
         theme.colors.caret = fg;
     });
+}
+
+fn next_generation(cx: &App) -> u64 {
+    cx.try_global::<ThemeTransitionState>()
+        .map_or(1, |s| s.generation.wrapping_add(1))
+}
+
+pub fn apply_theme(id: &str, cx: &mut App) {
+    let p = *palette_for(id);
+    let generation = next_generation(cx);
+    cx.set_global(ThemeTransitionState {
+        active: p,
+        generation,
+    });
+    let mode = if p.is_dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, None, cx);
+    apply_palette_to_theme(&p, cx);
+    cx.refresh_windows();
+}
+
+/// Smoothly interpolates from the active theme palette to `id`, respecting `reduce_motion`.
+pub fn transition_theme(id: &str, cx: &mut App) {
+    let target = *palette_for(id);
+    let from = active_palette_or(id, cx);
+    if cx.reduce_motion() || from == target {
+        apply_theme(id, cx);
+        return;
+    }
+
+    let generation = next_generation(cx);
+    cx.set_global(ThemeTransitionState {
+        active: from,
+        generation,
+    });
+    if from.is_dark != target.is_dark {
+        let mode = if target.is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, None, cx);
+        apply_palette_to_theme(&from, cx);
+    }
+
+    let start = cx.background_executor().now();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(THEME_TRANSITION_FRAME).await;
+            let elapsed = cx.background_executor().now().duration_since(start);
+            let raw_t = (elapsed.as_secs_f32() / THEME_TRANSITION_DURATION.as_secs_f32())
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - raw_t).powi(3);
+            let palette = if raw_t >= 1.0 {
+                target
+            } else {
+                ThemePalette::lerp(&from, &target, eased)
+            };
+            let still_current = cx.update(|cx| {
+                let cur_gen = cx
+                    .try_global::<ThemeTransitionState>()
+                    .map_or(0, |s| s.generation);
+                if cur_gen != generation {
+                    return false;
+                }
+                cx.set_global(ThemeTransitionState {
+                    active: palette,
+                    generation,
+                });
+                apply_palette_to_theme(&palette, cx);
+                cx.refresh_windows();
+                true
+            });
+            if !still_current || raw_t >= 1.0 {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lerp_palette_endpoints_and_midpoint() {
+        let dark = palette_for("dark");
+        let light = palette_for("light");
+        assert_eq!(ThemePalette::lerp(dark, light, 0.0), *dark);
+        assert_eq!(ThemePalette::lerp(dark, light, 1.0), *light);
+
+        let mid = ThemePalette::lerp(dark, light, 0.5);
+        assert_ne!(mid.background, dark.background);
+        assert_ne!(mid.background, light.background);
+        assert_eq!(lerp_rgb(0x000000, 0xffffff, 0.5), 0x808080);
+    }
+
+    #[gpui_kit::test]
+    fn transition_theme_interpolates_and_finishes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme("dark", cx);
+            assert_eq!(active_palette_or("dark", cx).id, "dark");
+
+            transition_theme("light", cx);
+            // Immediately after starting, active palette is still the source palette.
+            assert_eq!(
+                active_palette_or("light", cx).background,
+                palette_for("dark").background
+            );
+        });
+
+        // Advance past half the transition duration and verify intermediate interpolation.
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let mid = active_palette_or("light", cx);
+            assert_ne!(mid.background, palette_for("dark").background);
+            assert_ne!(mid.background, palette_for("light").background);
+            assert_eq!(cx.theme().colors.background, hsla(mid.background));
+        });
+
+        // Advance past completion and verify exact target palette.
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let done = active_palette_or("light", cx);
+            assert_eq!(done, *palette_for("light"));
+            assert_eq!(
+                cx.theme().colors.background,
+                hsla(palette_for("light").background)
+            );
+        });
+    }
 }

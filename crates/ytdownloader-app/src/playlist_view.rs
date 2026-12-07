@@ -42,7 +42,7 @@ use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
-use crate::themes::{ThemePalette, hsla, palette_for};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Clone)]
 struct SelectOpt {
@@ -2998,7 +2998,7 @@ impl Render for PlaylistView {
             let st = self.state.read(cx);
             let tr = &st.translations;
             (
-                *palette_for(&st.config.theme),
+                active_palette_or(&st.config.theme, cx),
                 st.download_dir().to_string_lossy().into_owned(),
                 tr_or(tr, "batchPlaylist", "Batch (All)").to_string(),
                 tr_or(tr, "selectivePlaylist", "Selective (Pick Videos)").to_string(),

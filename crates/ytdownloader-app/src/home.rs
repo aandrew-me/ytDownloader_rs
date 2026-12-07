@@ -51,7 +51,7 @@ use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
-use crate::themes::{ThemePalette, hsla, palette_for};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Clone)]
 struct SelectOption {
@@ -4336,7 +4336,7 @@ impl HomeView {
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let config = &self.state.read(cx).config;
-        let palette = palette_for(&config.theme);
+        let palette = &active_palette_or(&config.theme, cx);
         let auto_scroll = config.auto_scroll_downloads && self.download_details.is_none();
         let reveal = self
             .pending_download_reveal
@@ -4875,7 +4875,7 @@ mod tests {
             assert_eq!(options.left() - panel.left(), px(25.));
             assert_eq!(panel.right() - options.right(), px(25.));
 
-            let palette = palette_for("frappe");
+            let palette = crate::themes::palette_for("frappe");
             for color in [hsla(palette.green_btn), hsla(palette.blue_btn)] {
                 let mut button = media_action_button("test-media-action", color, color, cx);
                 assert_eq!(button.style().background, Some(color.into()));

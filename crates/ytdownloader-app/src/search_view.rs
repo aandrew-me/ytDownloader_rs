@@ -23,7 +23,7 @@ use ytdownloader_core::playlist::{SearchResultItem, search_youtube};
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::thumbnail_img;
 use crate::smooth_scroll::SmoothScrollElement as _;
-use crate::themes::{ThemePalette, hsla, palette_for};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Debug, Clone)]
 pub enum SearchEvent {
@@ -297,7 +297,7 @@ impl Render for SearchView {
             let st = self.state.read(cx);
             let tr = &st.translations;
             (
-                *palette_for(&st.config.theme),
+                active_palette_or(&st.config.theme, cx),
                 tr_or(tr, "youtubeSearch", "YouTube Search").to_string(),
                 tr_or(tr, "searching", "Searching...").to_string(),
                 tr_or(tr, "noResultsFound", "No results found").to_string(),

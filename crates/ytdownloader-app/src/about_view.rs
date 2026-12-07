@@ -10,7 +10,7 @@ use gpui_kit::{
 use ytdownloader_core::i18n::Translations;
 
 use crate::app_state::{AppState, h_flex_dir};
-use crate::themes::{ThemePalette, hsla, palette_for};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 pub struct AboutView {
     state: Entity<AppState>,
@@ -87,7 +87,7 @@ impl Render for AboutView {
                 tr_or(tr, "aboutGithub", "GitHub").to_string(),
                 tr_or(tr, "aboutMadeBy", "Made with ❤️ by").to_string(),
             );
-            (*palette_for(&st.config.theme), ver, strings)
+            (active_palette_or(&st.config.theme, cx), ver, strings)
         };
 
         let (tagline, license_lbl, platform_lbl, built_lbl, dl_lbl, github_lbl, made_by_lbl) =

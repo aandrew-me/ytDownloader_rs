@@ -28,7 +28,7 @@ use ytdownloader_core::ytdlp::reveal_in_file_manager;
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::smooth_scroll::smooth_scroll_listener;
-use crate::themes::{ThemePalette, hsla, palette_for};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Clone)]
 struct FormatFilterOption {
@@ -670,7 +670,7 @@ impl Render for HistoryView {
         self.refresh_history(window, cx);
         let (palette, strings) = {
             let st = self.state.read(cx);
-            let palette = *palette_for(&st.config.theme);
+            let palette = active_palette_or(&st.config.theme, cx);
             let tr = &st.translations;
             let strings = (
                 tr_or(tr, "downloadHistory", "Download History").to_string(),
