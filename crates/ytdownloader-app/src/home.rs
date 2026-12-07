@@ -14,13 +14,13 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
+use gpui_kit::component::select::{SearchableVec, Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
     StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
@@ -84,16 +84,21 @@ struct VideoSelectOption {
     codec: String,
     bitrate: String,
     size: String,
+    audio: Option<String>,
+    extended: bool,
 }
 
 impl VideoSelectOption {
-    fn from_format_label(label: &str, value: String) -> Self {
-        let details = label.split_once(" • 🔊").map_or(label, |(details, _)| details);
+    fn from_format_label(label: &str, value: String, extended: bool) -> Self {
+        let (details, audio) = label.split_once(" • 🔊").map_or((label, None), |(details, lang)| {
+            (details, Some(lang.trim().to_string()))
+        });
         let fields: Vec<&str> = details.split(" • ").collect();
-        let (codec, bitrate, size) = if fields.len() >= 5 {
-            (fields[2], fields[3], fields[4])
-        } else {
-            ("", "", fields.get(2).copied().unwrap_or(""))
+        let (codec, bitrate) = match fields.as_slice() {
+            [_, _, codec, bitrate, _] => (*codec, *bitrate),
+            [_, _, bitrate, _] if bitrate.ends_with(" kbps") => ("", *bitrate),
+            [_, _, codec, _] => (*codec, ""),
+            _ => ("", ""),
         };
         Self {
             title: SharedString::from(label.to_string()),
@@ -102,12 +107,15 @@ impl VideoSelectOption {
             container: fields.get(1).copied().unwrap_or("").to_ascii_uppercase(),
             codec: codec.to_string(),
             bitrate: bitrate.to_string(),
-            size: size.to_string(),
+            size: fields
+                .get(2..)
+                .and_then(|details| details.last())
+                .copied()
+                .unwrap_or("")
+                .to_string(),
+            audio,
+            extended,
         }
-    }
-
-    fn is_compact(&self) -> bool {
-        self.codec.is_empty() && self.bitrate.is_empty()
     }
 }
 
@@ -122,51 +130,101 @@ impl SelectItem for VideoSelectOption {
         &self.value
     }
 
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let compact = self.is_compact();
+    fn matches(&self, query: &str) -> bool {
+        matches_format_label(&self.title, query)
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fg = cx.theme().foreground;
 
         h_flex()
             .w_full()
             .min_w_0()
             .items_center()
-            .gap_2()
+            .gap_1()
+            .pl_2()
+            .min_h_7()
             .child(crate::app_state::select_option_cursor())
             .child(
                 div()
-                    .w(px(58.))
-                    .when(compact, |col| col.flex_1().min_w_0())
+                    .w(px(if self.extended { 72. } else { 82. }))
+                    .max_w(gpui_kit::relative(0.22))
                     .truncate()
+                    .text_size(px(15.))
+                    .font_semibold()
                     .child(self.quality.clone()),
             )
             .child(
-                div()
-                    .w(px(52.))
-                    .when(compact, |col| col.flex_1().min_w_0().text_center())
-                    .truncate()
-                    .child(self.container.clone()),
+                h_flex()
+                    .w(px(if self.extended { 56. } else { 76. }))
+                    .max_w(gpui_kit::relative(0.18))
+                    .justify_center()
+                    .child(format_badge(self.container.clone(), cx.theme().secondary)),
             )
-            .when(!compact, |row| {
-                row.child(div().w(px(62.)).truncate().child(self.codec.clone()))
-                    .child(div().w(px(84.)).truncate().child(self.bitrate.clone()))
+            .when(self.extended, |row| {
+                row.child(
+                    div()
+                        .w(px(65.))
+                        .max_w(gpui_kit::relative(0.15))
+                        .text_center()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_family("JetBrains Mono")
+                        .text_color(fg.opacity(0.75))
+                        .child(self.codec.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .max_w(gpui_kit::relative(0.22))
+                        .text_right()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_family("JetBrains Mono")
+                        .text_color(fg.opacity(0.85))
+                        .child(self.bitrate.clone()),
+                )
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(compact, |col| col.text_right())
+                    .text_right()
                     .truncate()
+                    .font_medium()
                     .child(self.size.clone())
                     .id("video-format-size")
                     .test_support(),
             )
+            .child(
+                h_flex()
+                    .w(px(if self.extended { 80. } else { 60. }))
+                    .max_w(gpui_kit::relative(0.16))
+                    .min_w_0()
+                    .gap_1()
+                    .pl_1()
+                    .when_some(self.audio.clone(), |col, language| {
+                        col.child(
+                            Icon::new(AppIcon::Music)
+                                .xsmall()
+                                .text_color(hsla(0x10b981)),
+                        )
+                        .child(div().min_w_0().truncate().text_xs().child(language))
+                    }),
+            )
     }
 }
 
-#[derive(Default)]
-struct VideoFormatItems(Vec<VideoSelectOption>);
+struct FormatItems<T>(SearchableVec<T>);
 
-impl SelectDelegate for VideoFormatItems {
-    type Item = VideoSelectOption;
+impl<T: SelectItem> FormatItems<T> {
+    fn new(items: Vec<T>) -> Self {
+        Self(items.into())
+    }
+}
+
+impl<T: SelectItem + 'static> SelectDelegate for FormatItems<T> {
+    type Item = T;
 
     fn items_count(&self, section: usize) -> usize {
         self.0.items_count(section)
@@ -183,6 +241,15 @@ impl SelectDelegate for VideoFormatItems {
         SelectDelegate::position(&self.0, value)
     }
 
+    fn perform_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::Task<()> {
+        self.0.perform_search(query, window, cx)
+    }
+
     fn render_item(
         &self,
         _: IndexPath,
@@ -191,26 +258,43 @@ impl SelectDelegate for VideoFormatItems {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        item.is_compact()
-            .then(|| full_width_format_item(item.render(window, cx), checked))
+        // The default label wrapper shrinks to its text width inside the dropdown.
+        Some(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(item.render(window, cx))
+                .child(
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .when(!checked, |icon| icon.invisible()),
+                )
+                .into_any_element(),
+        )
     }
 }
 
-// The default label wrapper shrinks to its text width inside the dropdown.
-fn full_width_format_item(content: impl IntoElement, checked: bool) -> AnyElement {
-    h_flex()
-        .flex_1()
+fn matches_format_label(label: &str, query: &str) -> bool {
+    let label = label.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| label.contains(&word.to_lowercase()))
+}
+
+fn format_badge(label: String, bg: Hsla) -> Div {
+    div()
         .min_w_0()
-        .items_center()
-        .gap_1()
-        .child(content)
-        .child(
-            Icon::new(IconName::Check)
-                .xsmall()
-                .flex_shrink_0()
-                .when(!checked, |icon| icon.invisible()),
-        )
-        .into_any_element()
+        .truncate()
+        .rounded(px(4.))
+        .px_1p5()
+        .py_0p5()
+        .bg(bg)
+        .text_size(px(11.))
+        .font_semibold()
+        .child(label)
 }
 
 #[derive(Clone)]
@@ -244,7 +328,7 @@ impl AudioSelectOption {
         }
     }
 
-    fn row(&self) -> gpui_kit::Div {
+    fn row(&self, badge_bg: Hsla) -> Div {
         h_flex()
             .w_full()
             .min_w_0()
@@ -257,6 +341,7 @@ impl AudioSelectOption {
                     .min_w_0()
                     .whitespace_normal()
                     .line_clamp(2)
+                    .text_size(px(15.))
                     .child(self.quality.clone())
                     .id("audio-format-quality")
                     .test_support()
@@ -277,18 +362,7 @@ impl AudioSelectOption {
                         .max_w(gpui_kit::relative(0.2))
                         .flex_shrink_0()
                         .justify_center()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .rounded(px(4.))
-                                .px_1p5()
-                                .py_0p5()
-                                .bg(gpui_kit::black().opacity(0.13))
-                                .text_xs()
-                                .font_bold()
-                                .child(self.format.clone()),
-                        ),
+                        .child(format_badge(self.format.clone(), badge_bg)),
                 )
                 .child(
                     div()
@@ -297,44 +371,12 @@ impl AudioSelectOption {
                         .flex_shrink_0()
                         .text_right()
                         .truncate()
+                        .font_medium()
                         .child(self.size.clone())
                         .id("audio-format-size")
                         .test_support(),
                 )
             })
-    }
-}
-
-#[derive(Default)]
-struct AudioFormatItems(Vec<AudioSelectOption>);
-
-impl SelectDelegate for AudioFormatItems {
-    type Item = AudioSelectOption;
-
-    fn items_count(&self, section: usize) -> usize {
-        self.0.items_count(section)
-    }
-
-    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
-        self.0.item(ix)
-    }
-
-    fn position<V: PartialEq>(&self, value: &V) -> Option<IndexPath>
-    where
-        Self::Item: SelectItem<Value = V>,
-    {
-        SelectDelegate::position(&self.0, value)
-    }
-
-    fn render_item(
-        &self,
-        _: IndexPath,
-        item: &Self::Item,
-        checked: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        Some(full_width_format_item(item.render(window, cx), checked))
     }
 }
 
@@ -349,16 +391,20 @@ impl SelectItem for AudioSelectOption {
         &self.value
     }
 
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn matches(&self, query: &str) -> bool {
+        matches_format_label(&self.title, query)
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         // The dropdown measures one row for the whole list, so reserve both text lines.
-        self.row()
+        self.row(cx.theme().secondary)
             .h(gpui_kit::rems(2.5))
             .line_height(gpui_kit::rems(1.25))
             .child(crate::app_state::select_option_cursor())
     }
 
     fn display_title(&self) -> Option<AnyElement> {
-        Some(self.row().into_any_element())
+        Some(self.row(gpui_kit::black().opacity(0.13)).into_any_element())
     }
 }
 
@@ -492,9 +538,9 @@ pub struct HomeView {
     end_time_input: Entity<InputState>,
     range_slider: Entity<SliderState>,
 
-    video_select: Entity<SelectState<VideoFormatItems>>,
-    audio_for_video_select: Entity<SelectState<AudioFormatItems>>,
-    audio_select: Entity<SelectState<AudioFormatItems>>,
+    video_select: Entity<SelectState<FormatItems<VideoSelectOption>>>,
+    audio_for_video_select: Entity<SelectState<FormatItems<AudioSelectOption>>>,
+    audio_select: Entity<SelectState<FormatItems<AudioSelectOption>>>,
     output_format_select: Entity<SelectState<Vec<SelectOption>>>,
     extract_format_select: Entity<SelectState<Vec<SelectOption>>>,
     extract_quality_select: Entity<SelectState<Vec<SelectOption>>>,
@@ -588,12 +634,9 @@ impl HomeView {
                 .default_value(SliderValue::Range(0.0, 1.0))
         });
 
-        let video_select =
-            cx.new(|cx| SelectState::new(VideoFormatItems::default(), None, window, cx));
-        let audio_for_video_select =
-            cx.new(|cx| SelectState::new(AudioFormatItems::default(), None, window, cx));
-        let audio_select =
-            cx.new(|cx| SelectState::new(AudioFormatItems::default(), None, window, cx));
+        let video_select = cx.new(|cx| format_select(Vec::new(), window, cx));
+        let audio_for_video_select = cx.new(|cx| format_select(Vec::new(), window, cx));
+        let audio_select = cx.new(|cx| format_select(Vec::new(), window, cx));
         let sub_lang_select =
             cx.new(|cx| SelectState::new(Vec::<SelectOption>::new(), None, window, cx));
 
@@ -1006,7 +1049,9 @@ impl HomeView {
         let video_items: Vec<VideoSelectOption> = sel
             .video_options
             .iter()
-            .map(|o| VideoSelectOption::from_format_label(&o.label, o.value.clone()))
+            .map(|o| {
+                VideoSelectOption::from_format_label(&o.label, o.value.clone(), cfg.show_more_formats)
+            })
             .collect();
         let audio_for_video_items: Vec<AudioSelectOption> = sel
             .audio_for_video_options
@@ -1020,7 +1065,7 @@ impl HomeView {
             .collect();
 
         self.video_select.update(cx, |s, cx| {
-            s.set_items(VideoFormatItems(video_items), window, cx);
+            s.set_items(FormatItems::new(video_items), window, cx);
             s.set_selected_index(
                 sel.default_video_index.map(|i| IndexPath::default().row(i)),
                 window,
@@ -1028,7 +1073,7 @@ impl HomeView {
             );
         });
         self.audio_for_video_select.update(cx, |s, cx| {
-            s.set_items(AudioFormatItems(audio_for_video_items), window, cx);
+            s.set_items(FormatItems::new(audio_for_video_items), window, cx);
             s.set_selected_index(
                 sel.default_audio_for_video_index
                     .map(|i| IndexPath::default().row(i)),
@@ -1037,7 +1082,7 @@ impl HomeView {
             );
         });
         self.audio_select.update(cx, |s, cx| {
-            s.set_items(AudioFormatItems(audio_items), window, cx);
+            s.set_items(FormatItems::new(audio_items), window, cx);
             s.set_selected_index(
                 sel.default_audio_index.map(|i| IndexPath::default().row(i)),
                 window,
@@ -2708,8 +2753,9 @@ impl HomeView {
                         )
                         .child(media_format_row(
                             tr_or(tr, "selectFormat", "Select Format"),
-                            px(450.),
+                            px(if st.config.show_more_formats { 540. } else { 450. }),
                             Select::new(&self.video_select)
+                                .menu_max_h(px(300.))
                                 .cursor_pointer()
                                 .text_base()
                                 .placeholder("No video formats"),
@@ -2727,6 +2773,7 @@ impl HomeView {
                             tr_or(tr, "selectAudioFormat", "Select Audio Format"),
                             px(450.),
                             Select::new(&self.audio_for_video_select)
+                                .menu_max_h(px(300.))
                                 .cursor_pointer()
                                 .text_base()
                                 .placeholder("No audio tracks"),
@@ -2741,6 +2788,7 @@ impl HomeView {
                         tr_or(tr, "selectFormat", "Select Format"),
                         px(450.),
                         Select::new(&self.audio_select)
+                            .menu_max_h(px(300.))
                             .cursor_pointer()
                             .text_base()
                             .placeholder("No audio formats"),
@@ -4450,6 +4498,14 @@ fn media_action_button(id: &'static str, bg: Hsla, hover_bg: Hsla, cx: &App) -> 
         .font_family("Ubuntu")
 }
 
+fn format_select<T: SelectItem + 'static>(
+    items: Vec<T>,
+    window: &mut Window,
+    cx: &mut Context<SelectState<FormatItems<T>>>,
+) -> SelectState<FormatItems<T>> {
+    SelectState::new(FormatItems::new(items), None, window, cx).searchable(true)
+}
+
 fn media_format_row<D>(
     label: String,
     width: Pixels,
@@ -4804,7 +4860,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn compact_video_format_size_uses_the_dropdown_width(cx: &mut TestAppContext) {
-        struct VideoPicker(Entity<SelectState<VideoFormatItems>>);
+        struct VideoPicker(Entity<SelectState<FormatItems<VideoSelectOption>>>);
 
         impl Render for VideoPicker {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -4815,9 +4871,9 @@ mod tests {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|window, cx| {
             let option =
-                VideoSelectOption::from_format_label("1080p • mp4 • ~166.81 MB", "137".into());
+                VideoSelectOption::from_format_label("1080p • mp4 • ~166.81 MB", "137".into(), false);
             VideoPicker(cx.new(|cx| {
-                SelectState::new(VideoFormatItems(vec![option]), None, window, cx)
+                format_select(vec![option], window, cx)
             }))
         });
         let row_edge = cx.update(|window, cx| {
@@ -4832,7 +4888,7 @@ mod tests {
                 "file size column is too narrow: {size:?}"
             );
             assert!(
-                size.right() > input.right() - px(64.),
+                size.right() > input.right() - px(108.),
                 "file size column is too far from the right edge: {size:?}"
             );
             let cursor = window.find("select-option-cursor").bounds();
@@ -4849,8 +4905,63 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn video_format_search_filters_by_resolution_and_codec(cx: &mut TestAppContext) {
+        struct VideoPicker(Entity<SelectState<FormatItems<VideoSelectOption>>>);
+
+        impl Render for VideoPicker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(540.)).child(Select::new(&self.0))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let executor = cx.executor();
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let options = [
+                ("480p • mp4 • AV1 • 295 kbps • 27.81 MB", "1"),
+                ("720p • mp4 • H.264 • ~117.43 MB", "2"),
+                ("720p • mp4 • AV1 • 511 kbps • 48.26 MB", "3"),
+            ]
+            .into_iter()
+            .map(|(label, value)| VideoSelectOption::from_format_label(label, value.into(), true))
+            .collect();
+            VideoPicker(cx.new(|cx| format_select(options, window, cx)))
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("input", cx);
+            let sizes = window.find_all("video-format-size");
+            assert_eq!(sizes.len(), 3);
+            assert!(sizes.windows(2).all(|rows| {
+                let first = rows[0].bounds();
+                let next = rows[1].bounds();
+                first.left() == next.left() && first.right() == next.right()
+            }));
+        });
+
+        cx.simulate_input("720P av1");
+        executor.advance_clock(Duration::from_millis(150));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all("video-format-size").len(), 1);
+            window.click("video-format-size", cx);
+        });
+        cx.update(|window, cx| {
+            assert_eq!(
+                picker.read(cx).0.read(cx).selected_value().map(String::as_str),
+                Some("3")
+            );
+            window.click("input", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all("video-format-size").len(), 3);
+        });
+    }
+
+    #[gpui_kit::test]
     fn audio_format_rows_leave_room_for_long_track_labels(cx: &mut TestAppContext) {
-        struct AudioPicker(Entity<SelectState<AudioFormatItems>>);
+        struct AudioPicker(Entity<SelectState<FormatItems<AudioSelectOption>>>);
 
         impl Render for AudioPicker {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -4875,7 +4986,7 @@ mod tests {
             .map(|(label, value)| AudioSelectOption::from_format_label(label, value.into()))
             .collect();
             AudioPicker(cx.new(|cx| {
-                SelectState::new(AudioFormatItems(options), None, window, cx)
+                format_select(options, window, cx)
             }))
         });
         cx.update(|window, cx| {
