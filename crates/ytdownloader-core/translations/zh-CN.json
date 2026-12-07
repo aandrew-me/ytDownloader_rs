@@ -351,5 +351,8 @@
 	"proxyHost": "主机",
 	"proxyPort": "端口",
 	"proxyUsername": "用户名（可选）",
-	"proxyPassword": "密码（可选）"
+	"proxyPassword": "密码（可选）",
+	"configLocation": "配置文件位置",
+	"openConfigFile": "打开配置文件",
+	"openConfigFileError": "无法打开配置文件"
 }

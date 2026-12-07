@@ -351,5 +351,8 @@
 	"proxyHost": "Host",
 	"proxyPort": "Port",
 	"proxyUsername": "Nazwa użytkownika (opcjonalnie)",
-	"proxyPassword": "Hasło (opcjonalnie)"
+	"proxyPassword": "Hasło (opcjonalnie)",
+	"configLocation": "Lokalizacja pliku konfiguracyjnego",
+	"openConfigFile": "Otwórz plik konfiguracyjny",
+	"openConfigFileError": "Nie udało się otworzyć pliku konfiguracyjnego"
 }

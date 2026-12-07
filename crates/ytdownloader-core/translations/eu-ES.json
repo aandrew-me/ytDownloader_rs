@@ -351,5 +351,8 @@
 	"proxyHost": "Ostalaria",
 	"proxyPort": "Ataka",
 	"proxyUsername": "Erabiltzaile-izena (aukerakoa)",
-	"proxyPassword": "Pasahitza (aukerakoa)"
+	"proxyPassword": "Pasahitza (aukerakoa)",
+	"configLocation": "Konfigurazio-fitxategiaren kokapena",
+	"openConfigFile": "Ireki konfigurazio-fitxategia",
+	"openConfigFileError": "Ezin izan da konfigurazio-fitxategia ireki"
 }

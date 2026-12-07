@@ -351,5 +351,8 @@
 	"proxyHost": "Máy chủ",
 	"proxyPort": "Cổng",
 	"proxyUsername": "Tên người dùng (tùy chọn)",
-	"proxyPassword": "Mật khẩu (tùy chọn)"
+	"proxyPassword": "Mật khẩu (tùy chọn)",
+	"configLocation": "Vị trí tệp cấu hình",
+	"openConfigFile": "Mở tệp cấu hình",
+	"openConfigFileError": "Không thể mở tệp cấu hình"
 }

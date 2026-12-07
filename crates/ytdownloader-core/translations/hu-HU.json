@@ -351,5 +351,8 @@
 	"proxyHost": "Hoszt",
 	"proxyPort": "Port",
 	"proxyUsername": "Felhasználónév (opcionális)",
-	"proxyPassword": "Jelszó (opcionális)"
+	"proxyPassword": "Jelszó (opcionális)",
+	"configLocation": "Konfigurációs fájl helye",
+	"openConfigFile": "Konfigurációs fájl megnyitása",
+	"openConfigFileError": "A konfigurációs fájl nem nyitható meg"
 }

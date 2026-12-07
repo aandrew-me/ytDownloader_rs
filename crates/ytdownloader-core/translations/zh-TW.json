@@ -351,5 +351,8 @@
 	"proxyHost": "主機",
 	"proxyPort": "連接埠",
 	"proxyUsername": "使用者名稱（可選）",
-	"proxyPassword": "密碼（可選）"
+	"proxyPassword": "密碼（可選）",
+	"configLocation": "設定檔位置",
+	"openConfigFile": "開啟設定檔",
+	"openConfigFileError": "無法開啟設定檔"
 }

@@ -351,5 +351,8 @@
 	"proxyHost": "হোস্ট",
 	"proxyPort": "পোর্ট",
 	"proxyUsername": "ব্যবহারকারীর নাম (ঐচ্ছিক)",
-	"proxyPassword": "পাসওয়ার্ড (ঐচ্ছিক)"
+	"proxyPassword": "পাসওয়ার্ড (ঐচ্ছিক)",
+	"configLocation": "কনফিগ ফাইলের অবস্থান",
+	"openConfigFile": "কনফিগ ফাইল খুলুন",
+	"openConfigFileError": "কনফিগ ফাইল খোলা যায়নি"
 }

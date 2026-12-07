@@ -351,5 +351,8 @@
 	"proxyHost": "Isäntä",
 	"proxyPort": "Portti",
 	"proxyUsername": "Käyttäjänimi (valinnainen)",
-	"proxyPassword": "Salasana (valinnainen)"
+	"proxyPassword": "Salasana (valinnainen)",
+	"configLocation": "Asetustiedoston sijainti",
+	"openConfigFile": "Avaa asetustiedosto",
+	"openConfigFileError": "Asetustiedostoa ei voitu avata"
 }

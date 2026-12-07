@@ -351,5 +351,8 @@
 	"proxyHost": "میزبان",
 	"proxyPort": "پورت",
 	"proxyUsername": "نام کاربری (اختیاری)",
-	"proxyPassword": "رمز عبور (اختیاری)"
+	"proxyPassword": "رمز عبور (اختیاری)",
+	"configLocation": "محل فایل پیکربندی",
+	"openConfigFile": "باز کردن فایل پیکربندی",
+	"openConfigFileError": "باز کردن فایل پیکربندی ممکن نشد"
 }

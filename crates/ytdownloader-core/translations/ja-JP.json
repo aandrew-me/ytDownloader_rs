@@ -351,5 +351,8 @@
 	"proxyHost": "ホスト",
 	"proxyPort": "ポート",
 	"proxyUsername": "ユーザー名（省略可能）",
-	"proxyPassword": "パスワード（省略可能）"
+	"proxyPassword": "パスワード（省略可能）",
+	"configLocation": "設定ファイルの場所",
+	"openConfigFile": "設定ファイルを開く",
+	"openConfigFileError": "設定ファイルを開けませんでした"
 }

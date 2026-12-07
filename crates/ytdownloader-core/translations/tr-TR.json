@@ -351,5 +351,8 @@
 	"proxyHost": "Sunucu",
 	"proxyPort": "Bağlantı Noktası",
 	"proxyUsername": "Kullanıcı adı (isteğe bağlı)",
-	"proxyPassword": "Şifre (isteğe bağlı)"
+	"proxyPassword": "Şifre (isteğe bağlı)",
+	"configLocation": "Yapılandırma dosyası konumu",
+	"openConfigFile": "Yapılandırma Dosyasını Aç",
+	"openConfigFileError": "Yapılandırma dosyası açılamadı"
 }

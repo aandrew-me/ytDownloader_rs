@@ -351,5 +351,8 @@
 	"proxyHost": "المضيف",
 	"proxyPort": "المنفذ",
 	"proxyUsername": "اسم المستخدم (اختياري)",
-	"proxyPassword": "كلمة المرور (اختياري)"
+	"proxyPassword": "كلمة المرور (اختياري)",
+	"configLocation": "موقع ملف الإعدادات",
+	"openConfigFile": "فتح ملف الإعدادات",
+	"openConfigFileError": "تعذر فتح ملف الإعدادات"
 }

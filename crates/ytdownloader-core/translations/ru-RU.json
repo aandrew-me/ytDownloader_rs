@@ -351,5 +351,8 @@
 	"proxyHost": "Хост",
 	"proxyPort": "Порт",
 	"proxyUsername": "Имя пользователя (необязательно)",
-	"proxyPassword": "Пароль (необязательно)"
+	"proxyPassword": "Пароль (необязательно)",
+	"configLocation": "Расположение файла конфигурации",
+	"openConfigFile": "Открыть файл конфигурации",
+	"openConfigFileError": "Не удалось открыть файл конфигурации"
 }
