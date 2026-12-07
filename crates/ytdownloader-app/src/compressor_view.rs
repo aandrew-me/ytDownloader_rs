@@ -8,16 +8,19 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    Disableable as _, IconName, IndexPath, Sizable as _, Size, StyledExt as _, v_flex,
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    Anchor, App, AppContext as _, ClipboardItem, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use ytdownloader_core::compressor::{
     CompressionQuality, CompressionSpec, HardwareEncoders, compress_file, probe_hardware_encoders,
@@ -88,6 +91,7 @@ struct CompressionJobRow {
     percent: f32,
     status_text: String,
     status: CompressStatus,
+    show_error_details: bool,
 }
 
 pub struct CompressorView {
@@ -116,6 +120,7 @@ pub struct CompressorView {
     scroll_handle: AutoScroll,
     pending_job_reveal: Option<usize>,
     error_message: Option<String>,
+    show_error_details: bool,
 
     _subs: Vec<Subscription>,
 }
@@ -426,6 +431,7 @@ impl CompressorView {
             scroll_handle: AutoScroll::default(),
             pending_job_reveal: None,
             error_message: None,
+            show_error_details: false,
             _subs: vec![crf_sub],
         }
     }
@@ -584,12 +590,14 @@ impl CompressorView {
                 percent: 0.0,
                 status_text: "Queued".into(),
                 status: CompressStatus::Queued,
+                show_error_details: false,
             })
             .collect();
         self.is_compressing = true;
         self.pending_job_reveal = None;
         self.cancelled = false;
         self.error_message = None;
+        self.show_error_details = false;
         cx.notify();
 
         let st = self.state.read(cx);
@@ -753,6 +761,8 @@ impl Render for CompressorView {
             target_mb_label,
             target_pct_label,
             crf_desc,
+            copy_label,
+            copied_msg,
             presets,
         ) = {
             let st = self.state.read(cx);
@@ -778,6 +788,8 @@ impl Render for CompressorView {
                 tr_or(tr, "targetSizeMB", "Target Size (MB)").to_string(),
                 tr_or(tr, "targetPercentLabel", "Target Percentage (%)").to_string(),
                 tr_or(tr, crf_desc_key, crf_desc_fallback).to_string(),
+                tr_or(tr, "copy", "Copy").to_string(),
+                tr_or(tr, "copiedText", "Copied!").to_string(),
                 [
                     (
                         QualityPresetKind::Small,
@@ -1196,18 +1208,125 @@ impl Render for CompressorView {
                             ),
                     )
                     .when_some(self.error_message.as_ref(), |col, msg| {
+                        let first_line = msg.lines().next().unwrap_or(msg).to_string();
+                        let err_to_copy = msg.clone();
+                        let copied_msg = copied_msg.clone();
                         col.child(
-                            div()
+                            v_flex()
+                                .id("comp-err-banner")
+                                .test_support()
                                 .w_full()
-                                .px_4()
-                                .py_2p5()
+                                .p_3()
+                                .gap_2()
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(red)
                                 .bg(red.opacity(0.1))
-                                .text_xs()
-                                .text_color(red)
-                                .child(msg.clone()),
+                                .child(
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(IconName::CircleAlert)
+                                                .size(px(14.))
+                                                .text_color(red)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(red)
+                                                .child(first_line),
+                                        )
+                                        .child(
+                                            h_flex_dir(cx)
+                                                .flex_shrink_0()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("toggle-comp-err-details")
+                                                        .cursor_pointer()
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .child(
+                                                            h_flex_dir(cx)
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .child("Error Details")
+                                                                .child(
+                                                                    Icon::new(
+                                                                        if self.show_error_details {
+                                                                            IconName::ChevronDown
+                                                                        } else {
+                                                                            IconName::ChevronLeft
+                                                                        },
+                                                                    )
+                                                                    .size(px(12.)),
+                                                                ),
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.show_error_details =
+                                                                !this.show_error_details;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("copy-comp-error")
+                                                        .cursor_pointer()
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(Icon::new(IconName::Copy).size(px(12.)))
+                                                        .label(copy_label.clone())
+                                                        .on_click(move |_, window, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    err_to_copy.clone(),
+                                                                ),
+                                                            );
+                                                            window.push_notification(
+                                                                Notification::success(
+                                                                    copied_msg.clone(),
+                                                                )
+                                                                .placement(Anchor::BottomLeft),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("dismiss-comp-error")
+                                                        .cursor_pointer()
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(Icon::new(IconName::Close).size(px(12.)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.error_message = None;
+                                                            this.show_error_details = false;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    Collapsible::new()
+                                        .motion_id("comp-err-details-panel")
+                                        .open(self.show_error_details)
+                                        .w_full()
+                                        .content(
+                                            div()
+                                                .id("comp-error-details-text")
+                                                .test_support()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_xs()
+                                                .text_color(fg.opacity(0.75))
+                                                .child(msg.clone()),
+                                        ),
+                                ),
                         )
                     })
                     .child(
@@ -1280,48 +1399,157 @@ impl Render for CompressorView {
                                 CompressStatus::Completed(p) => Some(p.clone()),
                                 _ => None,
                             };
-                            h_flex_dir(cx)
+                            let failed_msg = match &job.status {
+                                CompressStatus::Failed(err) => Some(err.clone()),
+                                _ => None,
+                            };
+                            let status_line = failed_msg.as_deref().map_or_else(
+                                || job.status_text.clone(),
+                                |err| err.lines().next().unwrap_or(err).to_string(),
+                            );
+                            let card_border = if failed_msg.is_some() {
+                                red.opacity(0.65)
+                            } else {
+                                border
+                            };
+                            let copy_label = copy_label.clone();
+                            let copied_msg = copied_msg.clone();
+                            let show_details = job.show_error_details;
+                            v_flex()
+                                .id(("comp-job-card", idx))
+                                .test_support()
                                 .w_full()
                                 .p_3()
-                                .gap_3()
-                                .items_center()
+                                .gap_2()
                                 .rounded(px(8.))
                                 .border_1()
-                                .border_color(border)
+                                .border_color(card_border)
                                 .bg(box_main)
                                 .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1p5()
+                                    h_flex_dir(cx)
+                                        .w_full()
+                                        .gap_3()
+                                        .items_center()
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .font_semibold()
-                                                .child(job.filename.clone()),
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .child(job.filename.clone()),
+                                                )
+                                                .child(
+                                                    ProgressBar::new(
+                                                        ("comp-job-prog", idx),
+                                                        job.percent,
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(status_color)
+                                                        .child(status_line),
+                                                ),
                                         )
-                                        .child(
-                                            ProgressBar::new(("comp-job-prog", idx), job.percent),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(status_color)
-                                                .child(job.status_text.clone()),
-                                        ),
+                                        .when_some(done_path, |row, p| {
+                                            row.child(
+                                                Button::new(("comp-open-out", idx))
+                                                    .cursor_pointer()
+                                                    .outline()
+                                                    .with_size(Size::Small)
+                                                    .icon(IconName::FolderOpen)
+                                                    .label("Open")
+                                                    .on_click(move |_, _, _| {
+                                                        let _ = reveal_in_file_manager(&p);
+                                                    }),
+                                            )
+                                        })
+                                        .when_some(failed_msg.clone(), |row, err| {
+                                            row.child(
+                                                h_flex_dir(cx)
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        Button::new(("comp-toggle-err", idx))
+                                                            .cursor_pointer()
+                                                            .ghost()
+                                                            .with_size(Size::Small)
+                                                            .child(
+                                                                h_flex_dir(cx)
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child("Details")
+                                                                    .child(
+                                                                        Icon::new(
+                                                                            if show_details {
+                                                                                IconName::ChevronDown
+                                                                            } else {
+                                                                                IconName::ChevronLeft
+                                                                            },
+                                                                        )
+                                                                        .size(px(12.)),
+                                                                    ),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if let Some(j) =
+                                                                        this.jobs.get_mut(idx)
+                                                                    {
+                                                                        j.show_error_details =
+                                                                            !j.show_error_details;
+                                                                        cx.notify();
+                                                                    }
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new(("comp-copy-err", idx))
+                                                            .cursor_pointer()
+                                                            .outline()
+                                                            .with_size(Size::Small)
+                                                            .icon(IconName::Copy)
+                                                            .label(copy_label)
+                                                            .on_click(move |_, window, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        err.clone(),
+                                                                    ),
+                                                                );
+                                                                window.push_notification(
+                                                                    Notification::success(
+                                                                        copied_msg.clone(),
+                                                                    )
+                                                                    .placement(Anchor::BottomLeft),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                    ),
+                                            )
+                                        }),
                                 )
-                                .when_some(done_path, |row, p| {
-                                    row.child(
-                                        Button::new(("comp-open-out", idx))
-                                            .cursor_pointer()
-                                            .outline()
-                                            .with_size(Size::Small)
-                                            .icon(IconName::FolderOpen)
-                                            .label("Open")
-                                            .on_click(move |_, _, _| {
-                                                let _ = reveal_in_file_manager(&p);
-                                            }),
+                                .when_some(failed_msg, |card, err| {
+                                    card.child(
+                                        Collapsible::new()
+                                            .motion_id(("comp-job-err-panel", idx))
+                                            .open(show_details)
+                                            .w_full()
+                                            .content(
+                                                div()
+                                                    .id(("comp-job-err-details", idx))
+                                                    .test_support()
+                                                    .min_w_0()
+                                                    .whitespace_normal()
+                                                    .text_xs()
+                                                    .text_color(fg.opacity(0.75))
+                                                    .child(err),
+                                            ),
                                     )
                                 })
                         })),
@@ -1337,4 +1565,95 @@ fn select_field(label: &str, select: &Entity<SelectState<Vec<SelectOpt>>>) -> im
         .gap_1p5()
         .child(div().text_xs().font_semibold().child(label.to_string()))
         .child(Select::new(select).cursor_pointer())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn compressor_error_banner_and_failed_job_support_copy_and_dismiss(cx: &mut TestAppContext) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| CompressorView::new(state, window, cx))
+            })
+            .expect("open test CompressorView window")
+        });
+        let executor = cx.executor();
+        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+        let mut collapsed_banner_h = px(0.);
+        let mut collapsed_job_h = px(0.);
+        cx.update_window(*win, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.error_message =
+                    Some("Please select one or more video/audio files first.\nDetails".into());
+                view.jobs.push(CompressionJobRow {
+                    filename: "clip.mp4".into(),
+                    percent: 42.0,
+                    status_text: "ffmpeg exited with status 1\nfull stderr line".into(),
+                    status: CompressStatus::Failed(
+                        "ffmpeg exited with status 1\nfull stderr line".into(),
+                    ),
+                    show_error_details: false,
+                });
+                cx.notify();
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            window.render_frame(cx);
+
+            collapsed_banner_h = window.find("comp-err-banner").bounds().size.height;
+            collapsed_job_h = window.find(("comp-job-card", 0usize)).bounds().size.height;
+            window.click("toggle-comp-err-details", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        executor.advance_clock(std::time::Duration::from_millis(300));
+        cx.update_window(*win, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find("comp-err-banner").bounds().size.height > collapsed_banner_h);
+
+            window.click("copy-comp-error", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("Please select one or more video/audio files first.\nDetails")
+            );
+
+            window.click("dismiss-comp-error", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).error_message.is_none());
+
+            window.click(("comp-toggle-err", 0usize), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        executor.advance_clock(std::time::Duration::from_millis(300));
+        cx.update_window(*win, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(("comp-job-card", 0usize))
+                    .bounds()
+                    .size
+                    .height
+                    > collapsed_job_h
+            );
+
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            window.click(("comp-copy-err", 0usize), cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("ffmpeg exited with status 1\nfull stderr line")
+            );
+        })
+        .unwrap();
+    }
 }

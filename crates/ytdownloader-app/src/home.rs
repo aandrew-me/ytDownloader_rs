@@ -14,6 +14,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::spinner::Spinner;
@@ -21,10 +22,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
-    StyledExt as _, h_flex, v_flex,
+    StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow,
+    ClipboardItem, Context, Div,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable as _, HoverListenerMode, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
     Pixels, Render, SharedString, SpringAnimation, SpringConfig, Stateful,
@@ -2309,6 +2311,8 @@ impl HomeView {
         let fg = hsla(palette.text);
 
         let loading_text = tr_or(tr, "processing", "Processing");
+        let copy_label = tr_or(tr, "copy", "Copy");
+        let copied_msg = tr_or(tr, "copiedText", "Copied!");
 
         v_flex()
             .w_full()
@@ -2424,6 +2428,8 @@ impl HomeView {
             })
             .when_some(self.error_message.as_ref(), |col, err| {
                 let first_line = err.lines().next().unwrap_or(err).to_string();
+                let err_to_copy = err.clone();
+                let copied_msg = copied_msg.clone();
                 let red = hsla(palette.red_btn);
                 col.child(
                     v_flex()
@@ -2442,34 +2448,69 @@ impl HomeView {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
                                         .text_sm()
                                         .text_color(red)
                                         .child(first_line),
+                                )
+                                .child(
+                                    Button::new("copy-home-error")
+                                        .cursor_pointer()
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .icon(Icon::new(IconName::Copy).size(px(12.)))
+                                        .label(copy_label.clone())
+                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                err_to_copy.clone(),
+                                            ));
+                                            window.push_notification(
+                                                Notification::success(copied_msg.clone())
+                                                    .placement(Anchor::BottomLeft),
+                                                cx,
+                                            );
+                                        })),
                                 )
                                 .child(
                                     Button::new("toggle-err-details")
                                         .cursor_pointer()
                                         .ghost()
                                         .with_size(Size::XSmall)
-                                        .label(if self.show_error_details {
-                                            "Error Details ▼"
-                                        } else {
-                                            "Error Details ◀"
-                                        })
+                                        .child(
+                                            h_flex_dir(cx)
+                                                .items_center()
+                                                .gap_1()
+                                                .child("Error Details")
+                                                .child(
+                                                    Icon::new(if self.show_error_details {
+                                                        IconName::ChevronDown
+                                                    } else {
+                                                        IconName::ChevronLeft
+                                                    })
+                                                    .size(px(12.)),
+                                                ),
+                                        )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.show_error_details = !this.show_error_details;
                                             cx.notify();
                                         })),
                                 ),
                         )
-                        .when(self.show_error_details, |card| {
-                            card.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(fg.opacity(0.75))
-                                    .child(err.clone()),
-                            )
-                        }),
+                        .child(
+                            Collapsible::new()
+                                .motion_id("home-err-details-panel")
+                                .open(self.show_error_details)
+                                .w_full()
+                                .content(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_xs()
+                                        .text_color(fg.opacity(0.75))
+                                        .child(err.clone()),
+                                ),
+                        ),
                 )
             })
             .with_animation(
@@ -5026,5 +5067,34 @@ mod tests {
         assert_eq!(MediaTab::from_config("unknown"), MediaTab::Video);
         assert_eq!(MediaTab::Video.as_config_str(), "video");
         assert_eq!(MediaTab::Audio.as_config_str(), "audio");
+    }
+
+    #[gpui_kit::test]
+    fn copy_home_error_button_copies_full_error_message(cx: &mut TestAppContext) {
+        let (win, _home) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| {
+                    let mut home = HomeView::new(state, window, cx);
+                    home.error_message = Some("ERROR: Video unavailable\ndetails line 2".into());
+                    home
+                })
+            })
+            .expect("open test HomeView window")
+        });
+        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+        cx.update_window(*win, |_, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            window.render_frame(cx);
+            window.click("copy-home-error", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("ERROR: Video unavailable\ndetails line 2")
+            );
+        })
+        .unwrap();
     }
 }

@@ -9,18 +9,19 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
-    VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
+    VirtualListScrollHandle, WindowExt as _, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
-    FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Pixels, Render, SharedString,
+    Anchor, Animation, AnimationExt as _, App, AppContext as _, Bounds, BoxShadow, ClipboardItem,
+    Context, ElementId, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb, size,
 };
@@ -239,6 +240,65 @@ fn notify_playlist_completed(state: &AppState, folder: PathBuf) {
 
 fn white() -> Hsla {
     rgb(0xffffff).into()
+}
+
+fn copy_error_button(
+    id: impl Into<ElementId>,
+    error_text: String,
+    copy_label: String,
+    copied_msg: String,
+) -> impl IntoElement {
+    Button::new(id)
+        .cursor_pointer()
+        .ghost()
+        .with_size(Size::XSmall)
+        .icon(Icon::new(IconName::Copy).size(px(12.)))
+        .label(copy_label)
+        .on_click(move |_, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(error_text.clone()));
+            window.push_notification(
+                Notification::success(copied_msg.clone()).placement(Anchor::BottomLeft),
+                cx,
+            );
+        })
+}
+
+fn render_error_banner(
+    button_id: &'static str,
+    err: &str,
+    max_width: f32,
+    radius: f32,
+    red: Hsla,
+    copy_label: String,
+    copied_msg: String,
+) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .max_w(px(max_width))
+        .mx_auto()
+        .p_3()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(red)
+        .bg(red.opacity(0.1))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_xs()
+                .text_color(red)
+                .child(err.to_owned()),
+        )
+        .child(copy_error_button(
+            button_id,
+            err.to_owned(),
+            copy_label,
+            copied_msg,
+        ))
 }
 
 /// Blends two 24-bit RGB hex colors (`weight_a` in `0.0..=1.0` for `a`).
@@ -1319,6 +1379,8 @@ impl PlaylistView {
         let green_bottom = hsla(palette.green_btn_bottom);
         let blue = hsla(palette.blue_btn);
         let red = hsla(palette.red_btn);
+        let copy_label = tr_or(tr, "copy", "Copy").to_owned();
+        let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
 
         let show_empty =
             !self.batch_show_options && !self.batch_is_downloading && self.batch_items.is_empty();
@@ -1347,19 +1409,15 @@ impl PlaylistView {
             .gap_4()
             .child(paste_banner)
             .when_some(self.batch_error.as_ref(), |col, err| {
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(820.))
-                        .mx_auto()
-                        .p_3()
-                        .gap_2()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(red)
-                        .bg(red.opacity(0.1))
-                        .child(div().text_xs().text_color(red).child(err.clone())),
-                )
+                col.child(render_error_banner(
+                    "copy-batch-error",
+                    err,
+                    820.,
+                    10.,
+                    red,
+                    copy_label.clone(),
+                    copied_msg.clone(),
+                ))
             })
             .when(show_empty, |col| {
                 col.child(Self::render_empty_state(palette, empty_title, empty_hint))
@@ -2301,6 +2359,9 @@ impl PlaylistView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let row = &self.selective_entries[idx];
+        let tr = &self.state.read(cx).translations;
+        let copy_label = tr_or(tr, "copy", "Copy").to_owned();
+        let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
         let box_main = hsla(palette.box_main);
         let box_toggle = hsla(palette.box_toggle);
         let border = hsla(palette.box_separation);
@@ -2497,11 +2558,29 @@ impl PlaylistView {
                                 .pt_1()
                                 .child(ProgressBar::new(("pl-sel-prog", idx), row.percent).compact())
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(status_color)
-                                        .child(row.status_text.clone()),
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(status_color)
+                                                .child(row.status_text.clone()),
+                                        )
+                                        .when(row.failed, |status_row| {
+                                            status_row.child(copy_error_button(
+                                                ("copy-sel-row-error", idx),
+                                                row.status_text.clone(),
+                                                copy_label.clone(),
+                                                copied_msg.clone(),
+                                            ))
+                                        }),
                                 ),
                         )
                     }),
@@ -2568,20 +2647,16 @@ impl PlaylistView {
             .gap_4()
             .child(paste_banner)
             .when_some(self.selective_error.as_ref(), |col, err| {
-                col.child(
-                    div()
-                        .w_full()
-                        .max_w(px(860.))
-                        .mx_auto()
-                        .p_3()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(red)
-                        .bg(red.opacity(0.1))
-                        .text_xs()
-                        .text_color(red)
-                        .child(err.clone()),
-                )
+                let tr = &self.state.read(cx).translations;
+                col.child(render_error_banner(
+                    "copy-selective-error",
+                    err,
+                    860.,
+                    8.,
+                    red,
+                    tr_or(tr, "copy", "Copy").to_owned(),
+                    tr_or(tr, "copiedText", "Copied!").to_owned(),
+                ))
             })
             .when(self.selective_is_fetching, |col| {
                 col.child(
@@ -3125,5 +3200,49 @@ mod tests {
             let viewport = window.find("sel-list-container").bounds();
             assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
         });
+    }
+
+    #[gpui_kit::test]
+    fn copy_playlist_error_buttons_copy_error_messages(cx: &mut TestAppContext) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| PlaylistView::new(state, window, cx))
+            })
+            .expect("open test PlaylistView window")
+        });
+        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+        cx.update_window(*win, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.batch_error = Some("Batch playlist download failed".into());
+                cx.notify();
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            window.render_frame(cx);
+            window.click("copy-batch-error", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("Batch playlist download failed")
+            );
+
+            view.update(cx, |view, cx| {
+                view.mode = PlaylistMode::Selective;
+                view.selective_error = Some("Selective playlist fetch failed".into());
+                cx.notify();
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            window.render_frame(cx);
+            window.click("copy-selective-error", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("Selective playlist fetch failed")
+            );
+        })
+        .unwrap();
     }
 }
