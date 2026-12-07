@@ -349,12 +349,6 @@ pub fn build_format_selection(
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Unknown quality");
-            let lang_suffix = format
-                .language
-                .as_deref()
-                .filter(|l| !l.is_empty())
-                .map(|l| format!(" ({l})"))
-                .unwrap_or_default();
 
             if best_audio_id == Some(format.format_id.as_str()) {
                 default_audio_index = Some(audio_options.len());
@@ -363,7 +357,7 @@ pub fn build_format_selection(
             audio_options.push(AudioFormatOption {
                 format_id: format.format_id.clone(),
                 ext: audio_ext.clone(),
-                label: format!("{note}{lang_suffix} • {audio_ext} • {display_size}"),
+                label: format!("{note} • {audio_ext} • {display_size}"),
                 value: format!("{}|{audio_ext}", format.format_id),
             });
         }
@@ -522,7 +516,8 @@ mod tests {
                     vcodec: Some("none".into()),
                     acodec: Some("mp4a.40.2".into()),
                     video_ext: Some("none".into()),
-                    format_note: Some("dubbed".into()),
+                    format_note: Some("Français (France) - dubbed-auto".into()),
+                    language: Some("fr-FR".into()),
                     abr: Some(192.0),
                     language_preference: Some(-1),
                     ..Default::default()
@@ -535,6 +530,10 @@ mod tests {
         assert_eq!(sel.video_options.len(), 1);
         assert_eq!(sel.default_video_index, Some(0));
         assert_eq!(sel.audio_options.len(), 2);
+        assert_eq!(
+            sel.audio_options[1].label,
+            "Français (France) - dubbed-auto • m4a • Unknown size"
+        );
         assert_eq!(sel.default_audio_index, Some(0));
         assert_eq!(sel.default_audio_for_video_index, Some(0));
     }

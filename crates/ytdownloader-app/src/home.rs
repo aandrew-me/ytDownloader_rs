@@ -191,23 +191,26 @@ impl SelectDelegate for VideoFormatItems {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        // The default label wrapper shrinks to its text width inside the dropdown.
-        item.is_compact().then(|| {
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .child(item.render(window, cx))
-                .child(
-                    Icon::new(IconName::Check)
-                        .xsmall()
-                        .flex_shrink_0()
-                        .when(!checked, |icon| icon.invisible()),
-                )
-                .into_any_element()
-        })
+        item.is_compact()
+            .then(|| full_width_format_item(item.render(window, cx), checked))
     }
+}
+
+// The default label wrapper shrinks to its text width inside the dropdown.
+fn full_width_format_item(content: impl IntoElement, checked: bool) -> AnyElement {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .child(content)
+        .child(
+            Icon::new(IconName::Check)
+                .xsmall()
+                .flex_shrink_0()
+                .when(!checked, |icon| icon.invisible()),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -254,27 +257,84 @@ impl AudioSelectOption {
                     .min_w_0()
                     .whitespace_normal()
                     .line_clamp(2)
-                    .child(self.quality.clone()),
+                    .child(self.quality.clone())
+                    .id("audio-format-quality")
+                    .test_support()
+                    .when(!self.format.is_empty(), |quality| {
+                        let label = self.quality.clone();
+                        quality.tooltip(move |window, cx| {
+                            Tooltip::new(label.clone())
+                                .max_w(px(360.))
+                                .whitespace_normal()
+                                .build(window, cx)
+                        })
+                    }),
             )
             .when(!self.format.is_empty(), |row| {
                 row.child(
-                    div()
+                    h_flex()
+                        .w(px(56.))
+                        .max_w(gpui_kit::relative(0.2))
                         .flex_shrink_0()
-                        .rounded(px(4.))
-                        .px_1p5()
-                        .py_0p5()
-                        .bg(gpui_kit::black().opacity(0.13))
-                        .text_xs()
-                        .font_bold()
-                        .child(self.format.clone()),
+                        .justify_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .rounded(px(4.))
+                                .px_1p5()
+                                .py_0p5()
+                                .bg(gpui_kit::black().opacity(0.13))
+                                .text_xs()
+                                .font_bold()
+                                .child(self.format.clone()),
+                        ),
                 )
                 .child(
                     div()
-                        .min_w(px(70.))
+                        .w(px(88.))
+                        .max_w(gpui_kit::relative(0.3))
+                        .flex_shrink_0()
                         .text_right()
-                        .child(self.size.clone()),
+                        .truncate()
+                        .child(self.size.clone())
+                        .id("audio-format-size")
+                        .test_support(),
                 )
             })
+    }
+}
+
+#[derive(Default)]
+struct AudioFormatItems(Vec<AudioSelectOption>);
+
+impl SelectDelegate for AudioFormatItems {
+    type Item = AudioSelectOption;
+
+    fn items_count(&self, section: usize) -> usize {
+        self.0.items_count(section)
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        self.0.item(ix)
+    }
+
+    fn position<V: PartialEq>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SelectItem<Value = V>,
+    {
+        SelectDelegate::position(&self.0, value)
+    }
+
+    fn render_item(
+        &self,
+        _: IndexPath,
+        item: &Self::Item,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        Some(full_width_format_item(item.render(window, cx), checked))
     }
 }
 
@@ -290,7 +350,11 @@ impl SelectItem for AudioSelectOption {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.row().child(crate::app_state::select_option_cursor())
+        // The dropdown measures one row for the whole list, so reserve both text lines.
+        self.row()
+            .h(gpui_kit::rems(2.5))
+            .line_height(gpui_kit::rems(1.25))
+            .child(crate::app_state::select_option_cursor())
     }
 
     fn display_title(&self) -> Option<AnyElement> {
@@ -429,8 +493,8 @@ pub struct HomeView {
     range_slider: Entity<SliderState>,
 
     video_select: Entity<SelectState<VideoFormatItems>>,
-    audio_for_video_select: Entity<SelectState<Vec<AudioSelectOption>>>,
-    audio_select: Entity<SelectState<Vec<AudioSelectOption>>>,
+    audio_for_video_select: Entity<SelectState<AudioFormatItems>>,
+    audio_select: Entity<SelectState<AudioFormatItems>>,
     output_format_select: Entity<SelectState<Vec<SelectOption>>>,
     extract_format_select: Entity<SelectState<Vec<SelectOption>>>,
     extract_quality_select: Entity<SelectState<Vec<SelectOption>>>,
@@ -527,9 +591,9 @@ impl HomeView {
         let video_select =
             cx.new(|cx| SelectState::new(VideoFormatItems::default(), None, window, cx));
         let audio_for_video_select =
-            cx.new(|cx| SelectState::new(Vec::<AudioSelectOption>::new(), None, window, cx));
+            cx.new(|cx| SelectState::new(AudioFormatItems::default(), None, window, cx));
         let audio_select =
-            cx.new(|cx| SelectState::new(Vec::<AudioSelectOption>::new(), None, window, cx));
+            cx.new(|cx| SelectState::new(AudioFormatItems::default(), None, window, cx));
         let sub_lang_select =
             cx.new(|cx| SelectState::new(Vec::<SelectOption>::new(), None, window, cx));
 
@@ -964,7 +1028,7 @@ impl HomeView {
             );
         });
         self.audio_for_video_select.update(cx, |s, cx| {
-            s.set_items(audio_for_video_items, window, cx);
+            s.set_items(AudioFormatItems(audio_for_video_items), window, cx);
             s.set_selected_index(
                 sel.default_audio_for_video_index
                     .map(|i| IndexPath::default().row(i)),
@@ -973,7 +1037,7 @@ impl HomeView {
             );
         });
         self.audio_select.update(cx, |s, cx| {
-            s.set_items(audio_items, window, cx);
+            s.set_items(AudioFormatItems(audio_items), window, cx);
             s.set_selected_index(
                 sel.default_audio_index.map(|i| IndexPath::default().row(i)),
                 window,
@@ -4780,6 +4844,65 @@ mod tests {
             assert_eq!(
                 cx.debug_state()["windows"][0]["cursor_style"],
                 "PointingHand",
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn audio_format_rows_leave_room_for_long_track_labels(cx: &mut TestAppContext) {
+        struct AudioPicker(Entity<SelectState<AudioFormatItems>>);
+
+        impl Render for AudioPicker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(440.)).child(Select::new(&self.0))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let options = [
+                ("Italiano (it) • m4a • 12.23 MB", "139"),
+                (
+                    "American English - original (default), medium (original) (en-US) • m4a • 12.23 MB",
+                    "140",
+                ),
+                (
+                    "Português (Brasil) - dubbed-auto (pt-BR), medium (original) • m4a • 4.61 MB",
+                    "141",
+                ),
+            ]
+            .into_iter()
+            .map(|(label, value)| AudioSelectOption::from_format_label(label, value.into()))
+            .collect();
+            AudioPicker(cx.new(|cx| {
+                SelectState::new(AudioFormatItems(options), None, window, cx)
+            }))
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("input", cx);
+            window.render_frame(cx);
+
+            let input = window.find("input").bounds();
+            let labels = window.find_all("audio-format-quality");
+            let [short_quality, quality, next_quality] = labels.as_slice() else {
+                panic!("expected three track names");
+            };
+            let quality = quality.bounds();
+            let next_quality = next_quality.bounds();
+            let size = window.find_all("audio-format-size")[1].bounds();
+            assert!(quality.size.height > short_quality.bounds().size.height);
+            assert!(
+                quality.bottom() <= next_quality.top(),
+                "adjacent track names overlap: {quality:?}, {next_quality:?}"
+            );
+            assert!(
+                quality.size.width > input.size.width / 2.,
+                "track name has less than half the picker width: {quality:?}"
+            );
+            assert!(
+                size.right() > input.right() - px(64.),
+                "file size column is too far from the right edge: {size:?}"
             );
         });
     }
