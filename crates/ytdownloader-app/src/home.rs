@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,10 +26,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow,
-    ClipboardItem, Context, Div,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable as _, HoverListenerMode, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
-    Pixels, Render, SharedString, SpringAnimation, SpringConfig, Stateful,
+    ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
+    HoverListenerMode, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, radians,
 };
@@ -42,8 +41,8 @@ use ytdownloader_core::logs::LogLevel;
 use ytdownloader_core::utils::{format_time, time_to_seconds};
 use ytdownloader_core::ytdlp::{
     CancelHandle, DownloadMode, DownloadSpec, YtdlError, build_download_args,
-    extract_urls_from_text, fetch_metadata_with_opts, format_ytdlp_command,
-    reveal_in_file_manager, run_download_with_logs,
+    extract_urls_from_text, fetch_metadata_with_opts, format_ytdlp_command, reveal_in_file_manager,
+    run_download_with_logs,
 };
 
 use crate::app_state::{AppState, h_flex_dir};
@@ -92,9 +91,11 @@ struct VideoSelectOption {
 
 impl VideoSelectOption {
     fn from_format_label(label: &str, value: String, extended: bool) -> Self {
-        let (details, audio) = label.split_once(" • 🔊").map_or((label, None), |(details, lang)| {
-            (details, Some(lang.trim().to_string()))
-        });
+        let (details, audio) = label
+            .split_once(" • 🔊")
+            .map_or((label, None), |(details, lang)| {
+                (details, Some(lang.trim().to_string()))
+            });
         let fields: Vec<&str> = details.split(" • ").collect();
         let (codec, bitrate) = match fields.as_slice() {
             [_, _, codec, bitrate, _] => (*codec, *bitrate),
@@ -138,6 +139,20 @@ impl SelectItem for VideoSelectOption {
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let fg = cx.theme().foreground;
+        let audio_language = h_flex()
+            .w(px(if self.extended { 80. } else { 60. }))
+            .max_w(gpui_kit::relative(0.16))
+            .min_w_0()
+            .gap_1()
+            .pl_1()
+            .when_some(self.audio.clone(), |col, language| {
+                col.child(
+                    Icon::new(AppIcon::Music)
+                        .xsmall()
+                        .text_color(hsla(0x10b981)),
+                )
+                .child(div().min_w_0().truncate().text_xs().child(language))
+            });
 
         h_flex()
             .w_full()
@@ -198,22 +213,7 @@ impl SelectItem for VideoSelectOption {
                     .id("video-format-size")
                     .test_support(),
             )
-            .child(
-                h_flex()
-                    .w(px(if self.extended { 80. } else { 60. }))
-                    .max_w(gpui_kit::relative(0.16))
-                    .min_w_0()
-                    .gap_1()
-                    .pl_1()
-                    .when_some(self.audio.clone(), |col, language| {
-                        col.child(
-                            Icon::new(AppIcon::Music)
-                                .xsmall()
-                                .text_color(hsla(0x10b981)),
-                        )
-                        .child(div().min_w_0().truncate().text_xs().child(language))
-                    }),
-            )
+            .child(audio_language)
     }
 }
 
@@ -325,38 +325,42 @@ impl AudioSelectOption {
             title: SharedString::from(label.to_string()),
             value,
             quality: fields[..field_count.saturating_sub(2)].join(" • "),
-            format: fields.get(field_count.saturating_sub(2)).copied().unwrap_or("").to_ascii_uppercase(),
+            format: fields
+                .get(field_count.saturating_sub(2))
+                .copied()
+                .unwrap_or("")
+                .to_ascii_uppercase(),
             size: fields.last().copied().unwrap_or("").to_string(),
         }
     }
 
     fn row(&self, badge_bg: Hsla) -> Div {
+        let quality = div()
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .line_clamp(2)
+            .text_size(px(15.))
+            .child(self.quality.clone())
+            .id("audio-format-quality")
+            .test_support()
+            .when(!self.format.is_empty(), |quality| {
+                let label = self.quality.clone();
+                quality.tooltip(move |window, cx| {
+                    Tooltip::new(label.clone())
+                        .max_w(px(360.))
+                        .whitespace_normal()
+                        .build(window, cx)
+                })
+            });
+
         h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_2()
             .font_semibold()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .line_clamp(2)
-                    .text_size(px(15.))
-                    .child(self.quality.clone())
-                    .id("audio-format-quality")
-                    .test_support()
-                    .when(!self.format.is_empty(), |quality| {
-                        let label = self.quality.clone();
-                        quality.tooltip(move |window, cx| {
-                            Tooltip::new(label.clone())
-                                .max_w(px(360.))
-                                .whitespace_normal()
-                                .build(window, cx)
-                        })
-                    }),
-            )
+            .child(quality)
             .when(!self.format.is_empty(), |row| {
                 row.child(
                     h_flex()
@@ -481,6 +485,51 @@ struct DownloadEntry {
     cancel: CancelHandle,
 }
 
+impl DownloadEntry {
+    fn completed_path(&self) -> Option<&Path> {
+        match &self.status {
+            DownloadStatus::Completed(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+
+    fn failure_message(&self) -> Option<&str> {
+        match &self.status {
+            DownloadStatus::Failed(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    fn is_running_or_paused(&self) -> bool {
+        matches!(
+            self.status,
+            DownloadStatus::Running | DownloadStatus::Paused
+        )
+    }
+
+    fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
+        )
+    }
+
+    fn is_summary(&self) -> bool {
+        matches!(
+            self.status,
+            DownloadStatus::Completed(_) | DownloadStatus::Failed(_)
+        )
+    }
+}
+
+/// Layout values shared by every row in the download list.
+#[derive(Clone, Copy)]
+struct DownloadListLayout {
+    has_clearable: bool,
+    now: Instant,
+    row_gap: Pixels,
+}
+
 fn download_channel(meta: &VideoMetadata) -> Option<String> {
     [meta.channel.as_ref(), meta.uploader.as_ref()]
         .into_iter()
@@ -507,7 +556,11 @@ fn spec_format_hint(mode: &DownloadMode) -> String {
         }
         DownloadMode::Audio { ext, .. } => ext.clone(),
         DownloadMode::Extract { format, .. } => {
-            if format == "alac" { "m4a".to_string() } else { format.clone() }
+            if format == "alac" {
+                "m4a".to_string()
+            } else {
+                format.clone()
+            }
         }
         DownloadMode::Subtitles { sub_format, .. } => sub_format.clone(),
         DownloadMode::AutoPreset { format, .. } => format.clone(),
@@ -704,12 +757,7 @@ impl HomeView {
             window,
             cx,
         );
-        let preset_format_select = make_select(
-            video_preset_formats(),
-            "mp4",
-            window,
-            cx,
-        );
+        let preset_format_select = make_select(video_preset_formats(), "mp4", window, cx);
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(
@@ -848,10 +896,10 @@ impl HomeView {
             return;
         }
         let max_dur = dur.ceil() as f32;
-        let start = (time_to_seconds(&self.start_time_input.read(cx).value()) as f32)
-            .clamp(0.0, max_dur);
-        let end = (time_to_seconds(&self.end_time_input.read(cx).value()) as f32)
-            .clamp(start, max_dur);
+        let start =
+            (time_to_seconds(&self.start_time_input.read(cx).value()) as f32).clamp(0.0, max_dur);
+        let end =
+            (time_to_seconds(&self.end_time_input.read(cx).value()) as f32).clamp(start, max_dur);
         self.range_slider.update(cx, |s, cx| {
             s.set_value(SliderValue::Range(start, end), window, cx);
         });
@@ -971,7 +1019,10 @@ impl HomeView {
                         }
                         Err(err) => {
                             let msg = format_fetch_error(&err);
-                            view.state.read(cx).logs.push(LogLevel::Error, "fetch", &msg);
+                            view.state
+                                .read(cx)
+                                .logs
+                                .push(LogLevel::Error, "fetch", &msg);
                             view.error_message = Some(msg);
                         }
                     }
@@ -1020,11 +1071,7 @@ impl HomeView {
             .collect();
         self.sub_lang_select.update(cx, |s, cx| {
             s.set_items(sub_select_items, window, cx);
-            s.set_selected_index(
-                sub_default.map(|i| IndexPath::default().row(i)),
-                window,
-                cx,
-            );
+            s.set_selected_index(sub_default.map(|i| IndexPath::default().row(i)), window, cx);
         });
         self.subtitle_options = sub_opts;
 
@@ -1052,7 +1099,11 @@ impl HomeView {
             .video_options
             .iter()
             .map(|o| {
-                VideoSelectOption::from_format_label(&o.label, o.value.clone(), cfg.show_more_formats)
+                VideoSelectOption::from_format_label(
+                    &o.label,
+                    o.value.clone(),
+                    cfg.show_more_formats,
+                )
             })
             .collect();
         let audio_for_video_items: Vec<AudioSelectOption> = sel
@@ -1095,12 +1146,7 @@ impl HomeView {
         self.format_selection = sel;
     }
 
-    fn set_preset_kind(
-        &mut self,
-        is_video: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_preset_kind(&mut self, is_video: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.preset_is_video = is_video;
         let items = if is_video {
             video_preset_formats()
@@ -1141,7 +1187,11 @@ impl HomeView {
         .detach();
     }
 
-    fn current_range_option(&self, meta: &VideoMetadata, cx: &App) -> (Option<String>, Option<f64>) {
+    fn current_range_option(
+        &self,
+        meta: &VideoMetadata,
+        cx: &App,
+    ) -> (Option<String>, Option<f64>) {
         let Some(dur) = meta.duration.filter(|&d| d >= 1.0).map(|d| d.ceil()) else {
             return (None, None);
         };
@@ -1177,7 +1227,13 @@ impl HomeView {
     }
 
     fn combined_custom_args(&self, cx: &App) -> String {
-        let global_custom = self.state.read(cx).config.custom_yt_dlp_args.trim().to_string();
+        let global_custom = self
+            .state
+            .read(cx)
+            .config
+            .custom_yt_dlp_args
+            .trim()
+            .to_string();
         let home_custom = self.custom_args_input.read(cx).value().trim().to_string();
         [global_custom, home_custom]
             .into_iter()
@@ -1197,11 +1253,10 @@ impl HomeView {
         let filename_template = match &mode {
             DownloadMode::Audio { .. }
             | DownloadMode::Extract { .. }
-            | DownloadMode::AutoPreset { is_video: false, .. } => {
-                Some(st.config.filename_template_audio.clone())
-            }
-            DownloadMode::Video { .. }
-            | DownloadMode::AutoPreset { is_video: true, .. } => {
+            | DownloadMode::AutoPreset {
+                is_video: false, ..
+            } => Some(st.config.filename_template_audio.clone()),
+            DownloadMode::Video { .. } | DownloadMode::AutoPreset { is_video: true, .. } => {
                 Some(st.config.filename_template_video.clone())
             }
             DownloadMode::Subtitles { .. } => None,
@@ -1560,9 +1615,7 @@ impl HomeView {
 
         cx.spawn(async move |this, cx| {
             for url in urls {
-                let cancelled = this
-                    .read_with(cx, |v, _| v.batch_cancelled)
-                    .unwrap_or(true);
+                let cancelled = this.read_with(cx, |v, _| v.batch_cancelled).unwrap_or(true);
                 if cancelled {
                     break;
                 }
@@ -1875,9 +1928,8 @@ impl HomeView {
                                     Ok(path) => {
                                         entry.percent = 100.0;
                                         entry.status_text = "Completed".into();
-                                        let file_size = std::fs::metadata(&path)
-                                            .map(|m| m.len())
-                                            .unwrap_or(0);
+                                        let file_size =
+                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                                         let filename = path
                                             .file_name()
                                             .and_then(|n| n.to_str())
@@ -1932,14 +1984,17 @@ impl HomeView {
                                 }
                                 view.process_queue(cx);
                                 if view.close_on_finish
-                                    && !view
-                                        .downloads
-                                        .iter()
-                                        .any(|d| d.exit_started_at.is_none() && matches!(d.status, DownloadStatus::Running | DownloadStatus::Queued))
-                                    && view
-                                        .downloads
-                                        .iter()
-                                        .any(|d| d.exit_started_at.is_none() && matches!(d.status, DownloadStatus::Completed(_)))
+                                    && !view.downloads.iter().any(|d| {
+                                        d.exit_started_at.is_none()
+                                            && matches!(
+                                                d.status,
+                                                DownloadStatus::Running | DownloadStatus::Queued
+                                            )
+                                    })
+                                    && view.downloads.iter().any(|d| {
+                                        d.exit_started_at.is_none()
+                                            && matches!(d.status, DownloadStatus::Completed(_))
+                                    })
                                 {
                                     cx.quit();
                                 }
@@ -1973,7 +2028,12 @@ impl HomeView {
     }
 
     fn toggle_pause_resume(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(status) = self.downloads.iter().find(|d| d.id == id).map(|d| d.status.clone()) else {
+        let Some(status) = self
+            .downloads
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.status.clone())
+        else {
             return;
         };
         match status {
@@ -2013,7 +2073,11 @@ impl HomeView {
     }
 
     fn selected_audio_for_video_option(&self, cx: &App) -> Option<AudioFormatOption> {
-        let val = self.audio_for_video_select.read(cx).selected_value()?.clone();
+        let val = self
+            .audio_for_video_select
+            .read(cx)
+            .selected_value()?
+            .clone();
         self.format_selection
             .audio_for_video_options
             .iter()
@@ -2058,23 +2122,33 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let st = self.state.read(cx);
-        let tr = &st.translations;
-        let auto_on = st.config.auto_download_on_paste;
-        let dir_label = truncate_middle(&st.download_dir().to_string_lossy(), 34);
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let box_toggle_on = hsla(palette.box_toggle_on);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let blue = hsla(palette.blue_btn);
+        h_flex_dir(cx)
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(self.render_mode_switch(palette, window, cx))
+            .child(self.render_auto_paste_toggle(palette, window, cx))
+            .child(self.render_download_dir_button(palette, cx))
+    }
 
-        let single_lbl = tr_or(tr, "singleMode", "Single");
-        let multi_lbl = tr_or(tr, "multipleMode", "Multiple");
-        let auto_lbl = tr_or(tr, "auto", "Auto");
+    fn render_mode_switch(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let (single_label, multi_label) = {
+            let tr = &self.state.read(cx).translations;
+            (
+                tr_or(tr, "singleMode", "Single"),
+                tr_or(tr, "multipleMode", "Multiple"),
+            )
+        };
         let (single_hover, on_single_hover) = Self::top_bar_hover("mode-single-btn", window, cx);
         let (multi_hover, on_multi_hover) = Self::top_bar_hover("mode-multi-btn", window, cx);
-        let (auto_hover, on_auto_hover) = Self::top_bar_hover("auto-mode-btn", window, cx);
         let hover_fg = |progress| fg.opacity(0.68 + 0.32 * progress);
         let toggle = ModeToggle::new(
             "home-mode-highlight",
@@ -2086,7 +2160,7 @@ impl HomeView {
         let mode_buttons = [
             mode_pill(
                 "mode-single-btn",
-                single_lbl,
+                single_label,
                 hover_fg(single_hover.max(1. - multiple_progress)),
             )
             .on_hover(on_single_hover)
@@ -2098,7 +2172,7 @@ impl HomeView {
             })),
             mode_pill(
                 "mode-multi-btn",
-                multi_lbl,
+                multi_label,
                 hover_fg(multi_hover.max(multiple_progress)),
             )
             .on_hover(on_multi_hover)
@@ -2110,73 +2184,101 @@ impl HomeView {
                 cx.notify();
             })),
         ];
-        h_flex_dir(cx)
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(toggle.render(mode_buttons, box_main, box_toggle, box_toggle_on))
+
+        toggle.render(
+            mode_buttons,
+            hsla(palette.box_main),
+            hsla(palette.box_toggle),
+            hsla(palette.box_toggle_on),
+        )
+    }
+
+    fn render_auto_paste_toggle(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let auto_on = self.state.read(cx).config.auto_download_on_paste;
+        let auto_label = tr_or(&self.state.read(cx).translations, "auto", "Auto");
+        let (auto_hover, on_auto_hover) = Self::top_bar_hover("auto-mode-btn", window, cx);
+        let fg = hsla(palette.text);
+        let blue = hsla(palette.blue_btn);
+        let box_main = hsla(palette.box_main);
+        let box_toggle = hsla(palette.box_toggle);
+
+        div()
+            .id("auto-mode-btn")
+            .cursor_pointer()
+            .px(px(14.))
+            .py(px(7.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if auto_on {
+                blue
+            } else {
+                box_toggle.blend(blue.opacity(auto_hover))
+            })
+            .bg(if auto_on {
+                blue.opacity(0.18)
+            } else {
+                box_main
+            })
+            .text_size(px(13.))
+            .font_semibold()
+            .text_color(if auto_on {
+                blue
+            } else {
+                fg.opacity(0.68 + 0.32 * auto_hover)
+            })
+            .on_hover(on_auto_hover)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |st, _| {
+                    st.config.auto_download_on_paste = !st.config.auto_download_on_paste;
+                    st.save();
+                });
+                cx.notify();
+            }))
             .child(
-                div()
-                    .id("auto-mode-btn")
-                    .cursor_pointer()
-                    .px(px(14.))
-                    .py(px(7.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if auto_on {
-                        blue
-                    } else {
-                        box_toggle.blend(blue.opacity(auto_hover))
-                    })
-                    .bg(if auto_on {
-                        blue.opacity(0.18)
-                    } else {
-                        box_main
-                    })
-                    .text_size(px(13.))
-                    .font_semibold()
-                    .text_color(if auto_on { blue } else { hover_fg(auto_hover) })
-                    .on_hover(on_auto_hover)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |st, _| {
-                            st.config.auto_download_on_paste = !st.config.auto_download_on_paste;
-                            st.save();
-                        });
-                        cx.notify();
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(Icon::new(AppIcon::Bolt).size(px(13.)))
-                            .child(auto_lbl),
-                    ),
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(Icon::new(AppIcon::Bolt).size(px(13.)))
+                    .child(auto_label),
             )
+    }
+
+    fn render_download_dir_button(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let dir_label = truncate_middle(&self.state.read(cx).download_dir().to_string_lossy(), 34);
+        let fg = hsla(palette.text);
+        let blue = hsla(palette.blue_btn);
+        let border = hsla(palette.box_separation);
+
+        div()
+            .id("home-path-picker")
+            .cursor_pointer()
+            .px(px(16.))
+            .py(px(7.))
+            .rounded(px(20.))
+            .border_1()
+            .border_color(border)
+            .bg(hsla(palette.box_main))
+            .hover(|s| s.border_color(blue))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pick_download_folder(cx);
+            }))
             .child(
-                div()
-                    .id("home-path-picker")
-                    .cursor_pointer()
-                    .px(px(16.))
-                    .py(px(7.))
-                    .rounded(px(20.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
-                    .hover(|s| s.border_color(blue))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pick_download_folder(cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(13.))
-                            .text_color(fg)
-                            .child(Icon::new(AppIcon::Folder).size(px(16.)))
-                            .child(dir_label),
-                    ),
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .text_color(fg)
+                    .child(Icon::new(AppIcon::Folder).size(px(16.)))
+                    .child(dir_label),
             )
     }
 
@@ -2218,8 +2320,12 @@ impl HomeView {
             .blur_radius(px(8.))
             .inset()
         } else {
-            BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.25 * shadow_strength))
-                .blur_radius(px(12.))
+            BoxShadow::new(
+                px(0.),
+                px(4.),
+                gpui_kit::black().opacity(0.25 * shadow_strength),
+            )
+            .blur_radius(px(12.))
         };
         let release_mouse = |this: &mut Self,
                              _: &gpui_kit::MouseUpEvent,
@@ -2231,8 +2337,33 @@ impl HomeView {
             }
         };
 
+        // Move the face inside the hit area so the lift cannot toggle its own hover.
+        let face = h_flex()
+            .id("paste-url-face")
+            .test_support()
+            .relative()
+            .top(motion.translation.y)
+            .opacity(motion.opacity)
+            .px_6()
+            .py_2()
+            .rounded(px(16.))
+            .when(shadow_strength > 0., |face| face.shadow(vec![shadow]))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsla(green_top), 0.),
+                linear_color_stop(hsla(0x059669), 1.),
+            ))
+            .font_family("Ubuntu")
+            .justify_center()
+            .gap_3()
+            .text_base()
+            .font_semibold()
+            .text_color(hsla(0xffffff))
+            .child(label.clone())
+            .child(h_flex().gap_1().child(keycap("Ctrl")).child(keycap("V")));
+
         BaseButton::new("paste-url-hero")
-            .accessibility_label(label.clone())
+            .accessibility_label(label)
             .line_height(window.text_style().line_height)
             .disabled(disabled)
             .when(!disabled, |button| button.cursor_pointer())
@@ -2262,32 +2393,7 @@ impl HomeView {
                     }
                 }),
             )
-            // Move the face inside the hit area so the lift cannot toggle its own hover.
-            .child(
-                h_flex()
-                    .id("paste-url-face")
-                    .test_support()
-                    .relative()
-                    .top(motion.translation.y)
-                    .opacity(motion.opacity)
-                    .px_6()
-                    .py_2()
-                    .rounded(px(16.))
-                    .when(shadow_strength > 0., |face| face.shadow(vec![shadow]))
-                    .bg(linear_gradient(
-                        135.,
-                        linear_color_stop(hsla(green_top), 0.),
-                        linear_color_stop(hsla(0x059669), 1.),
-                    ))
-                    .font_family("Ubuntu")
-                    .justify_center()
-                    .gap_3()
-                    .text_base()
-                    .font_semibold()
-                    .text_color(hsla(0xffffff))
-                    .child(label)
-                    .child(h_flex().gap_1().child(keycap("Ctrl")).child(keycap("V"))),
-            )
+            .child(face)
     }
 
     fn render_input_area(
@@ -2301,18 +2407,8 @@ impl HomeView {
             let label = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
             self.render_paste_button(label, window, cx)
         });
-        let st = self.state.read(cx);
-        let tr = &st.translations;
         let show_preset_bar =
-            self.mode == HomeMode::Multiple || st.config.auto_download_on_paste;
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
-        let green = hsla(palette.green_btn);
-        let fg = hsla(palette.text);
-
-        let loading_text = tr_or(tr, "processing", "Processing");
-        let copy_label = tr_or(tr, "copy", "Copy");
-        let copied_msg = tr_or(tr, "copiedText", "Copied!");
+            self.mode == HomeMode::Multiple || self.state.read(cx).config.auto_download_on_paste;
 
         v_flex()
             .w_full()
@@ -2321,204 +2417,198 @@ impl HomeView {
                 col.child(h_flex().w_full().justify_center().mb(px(15.)).child(button))
             })
             .when(self.mode == HomeMode::Multiple, |col| {
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .p_4()
-                        .gap_3()
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(box_main)
-                        .child(Textarea::new(&self.batch_input).h(px(110.)))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    Button::new("paste-batch-btn")
-                                        .cursor_pointer()
-                                        .outline()
-                                        .icon(IconName::Copy)
-                                        .label(tr_or(tr, "pasteClipboard", "Paste Clipboard"))
-                                        .when(self.is_batch_running, |control| {
-                                            control.disabled(true).cursor_default()
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.paste_into_batch(window, cx);
-                                        })),
-                                )
-                                .when(self.is_batch_running, |row| {
-                                    row.child(
-                                        Button::new("stop-batch-btn")
-                                            .cursor_pointer()
-                                            .danger()
-                                            .label(tr_or(tr, "stop", "Stop"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.stop_batch_downloads(cx);
-                                            })),
-                                    )
-                                })
-                                .when(!self.is_batch_running, |row| {
-                                    row.child(
-                                        Button::new("start-batch-btn")
-                                            .cursor_pointer()
-                                            .custom(
-                                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                    .color(green)
-                                                    .foreground(gpui_kit::white())
-                                                    .hover(green.opacity(0.9))
-                                                    .active(hsla(palette.green_btn_bottom)),
-                                            )
-                                            .bg(green)
-                                            .icon(IconName::ArrowDown)
-                                            .label(tr_or(tr, "download", "Download"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.start_batch_downloads(window, cx);
-                                            })),
-                                    )
-                                }),
-                        ),
-                )
+                col.child(self.render_batch_input_card(palette, cx))
             })
             .when(show_preset_bar, |col| {
                 col.child(self.render_preset_bar(palette, window, cx))
             })
             .when(self.is_fetching, |col| {
-                col.child(
-                    h_flex().w_full().justify_center().child(
-                        h_flex()
-                            .gap_3()
-                            .px_6()
-                            .min_h(px(52.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
-                            .text_base()
-                            .font_semibold()
-                            .text_color(fg.opacity(0.85))
-                            .child(
-                                div()
-                                    .relative()
-                                    .size(px(24.))
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top(px(2.))
-                                            .left(px(2.))
-                                            .size(px(20.))
-                                            .rounded_full()
-                                            .border_2()
-                                            .border_color(border),
-                                    )
-                                    .child(
-                                        Spinner::new()
-                                            .icon(IconName::LoaderCircle)
-                                            .with_size(px(24.))
-                                            .color(hsla(palette.blue_btn)),
-                                    ),
-                            )
-                            .child(loading_text),
-                    ),
-                )
+                col.child(self.render_fetching_notice(palette, cx))
             })
-            .when_some(self.error_message.as_ref(), |col, err| {
-                let first_line = err.lines().next().unwrap_or(err).to_string();
-                let err_to_copy = err.clone();
-                let copied_msg = copied_msg.clone();
-                let red = hsla(palette.red_btn);
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .p_3()
-                        .gap_2()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(red)
-                        .bg(box_main)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .text_sm()
-                                        .text_color(red)
-                                        .child(first_line),
-                                )
-                                .child(
-                                    Button::new("copy-home-error")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .icon(Icon::new(IconName::Copy).size(px(12.)))
-                                        .label(copy_label.clone())
-                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                err_to_copy.clone(),
-                                            ));
-                                            window.push_notification(
-                                                Notification::success(copied_msg.clone())
-                                                    .placement(Anchor::BottomLeft),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("toggle-err-details")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .child(
-                                            h_flex_dir(cx)
-                                                .items_center()
-                                                .gap_1()
-                                                .child("Error Details")
-                                                .child(
-                                                    Icon::new(if self.show_error_details {
-                                                        IconName::ChevronDown
-                                                    } else {
-                                                        IconName::ChevronLeft
-                                                    })
-                                                    .size(px(12.)),
-                                                ),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_error_details = !this.show_error_details;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            Collapsible::new()
-                                .motion_id("home-err-details-panel")
-                                .open(self.show_error_details)
-                                .w_full()
-                                .content(
-                                    div()
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .text_xs()
-                                        .text_color(fg.opacity(0.75))
-                                        .child(err.clone()),
-                                ),
-                        ),
-                )
+            .when(self.error_message.is_some(), |col| {
+                col.child(self.render_error_banner(palette, cx))
             })
             .with_animation(
                 ElementId::NamedInteger("home-input-mode".into(), self.mode_anim_epoch),
-                Animation::new(Duration::from_millis(220))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                Animation::new(Duration::from_millis(220)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                 |el, progress| el.opacity(0.2 + 0.8 * progress),
             )
+    }
+
+    fn render_batch_input_card(&self, palette: &ThemePalette, cx: &mut Context<Self>) -> Div {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let green = hsla(palette.green_btn);
+        let green_bottom = hsla(palette.green_btn_bottom);
+
+        let paste = Button::new("paste-batch-btn")
+            .cursor_pointer()
+            .outline()
+            .icon(IconName::Copy)
+            .label(tr_or(tr, "pasteClipboard", "Paste Clipboard"))
+            .when(self.is_batch_running, |control| {
+                control.disabled(true).cursor_default()
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.paste_into_batch(window, cx);
+            }));
+        let download_or_stop = if self.is_batch_running {
+            Button::new("stop-batch-btn")
+                .cursor_pointer()
+                .danger()
+                .label(tr_or(tr, "stop", "Stop"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stop_batch_downloads(cx);
+                }))
+        } else {
+            Button::new("start-batch-btn")
+                .cursor_pointer()
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(green)
+                        .foreground(gpui_kit::white())
+                        .hover(green.opacity(0.9))
+                        .active(green_bottom),
+                )
+                .bg(green)
+                .icon(IconName::ArrowDown)
+                .label(tr_or(tr, "download", "Download"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.start_batch_downloads(window, cx);
+                }))
+        };
+        let actions = h_flex()
+            .w_full()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .child(paste)
+            .child(download_or_stop);
+
+        v_flex()
+            .w_full()
+            .p_4()
+            .gap_3()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(border)
+            .bg(hsla(palette.box_main))
+            .child(Textarea::new(&self.batch_input).h(px(110.)))
+            .child(actions)
+    }
+
+    fn render_fetching_notice(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+
+        h_flex().w_full().justify_center().child(
+            h_flex()
+                .gap_3()
+                .px_6()
+                .min_h(px(52.))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(hsla(palette.box_main))
+                .text_base()
+                .font_semibold()
+                .text_color(fg.opacity(0.85))
+                .child(loading_spinner(palette))
+                .child(tr_or(tr, "processing", "Processing")),
+        )
+    }
+
+    fn render_error_banner(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let copy_label = tr_or(tr, "copy", "Copy");
+        let copied_msg = tr_or(tr, "copiedText", "Copied!");
+        let red = hsla(palette.red_btn);
+        let fg = hsla(palette.text);
+        let error = self.error_message.clone().unwrap_or_default();
+        let first_line = error.lines().next().unwrap_or(&error).to_string();
+        let error_to_copy = error.clone();
+
+        let copy_error = Button::new("copy-home-error")
+            .cursor_pointer()
+            .ghost()
+            .with_size(Size::XSmall)
+            .icon(Icon::new(IconName::Copy).size(px(12.)))
+            .label(copy_label)
+            .on_click(cx.listener(move |_, _, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(error_to_copy.clone()));
+                window.push_notification(
+                    Notification::success(copied_msg.clone()).placement(Anchor::BottomLeft),
+                    cx,
+                );
+            }));
+
+        let details_toggle = Button::new("toggle-err-details")
+            .cursor_pointer()
+            .ghost()
+            .with_size(Size::XSmall)
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_1()
+                    .child("Error Details")
+                    .child(
+                        Icon::new(if self.show_error_details {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronLeft
+                        })
+                        .size(px(12.)),
+                    ),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_error_details = !this.show_error_details;
+                cx.notify();
+            }));
+
+        let summary = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(red)
+                    .child(first_line),
+            )
+            .child(copy_error)
+            .child(details_toggle);
+
+        let details = Collapsible::new()
+            .motion_id("home-err-details-panel")
+            .open(self.show_error_details)
+            .w_full()
+            .content(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(fg.opacity(0.75))
+                    .child(error),
+            );
+
+        v_flex()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(red)
+            .bg(hsla(palette.box_main))
+            .child(summary)
+            .child(details)
     }
 
     fn render_preset_bar(
@@ -2543,12 +2633,29 @@ impl HomeView {
             ("preset-audio-btn", audio, false, toggle.progress),
         ]
         .map(|(id, label, is_video, progress)| {
-            mode_pill(id, label, fg.opacity(0.68 + 0.32 * progress)).on_click(
-                cx.listener(move |this, _, window, cx| {
+            mode_pill(id, label, fg.opacity(0.68 + 0.32 * progress)).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.set_preset_kind(is_video, window, cx);
-                }),
-            )
+                },
+            ))
         });
+        let preset_fields = h_flex()
+            .items_center()
+            .gap_3()
+            .when(self.preset_is_video, |row| {
+                row.child(preset_field(
+                    tr_or(tr, "quality", "Quality:"),
+                    muted,
+                    px(135.),
+                    &self.preset_quality_select,
+                ))
+            })
+            .child(preset_field(
+                tr_or(tr, "format", "Format:"),
+                muted,
+                px(110.),
+                &self.preset_format_select,
+            ));
 
         h_flex()
             .w_full()
@@ -2563,45 +2670,51 @@ impl HomeView {
             .border_color(border)
             .bg(box_main)
             .child(toggle.render(buttons, box_toggle, box_toggle, box_toggle_on))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .when(self.preset_is_video, |row| {
-                        row.child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(tr_or(tr, "quality", "Quality:")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(135.))
-                                        .child(Select::new(&self.preset_quality_select).cursor_pointer().with_size(Size::Small)),
-                                ),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(tr_or(tr, "format", "Format:")),
-                            )
-                            .child(
-                                div()
-                                    .w(px(110.))
-                                    .child(Select::new(&self.preset_format_select).cursor_pointer().with_size(Size::Small)),
-                            ),
-                    ),
-            )
+            .child(preset_fields)
+    }
+
+    fn close_media_panel(&mut self, cx: &mut Context<Self>) {
+        if self.meta_closing {
+            return;
+        }
+        self.meta_closing = true;
+        self.meta_anim_epoch = self.meta_anim_epoch.wrapping_add(1);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loaded_meta = None;
+                view.meta_closing = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn media_tab_transition(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Pixels, f32)> {
+        self.media_tab_motion.and_then(|(started_at, from_height)| {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(started_at);
+            if cx.reduce_motion() || elapsed >= MEDIA_TAB_TRANSITION {
+                return None;
+            }
+            window.request_animation_frame();
+            let elapsed_fraction = elapsed.as_secs_f32() / MEDIA_TAB_TRANSITION.as_secs_f32();
+            let progress = Easing::EaseInOut.sample(elapsed_fraction);
+            let (_, target_height) = self.media_content_heights.get();
+            Some((
+                from_height + (target_height - from_height) * progress,
+                progress,
+            ))
+        })
     }
 
     fn render_video_panel(
@@ -2619,52 +2732,38 @@ impl HomeView {
             window,
             cx,
         );
-        let motion = self.media_tab_motion.and_then(|(started_at, from_height)| {
-            let elapsed = cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(started_at);
-            if cx.reduce_motion() || elapsed >= MEDIA_TAB_TRANSITION {
-                return None;
-            }
-            window.request_animation_frame();
-            let elapsed_fraction = elapsed.as_secs_f32() / MEDIA_TAB_TRANSITION.as_secs_f32();
-            let progress = Easing::EaseInOut.sample(elapsed_fraction);
-            let (_, target_height) = self.media_content_heights.get();
-            Some((
-                from_height + (target_height - from_height) * progress,
-                progress,
-            ))
-        });
-        let st = self.state.read(cx);
-        let tr = &st.translations;
-
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let box_toggle_on = hsla(palette.box_toggle_on);
+        let motion = self.media_tab_transition(window, cx);
         let border = hsla(palette.box_separation);
-        let green = hsla(palette.green_btn);
-        let green_hover = hsla(palette.green_btn_bottom);
-        let blue = hsla(palette.blue_btn);
-        let blue_hover = hsla(palette.blue_btn_bottom);
-        let fg = hsla(palette.text);
         let meta_closing = self.meta_closing;
 
-        let (download_id, options_id, has_formats) = if is_video {
-            (
-                "video-download-btn",
-                "more-opts-video-btn",
-                !self.format_selection.video_options.is_empty(),
-            )
-        } else {
-            (
-                "audio-download-btn",
-                "more-opts-audio-btn",
-                !self.format_selection.audio_options.is_empty(),
-            )
-        };
+        let content = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_4()
+            .when(is_video, |panel| {
+                panel.child(self.render_video_format_section(palette, cx))
+            })
+            .when(!is_video, |panel| {
+                panel.child(self.render_audio_format_section(palette, cx))
+            })
+            .child(self.render_media_tab_actions(meta, palette, cx))
+            .when(!is_video, |panel| {
+                panel.child(self.render_extract_audio_section(palette, cx))
+            });
 
-        let panel = v_flex()
+        let heights = self.media_content_heights.clone();
+        let animated_content = v_flex()
+            .w_full()
+            .when_some(motion, |el, (height, _)| el.h(height).overflow_hidden())
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(content) = bounds.first() {
+                    let natural = content.size.height;
+                    heights.set((motion.map_or(natural, |(height, _)| height), natural));
+                }
+            })
+            .child(content.when_some(motion, |el, (_, progress)| el.opacity(0.3 + 0.7 * progress)));
+
+        v_flex()
             .id("home-media-panel")
             .test_support()
             .relative()
@@ -2678,310 +2777,352 @@ impl HomeView {
             .rounded(px(15.))
             .border_1()
             .border_color(border)
-            .bg(box_main)
+            .bg(hsla(palette.box_main))
             .shadow_md()
-            // Top-right close button matching #closeHidden
-            .child(
-                div().absolute().top_3().right_2p5().child(
-                    Button::new("close-info-panel")
-                        .when(!meta_closing, |button| button.cursor_pointer())
-                        .ghost()
-                        .rounded_full()
-                        .bg(box_toggle)
-                        .with_size(Size::XSmall)
-                        .icon(IconName::Close)
-                        .accessibility_label(tr_or(tr, "close", "Close"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.meta_closing {
-                                return;
-                            }
-                            this.meta_closing = true;
-                            this.meta_anim_epoch = this.meta_anim_epoch.wrapping_add(1);
-                            cx.notify();
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(220))
-                                    .await;
-                                let _ = this.update(cx, |view, cx| {
-                                    view.loaded_meta = None;
-                                    view.meta_closing = false;
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        })),
-                ),
-            )
-            // Original #btnContainer: large side-by-side Video / Audio toggle cards with icons
-            .child(
-                crate::app_state::h_flex_dir(cx)
-                    .w_full()
-                    .px_2()
-                    .gap_1p5()
-                    .child(media_toggle_card(
-                        "video-toggle-card",
-                        tr_or(tr, "video", "Video"),
-                        AppIcon::Video,
-                        1. - audio_progress,
-                        box_toggle,
-                        box_toggle_on,
-                        border,
-                        fg,
-                        cx.listener(|this, _, _, cx| {
-                            this.set_active_tab(MediaTab::Video, cx);
-                        }),
-                    ))
-                    .child(media_toggle_card(
-                        "audio-toggle-card",
-                        tr_or(tr, "audio", "Audio"),
-                        AppIcon::Music,
-                        audio_progress,
-                        box_toggle,
-                        box_toggle_on,
-                        border,
-                        fg,
-                        cx.listener(|this, _, _, cx| {
-                            this.set_active_tab(MediaTab::Audio, cx);
-                        }),
-                    )),
-            )
-            // Title : [ input ]
-            .child(
-                crate::app_state::h_flex_dir(cx)
-                    .w_full()
-                    .max_w(px(590.))
-                    .mx_auto()
-                    .mt_0p5()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_bold()
-                            .text_color(fg)
-                            .child(format!("{} :", tr_or(tr, "title", "Title"))),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().h(px(40.)).child(
-                            Input::new(&self.title_input)
-                                .min_h_full()
-                                .rounded(px(8.))
-                                .bg(hsla(palette.select))
-                                .font_family("Ubuntu")
-                                .text_base()
-                                .text_center(),
-                        ),
-                    ),
-            );
-        let content = v_flex()
-            .w_full()
-            .flex_shrink_0()
-            .gap_4()
-            .when(is_video, |panel| {
-                panel.child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(680.))
-                        .mx_auto()
-                        .mt_2()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_bold()
-                                .child(tr_or(tr, "video", "Video")),
-                        )
-                        .child(media_format_row(
-                            tr_or(tr, "selectFormat", "Select Format"),
-                            px(if st.config.show_more_formats { 540. } else { 450. }),
-                            Select::new(&self.video_select)
-                                .menu_max_h(px(300.))
-                                .cursor_pointer()
-                                .text_base()
-                                .placeholder("No video formats"),
-                            palette,
-                            cx,
-                        ))
-                        .child(div().w_full().h(px(1.)).my_2().bg(border))
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_bold()
-                                .child(tr_or(tr, "audio", "Audio")),
-                        )
-                        .child(media_format_row(
-                            tr_or(tr, "selectAudioFormat", "Select Audio Format"),
-                            px(450.),
-                            Select::new(&self.audio_for_video_select)
-                                .menu_max_h(px(300.))
-                                .cursor_pointer()
-                                .text_base()
-                                .placeholder("No audio tracks"),
-                            palette,
-                            cx,
-                        )),
-                )
-            })
-            .when(!is_video, |panel| {
-                panel.child(
-                    div().mt_2().child(media_format_row(
-                        tr_or(tr, "selectFormat", "Select Format"),
-                        px(450.),
-                        Select::new(&self.audio_select)
-                            .menu_max_h(px(300.))
-                            .cursor_pointer()
-                            .text_base()
-                            .placeholder("No audio formats"),
-                        palette,
-                        cx,
-                    )),
-                )
-            })
-            .child(
-                v_flex()
-                    .w_full()
-                    .child(
-                        crate::app_state::h_flex_dir(cx)
-                            .w_full()
-                            .justify_center()
-                            .gap_2()
-                            .pt_5()
-                            .child(
-                                media_action_button(download_id, green, green_hover, cx)
-                                    .when(!has_formats, |button| {
-                                        button.disabled(true).cursor_default().bg(green.opacity(0.2))
-                                    })
-                                    .accessibility_label(tr_or(tr, "download", "Download"))
-                                    .child(
-                                        crate::app_state::h_flex_dir(cx)
-                                            .gap_1p5()
-                                            .text_lg()
-                                            .child(
-                                                Icon::new(gpui_kit::assets::IconName::Download)
-                                                    .size(px(20.)),
-                                            )
-                                            .child(tr_or(tr, "download", "Download")),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.enqueue_primary_download(false, cx);
-                                    })),
-                            )
-                            .child(
-                                media_action_button(options_id, blue, blue_hover, cx)
-                                    .accessibility_label(tr_or(tr, "moreOptions", "More options"))
-                                    .child(
-                                        crate::app_state::h_flex_dir(cx)
-                                            .gap_1p5()
-                                            .text_lg()
-                                            .child(tr_or(tr, "moreOptions", "More options"))
-                                            .child(
-                                                Icon::new(if self.advanced_open {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronLeft
-                                                })
-                                                .size(px(20.)),
-                                            ),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.advanced_open = !this.advanced_open;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        Collapsible::new()
-                            .motion_id("home-adv-panel")
-                            .open(self.advanced_open)
-                            .w_full()
-                            .content(
-                                v_flex()
-                                    .w_full()
-                                    .pt_4()
-                                    .child(self.render_advanced_panel(meta, palette, cx)),
-                            ),
-                    ),
-            )
-            .when(!is_video, |panel| {
-                panel.child(
-                    v_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_2()
-                        .pt_2()
-                        .child(
-                            div()
-                                .mb_1()
-                                .text_2xl()
-                                .font_bold()
-                                .child(tr_or(tr, "extractAudio", "Extract Audio")),
-                        )
-                        .child(media_format_row(
-                            tr_or(tr, "selectFormat", "Select Format"),
-                            px(180.),
-                            Select::new(&self.extract_format_select)
-                                .cursor_pointer()
-                                .font_family("JetBrains Mono")
-                                .text_lg(),
-                            palette,
-                            cx,
-                        ))
-                        .child(media_format_row(
-                            tr_or(tr, "selectQuality", "Select Quality"),
-                            px(180.),
-                            Select::new(&self.extract_quality_select)
-                                .cursor_pointer()
-                                .font_family("JetBrains Mono")
-                                .text_lg(),
-                            palette,
-                            cx,
-                        ))
-                        .child(
-                            media_action_button("extract-audio-btn", blue, blue_hover, cx)
-                                .mt_7()
-                                .w(px(150.))
-                                .accessibility_label(tr_or(tr, "extract", "Extract"))
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_bold()
-                                        .child(tr_or(tr, "extract", "Extract")),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.enqueue_primary_download(true, cx);
-                                })),
-                        ),
-                )
-            });
-
-        let heights = self.media_content_heights.clone();
-        panel
-            .child(
-                v_flex()
-                    .w_full()
-                    .when_some(motion, |el, (height, _)| el.h(height).overflow_hidden())
-                    .on_children_prepainted(move |bounds, _, _| {
-                        if let Some(content) = bounds.first() {
-                            let natural = content.size.height;
-                            heights.set((motion.map_or(natural, |(height, _)| height), natural));
-                        }
-                    })
-                    .child(
-                        content.when_some(motion, |el, (_, progress)| {
-                            el.opacity(0.3 + 0.7 * progress)
-                        }),
-                    ),
-            )
+            .child(self.render_media_panel_close(palette, cx))
+            .child(self.render_media_tab_cards(audio_progress, palette, cx))
+            .child(self.render_media_title_input(palette, cx))
+            .child(animated_content)
             .with_animation(
                 ElementId::NamedInteger("home-video-panel".into(), self.meta_anim_epoch),
-                Animation::new(Duration::from_millis(220))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                Animation::new(Duration::from_millis(220)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                 move |el, delta| {
                     let progress = if meta_closing { 1.0 - delta } else { delta };
                     el.opacity(0.2 + 0.8 * progress)
                         .mt(px(8. * (1.0 - progress)))
                 },
+            )
+    }
+
+    fn render_media_panel_close(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+
+        div().absolute().top_3().right_2p5().child(
+            Button::new("close-info-panel")
+                .when(!self.meta_closing, |button| button.cursor_pointer())
+                .ghost()
+                .rounded_full()
+                .bg(hsla(palette.box_toggle))
+                .with_size(Size::XSmall)
+                .icon(IconName::Close)
+                .accessibility_label(tr_or(tr, "close", "Close"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_media_panel(cx);
+                })),
+        )
+    }
+
+    fn render_media_tab_cards(
+        &self,
+        audio_progress: f32,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+
+        h_flex_dir(cx)
+            .w_full()
+            .px_2()
+            .gap_1p5()
+            .child(media_toggle_card(
+                "video-toggle-card",
+                tr_or(tr, "video", "Video"),
+                AppIcon::Video,
+                1. - audio_progress,
+                box_toggle,
+                box_toggle_on,
+                border,
+                fg,
+                cx.listener(|this, _, _, cx| {
+                    this.set_active_tab(MediaTab::Video, cx);
+                }),
+            ))
+            .child(media_toggle_card(
+                "audio-toggle-card",
+                tr_or(tr, "audio", "Audio"),
+                AppIcon::Music,
+                audio_progress,
+                box_toggle,
+                box_toggle_on,
+                border,
+                fg,
+                cx.listener(|this, _, _, cx| {
+                    this.set_active_tab(MediaTab::Audio, cx);
+                }),
+            ))
+    }
+
+    fn render_media_title_input(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let fg = hsla(palette.text);
+
+        h_flex_dir(cx)
+            .w_full()
+            .max_w(px(590.))
+            .mx_auto()
+            .mt_0p5()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_lg()
+                    .font_bold()
+                    .text_color(fg)
+                    .child(format!("{} :", tr_or(tr, "title", "Title"))),
+            )
+            .child(
+                div().flex_1().min_w_0().h(px(40.)).child(
+                    Input::new(&self.title_input)
+                        .min_h_full()
+                        .rounded(px(8.))
+                        .bg(hsla(palette.select))
+                        .font_family("Ubuntu")
+                        .text_base()
+                        .text_center(),
+                ),
+            )
+    }
+
+    fn render_video_format_section(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let select_width = if self.state.read(cx).config.show_more_formats {
+            540.
+        } else {
+            450.
+        };
+
+        v_flex()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
+            .mt_2()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_bold()
+                    .child(tr_or(tr, "video", "Video")),
+            )
+            .child(media_format_row(
+                tr_or(tr, "selectFormat", "Select Format"),
+                px(select_width),
+                Select::new(&self.video_select)
+                    .menu_max_h(px(300.))
+                    .cursor_pointer()
+                    .text_base()
+                    .placeholder("No video formats"),
+                palette,
+                cx,
+            ))
+            .child(div().w_full().h(px(1.)).my_2().bg(border))
+            .child(
+                div()
+                    .text_2xl()
+                    .font_bold()
+                    .child(tr_or(tr, "audio", "Audio")),
+            )
+            .child(media_format_row(
+                tr_or(tr, "selectAudioFormat", "Select Audio Format"),
+                px(450.),
+                Select::new(&self.audio_for_video_select)
+                    .menu_max_h(px(300.))
+                    .cursor_pointer()
+                    .text_base()
+                    .placeholder("No audio tracks"),
+                palette,
+                cx,
+            ))
+    }
+
+    fn render_audio_format_section(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+
+        div().mt_2().child(media_format_row(
+            tr_or(tr, "selectFormat", "Select Format"),
+            px(450.),
+            Select::new(&self.audio_select)
+                .menu_max_h(px(300.))
+                .cursor_pointer()
+                .text_base()
+                .placeholder("No audio formats"),
+            palette,
+            cx,
+        ))
+    }
+
+    fn render_media_tab_actions(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let is_video = self.active_tab == MediaTab::Video;
+        let has_formats = if is_video {
+            !self.format_selection.video_options.is_empty()
+        } else {
+            !self.format_selection.audio_options.is_empty()
+        };
+        let (download_id, options_id) = if is_video {
+            ("video-download-btn", "more-opts-video-btn")
+        } else {
+            ("audio-download-btn", "more-opts-audio-btn")
+        };
+        let green = hsla(palette.green_btn);
+        let green_hover = hsla(palette.green_btn_bottom);
+        let blue = hsla(palette.blue_btn);
+        let blue_hover = hsla(palette.blue_btn_bottom);
+
+        let actions = h_flex_dir(cx)
+            .w_full()
+            .justify_center()
+            .gap_2()
+            .pt_5()
+            .child(self.render_primary_download_button(
+                download_id,
+                has_formats,
+                green,
+                green_hover,
+                cx,
+            ))
+            .child(self.render_more_options_button(options_id, blue, blue_hover, cx));
+        let advanced_options = v_flex()
+            .w_full()
+            .pt_4()
+            .child(self.render_advanced_panel(meta, palette, cx));
+
+        v_flex().w_full().child(actions).child(
+            Collapsible::new()
+                .motion_id("home-adv-panel")
+                .open(self.advanced_open)
+                .w_full()
+                .content(advanced_options),
+        )
+    }
+
+    fn render_primary_download_button(
+        &self,
+        id: &'static str,
+        has_formats: bool,
+        green: Hsla,
+        green_hover: Hsla,
+        cx: &Context<Self>,
+    ) -> Button {
+        let tr = &self.state.read(cx).translations;
+
+        media_action_button(id, green, green_hover, cx)
+            .when(!has_formats, |button| {
+                button
+                    .disabled(true)
+                    .cursor_default()
+                    .bg(green.opacity(0.2))
+            })
+            .accessibility_label(tr_or(tr, "download", "Download"))
+            .child(
+                h_flex_dir(cx)
+                    .gap_1p5()
+                    .text_lg()
+                    .child(Icon::new(gpui_kit::assets::IconName::Download).size(px(20.)))
+                    .child(tr_or(tr, "download", "Download")),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.enqueue_primary_download(false, cx);
+            }))
+    }
+
+    fn render_more_options_button(
+        &self,
+        id: &'static str,
+        blue: Hsla,
+        blue_hover: Hsla,
+        cx: &Context<Self>,
+    ) -> Button {
+        let tr = &self.state.read(cx).translations;
+
+        media_action_button(id, blue, blue_hover, cx)
+            .accessibility_label(tr_or(tr, "moreOptions", "More options"))
+            .child(
+                h_flex_dir(cx)
+                    .gap_1p5()
+                    .text_lg()
+                    .child(tr_or(tr, "moreOptions", "More options"))
+                    .child(
+                        Icon::new(if self.advanced_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronLeft
+                        })
+                        .size(px(20.)),
+                    ),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.advanced_open = !this.advanced_open;
+                cx.notify();
+            }))
+    }
+
+    fn render_extract_audio_section(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let blue = hsla(palette.blue_btn);
+        let blue_hover = hsla(palette.blue_btn_bottom);
+
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .pt_2()
+            .child(div().mb_1().text_2xl().font_bold().child(tr_or(
+                tr,
+                "extractAudio",
+                "Extract Audio",
+            )))
+            .child(media_format_row(
+                tr_or(tr, "selectFormat", "Select Format"),
+                px(180.),
+                Select::new(&self.extract_format_select)
+                    .cursor_pointer()
+                    .font_family("JetBrains Mono")
+                    .text_lg(),
+                palette,
+                cx,
+            ))
+            .child(media_format_row(
+                tr_or(tr, "selectQuality", "Select Quality"),
+                px(180.),
+                Select::new(&self.extract_quality_select)
+                    .cursor_pointer()
+                    .font_family("JetBrains Mono")
+                    .text_lg(),
+                palette,
+                cx,
+            ))
+            .child(
+                media_action_button("extract-audio-btn", blue, blue_hover, cx)
+                    .mt_7()
+                    .w(px(150.))
+                    .accessibility_label(tr_or(tr, "extract", "Extract"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_bold()
+                            .child(tr_or(tr, "extract", "Extract")),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.enqueue_primary_download(true, cx);
+                    })),
             )
     }
 
@@ -2991,19 +3132,6 @@ impl HomeView {
         palette: &ThemePalette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let tr = &self.state.read(cx).translations;
-        let item_bg = hsla(palette.item_bg);
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
-
-        let chapters_count = meta.chapters.len();
-        let selected_ch_count = self.selected_chapters.len();
-        let has_subs = !self.subtitle_options.is_empty();
-        let has_duration = meta.duration.is_some_and(|d| d >= 1.0);
-
         v_flex()
             .id("home-more-options")
             .test_support()
@@ -3013,421 +3141,376 @@ impl HomeView {
             .gap_4()
             .rounded(px(16.))
             .border_1()
-            .border_color(border)
-            .bg(item_bg)
+            .border_color(hsla(palette.box_separation))
+            .bg(hsla(palette.item_bg))
             .shadow_sm()
-            // Chapters card
-            .when(chapters_count > 0, |adv| {
-                adv.child(
-                    v_flex()
-                        .w_full()
-                        .px_5()
-                        .py_4()
-                        .gap_3()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(box_main)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(fg)
-                                                .child(tr_or(tr, "chapters", "Chapters")),
-                                        )
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded(px(999.))
-                                                .bg(blue.opacity(0.2))
-                                                .text_xs()
-                                                .text_color(blue)
-                                                .child(chapters_count.to_string()),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("ch-select-all")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .with_size(Size::XSmall)
-                                                .label(tr_or(tr, "selectAll", "Select All"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.selected_chapters =
-                                                        (0..chapters_count).collect();
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("ch-deselect-all")
-                                                .cursor_pointer()
-                                                .ghost()
-                                                .with_size(Size::XSmall)
-                                                .label(tr_or(tr, "deselectAll", "Deselect All"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.selected_chapters.clear();
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .max_h(px(180.))
-                                .gap_1()
-                                .smooth_y_scrollbar()
-                                .children(meta.chapters.iter().enumerate().map(|(ix, ch)| {
-                                    let checked = self.selected_chapters.contains(&ix);
-                                    let title = ch
-                                        .title
-                                        .as_deref()
-                                        .filter(|s| !s.trim().is_empty())
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| format!("Chapter {}", ix + 1));
-                                    let start = format_time(Some(ch.start_time.unwrap_or(0.0)));
-                                    let end = format_time(
-                                        ch.end_time.or(meta.duration).or(Some(0.0)),
-                                    );
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(8.))
-                                        .bg(if checked {
-                                            blue.opacity(0.14)
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .child(
-                                            Checkbox::new(("ch-cb", ix))
-                                                .cursor_pointer()
-                                                .checked(checked)
-                                                .label(title)
-                                                .on_click(cx.listener(
-                                                    move |this, val: &bool, _, cx| {
-                                                        if *val {
-                                                            this.selected_chapters.insert(ix);
-                                                        } else {
-                                                            this.selected_chapters.remove(&ix);
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(format!("{start} - {end}")),
-                                        )
-                                })),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("download-chapters-btn")
-                                    .cursor_pointer()
-                                    .primary()
-                                    .with_size(Size::Small)
-                                    .when(selected_ch_count == 0, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .label(format!(
-                                        "{} ({selected_ch_count})",
-                                        tr_or(
-                                            tr,
-                                            "downloadSelectedChapters",
-                                            "Download Selected Chapters"
-                                        )
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.download_selected_chapters(cx);
-                                    })),
-                            ),
-                        ),
-                )
+            .when(!meta.chapters.is_empty(), |panel| {
+                panel.child(self.render_chapters_card(meta, palette, cx))
             })
-            // Time-range card
+            .child(self.render_time_range_card(meta, palette, cx))
+            .child(self.render_subtitles_card(palette, cx))
+            .child(self.render_finish_options(palette, cx))
+            .when(self.active_tab == MediaTab::Video, |panel| {
+                panel.child(self.render_output_format_card(palette, cx))
+            })
+            .child(self.render_custom_args_card(palette, cx))
+    }
+
+    fn render_chapters_card(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let blue = hsla(palette.blue_btn);
+        let chapters_count = meta.chapters.len();
+        let selected_count = self.selected_chapters.len();
+
+        let selection_buttons = h_flex()
+            .items_center()
+            .gap_2()
             .child(
-                v_flex()
+                Button::new("ch-select-all")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label(tr_or(tr, "selectAll", "Select All"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_chapters = (0..chapters_count).collect();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("ch-deselect-all")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label(tr_or(tr, "deselectAll", "Deselect All"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_chapters.clear();
+                        cx.notify();
+                    })),
+            );
+
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(card_title(tr_or(tr, "chapters", "Chapters"), fg))
+                    .child(count_badge(chapters_count, blue.opacity(0.2), blue)),
+            )
+            .child(selection_buttons);
+
+        let download_selected = h_flex().justify_end().child(
+            Button::new("download-chapters-btn")
+                .cursor_pointer()
+                .primary()
+                .with_size(Size::Small)
+                .when(selected_count == 0, |control| {
+                    control.disabled(true).cursor_default()
+                })
+                .label(format!(
+                    "{} ({selected_count})",
+                    tr_or(tr, "downloadSelectedChapters", "Download Selected Chapters")
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.download_selected_chapters(cx);
+                })),
+        );
+
+        advanced_card(border, hsla(palette.box_main))
+            .child(header)
+            .child(self.render_chapter_list(meta, palette, cx))
+            .child(download_selected)
+    }
+
+    fn render_chapter_list(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let muted = hsla(palette.text).opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+
+        v_flex()
+            .w_full()
+            .max_h(px(180.))
+            .gap_1()
+            .smooth_y_scrollbar()
+            .children(meta.chapters.iter().enumerate().map(|(index, chapter)| {
+                let checked = self.selected_chapters.contains(&index);
+                let title = chapter
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Chapter {}", index + 1));
+                let start = format_time(Some(chapter.start_time.unwrap_or(0.0)));
+                let end = format_time(chapter.end_time.or(meta.duration).or(Some(0.0)));
+
+                h_flex()
                     .w_full()
-                    .px_5()
-                    .py_4()
-                    .gap_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .bg(if checked {
+                        blue.opacity(0.14)
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .child(
+                        Checkbox::new(("ch-cb", index))
+                            .cursor_pointer()
+                            .checked(checked)
+                            .label(title)
+                            .on_click(cx.listener(move |this, val: &bool, _, cx| {
+                                if *val {
+                                    this.selected_chapters.insert(index);
+                                } else {
+                                    this.selected_chapters.remove(&index);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(fg)
-                            .child(tr_or(
-                                tr,
-                                "downloadTimeRange",
-                                "Download particular time-range",
-                            )),
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{start} - {end}")),
                     )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_3()
-                            .child(div().w(px(90.)).child(Input::new(&self.start_time_input)))
-                            .child(
-                                div().flex_1().child(
-                                    Slider::new(&self.range_slider)
-                                        .disabled(!has_duration)
-                                        .when(has_duration, |slider| slider.cursor_pointer()),
-                                ),
-                            )
-                            .child(div().w(px(90.)).child(Input::new(&self.end_time_input))),
-                    ),
-            )
-            // Subtitles card
-            .child(
-                v_flex()
-                    .w_full()
-                    .px_5()
-                    .py_4()
-                    .gap_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .child(tr_or(tr, "subtitles", "Subtitles")),
-                                    )
-                                    .when(self.subtitles_badge > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded(px(999.))
-                                                .bg(blue.opacity(0.2))
-                                                .text_xs()
-                                                .text_color(blue)
-                                                .child(self.subtitles_badge.to_string()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Switch::new("sub-alongside-switch")
-                                    .cursor_pointer()
-                                    .checked(self.download_subs_alongside)
-                                    .when(!has_subs, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .label(tr_or(
-                                        tr,
-                                        "downloadSubtitlesAvailable",
-                                        "Download with video",
-                                    ))
-                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                        this.download_subs_alongside = *val;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div().flex_1().child(
-                                    Select::new(&self.sub_lang_select)
-                                        .cursor_pointer()
-                                        .when(!has_subs, |control| {
-                                            control.disabled(true).cursor_default()
-                                        })
-                                        .placeholder("No subtitles available"),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(130.))
-                                    .child(Select::new(&self.sub_format_select).cursor_pointer()),
-                            )
-                            .child(
-                                Button::new("download-subs-btn")
-                                    .cursor_pointer()
-                                    .outline()
-                                    .with_size(Size::Small)
-                                    .when(!has_subs, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .label(tr_or(tr, "download", "Download"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.download_subtitles_only(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            // Toggles & Output format & Custom args
+            }))
+    }
+
+    fn render_time_range_card(
+        &self,
+        meta: &VideoMetadata,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let has_duration = meta.duration.is_some_and(|duration| duration >= 1.0);
+
+        advanced_card(border, hsla(palette.box_main))
+            .child(card_title(
+                tr_or(tr, "downloadTimeRange", "Download particular time-range"),
+                fg,
+            ))
             .child(
                 h_flex()
                     .w_full()
-                    .flex_wrap()
-                    .items_stretch()
-                    .gap_4()
+                    .items_center()
+                    .gap_3()
+                    .child(div().w(px(90.)).child(Input::new(&self.start_time_input)))
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(240.))
-                            .min_h(px(60.))
-                            .px_5()
-                            .py_4()
-                            .items_center()
-                            .justify_between()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child(tr_or(
-                                        tr,
-                                        "closeAppOnFinish",
-                                        "Close app when download finishes",
-                                    )),
-                            )
-                            .child(
-                                Switch::new("quit-on-finish-switch")
-                                    .cursor_pointer()
-                                    .checked(self.close_on_finish)
-                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                        this.close_on_finish = *val;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(240.))
-                            .min_h(px(60.))
-                            .px_5()
-                            .py_4()
-                            .items_center()
-                            .justify_between()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(box_main)
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .child(tr_or(
-                                                tr,
-                                                "compatibleMode",
-                                                "Compatible mode (H.264 + AAC)",
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("Re-encode for maximum compatibility"),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("compat-mode-switch")
-                                    .cursor_pointer()
-                                    .checked(self.compatible_mode)
-                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                        this.compatible_mode = *val;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .when(self.active_tab == MediaTab::Video, |adv| {
-                adv.child(
-                    h_flex()
-                        .w_full()
-                        .px_5()
-                        .py_4()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(box_main)
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(fg)
-                                .child(tr_or(tr, "outputFormat", "Output Format")),
-                        )
-                        .child(
-                            div()
-                                .w(px(180.))
-                                .child(Select::new(&self.output_format_select).cursor_pointer()),
+                        div().flex_1().child(
+                            Slider::new(&self.range_slider)
+                                .disabled(!has_duration)
+                                .when(has_duration, |slider| slider.cursor_pointer()),
                         ),
-                )
-            })
+                    )
+                    .child(div().w(px(90.)).child(Input::new(&self.end_time_input))),
+            )
+    }
+
+    fn render_subtitles_card(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let blue = hsla(palette.blue_btn);
+        let has_subs = !self.subtitle_options.is_empty();
+
+        let download_alongside = Switch::new("sub-alongside-switch")
+            .cursor_pointer()
+            .checked(self.download_subs_alongside)
+            .when(!has_subs, |control| control.disabled(true).cursor_default())
+            .label(tr_or(
+                tr,
+                "downloadSubtitlesAvailable",
+                "Download with video",
+            ))
+            .on_click(cx.listener(|this, val: &bool, _, cx| {
+                this.download_subs_alongside = *val;
+                cx.notify();
+            }));
+
+        let download_subtitles = Button::new("download-subs-btn")
+            .cursor_pointer()
+            .outline()
+            .with_size(Size::Small)
+            .when(!has_subs, |control| control.disabled(true).cursor_default())
+            .label(tr_or(tr, "download", "Download"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.download_subtitles_only(cx);
+            }));
+
+        let title = h_flex()
+            .items_center()
+            .gap_2()
+            .child(card_title(tr_or(tr, "subtitles", "Subtitles"), fg))
+            .when(self.subtitles_badge > 0, |row| {
+                row.child(count_badge(self.subtitles_badge, blue.opacity(0.2), blue))
+            });
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(title)
+            .child(download_alongside);
+        let language = Select::new(&self.sub_lang_select)
+            .cursor_pointer()
+            .when(!has_subs, |control| control.disabled(true).cursor_default())
+            .placeholder("No subtitles available");
+        let format = Select::new(&self.sub_format_select).cursor_pointer();
+        let subtitle_controls = h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().child(language))
+            .child(div().w(px(130.)).child(format))
+            .child(download_subtitles);
+
+        advanced_card(border, hsla(palette.box_main))
+            .child(header)
+            .child(subtitle_controls)
+    }
+
+    fn render_finish_options(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+
+        let finish_card = || {
+            h_flex()
+                .flex_1()
+                .min_w(px(240.))
+                .min_h(px(60.))
+                .px_5()
+                .py_4()
+                .items_center()
+                .justify_between()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border)
+                .bg(hsla(palette.box_main))
+        };
+        let close_on_finish = finish_card()
+            .child(card_title_small(
+                tr_or(tr, "closeAppOnFinish", "Close app when download finishes"),
+                fg,
+            ))
+            .child(
+                Switch::new("quit-on-finish-switch")
+                    .cursor_pointer()
+                    .checked(self.close_on_finish)
+                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                        this.close_on_finish = *val;
+                        cx.notify();
+                    })),
+            );
+        let compatible_mode = finish_card()
             .child(
                 v_flex()
-                    .id("home-custom-arguments")
-                    .test_support()
-                    .w_full()
-                    .px_5()
-                    .py_4()
-                    .gap_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
+                    .gap_0p5()
+                    .child(card_title_small(
+                        tr_or(tr, "compatibleMode", "Compatible mode (H.264 + AAC)"),
+                        fg,
+                    ))
                     .child(
                         div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg)
-                            .child(tr_or(tr, "customArgsTxt", "Custom yt-dlp arguments")),
-                    )
-                    .child(Textarea::new(&self.custom_args_input)),
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Re-encode for maximum compatibility"),
+                    ),
             )
+            .child(
+                Switch::new("compat-mode-switch")
+                    .cursor_pointer()
+                    .checked(self.compatible_mode)
+                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                        this.compatible_mode = *val;
+                        cx.notify();
+                    })),
+            );
+
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_stretch()
+            .gap_4()
+            .child(close_on_finish)
+            .child(compatible_mode)
+    }
+
+    fn render_output_format_card(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+
+        h_flex()
+            .w_full()
+            .px_5()
+            .py_4()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(hsla(palette.box_main))
+            .child(card_title_small(
+                tr_or(tr, "outputFormat", "Output Format"),
+                fg,
+            ))
+            .child(
+                div()
+                    .w(px(180.))
+                    .child(Select::new(&self.output_format_select).cursor_pointer()),
+            )
+    }
+
+    fn render_custom_args_card(
+        &self,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+
+        advanced_card(border, hsla(palette.box_main))
+            .id("home-custom-arguments")
+            .test_support()
+            .child(card_title_small(
+                tr_or(tr, "customArgsTxt", "Custom yt-dlp arguments"),
+                fg,
+            ))
+            .child(Textarea::new(&self.custom_args_input))
     }
 
     fn remove_downloads(
@@ -3521,190 +3604,223 @@ impl HomeView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let closing = dialog.closing;
         let progress = SpringAnimation::new(SpringConfig::new(1200., 70., 1.))
-            .to(if closing { 0. } else { 1. })
+            .to(if dialog.closing { 0. } else { 1. })
             .from(0.);
         let tr = &self.state.read(cx).translations;
-        let close = tr_or(tr, "close", "Close");
-        let copy = if dialog.copied {
-            tr_or(tr, "copiedText", "Copied!")
-        } else {
-            tr_or(tr, "clickToCopy", "Click to copy")
-        };
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let text = dialog.text.clone();
         let is_error = dialog.download_title.is_some();
         let title = if is_error {
             tr_or(tr, "errorDetails", "Error Details")
         } else {
             "yt-dlp Command".into()
         };
-        let red = hsla(palette.red_btn);
-        let icon = if is_error {
-            gpui_kit::assets::IconName::CircleAlert
-        } else {
-            gpui_kit::assets::IconName::Terminal
-        };
         let code_height = (window.viewport_size().height - px(180.)).clamp(px(36.), px(220.));
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
         let view = cx.weak_entity();
 
+        let backdrop = DialogBackdrop::new()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.65))
+            .with_spring(
+                "details-backdrop-animation",
+                progress.clone(),
+                |backdrop, opacity| backdrop.opacity(opacity),
+            );
+
+        let popup = DialogPopup::new()
+            .flex()
+            .flex_col()
+            .w(gpui_kit::relative(0.9))
+            .max_w(px(622.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(border)
+            .bg(hsla(palette.box_main))
+            .text_color(fg)
+            .shadow_xl()
+            .overflow_hidden()
+            .child(self.render_download_details_header(title.clone(), is_error, palette, cx))
+            .child(self.render_download_details_body(dialog, code_height, palette))
+            .child(self.render_download_details_footer(dialog, palette, cx))
+            .relative()
+            .with_spring("details-popup-animation", progress, |popup, opacity| {
+                popup.opacity(opacity).top(px(8. * (1. - opacity)))
+            });
+
         Dialog::new(cx)
-            .accessibility_label(title.clone())
+            .accessibility_label(title)
             .focus_handle(self.details_focus.clone())
             .on_open_change(move |open, _, window, cx| {
                 if !open {
                     let _ = view.update(cx, |this, cx| this.close_download_details(window, cx));
                 }
             })
-            .backdrop(
-                DialogBackdrop::new()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::black().opacity(0.65))
-                    .with_spring(
-                        "details-backdrop-animation",
-                        progress.clone(),
-                        |backdrop, opacity| backdrop.opacity(opacity),
-                    ),
+            .backdrop(backdrop)
+            .popup(popup)
+    }
+
+    fn render_download_details_header(
+        &self,
+        title: String,
+        is_error: bool,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let red = hsla(palette.red_btn);
+        let icon = if is_error {
+            gpui_kit::assets::IconName::CircleAlert
+        } else {
+            gpui_kit::assets::IconName::Terminal
+        };
+        let close = tr_or(tr, "close", "Close");
+
+        h_flex_dir(cx)
+            .justify_between()
+            .items_center()
+            .px(px(18.))
+            .py(px(12.))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex_dir(cx)
+                    .gap_2()
+                    .items_center()
+                    .text_size(px(15.))
+                    .font_semibold()
+                    .child(Icon::new(icon).size(px(18.)).text_color(if is_error {
+                        red
+                    } else {
+                        hsla(palette.blue_btn)
+                    }))
+                    .when(is_error, |header| header.text_color(red))
+                    .child(title),
             )
-            .popup(
-                DialogPopup::new()
-                    .flex()
-                    .flex_col()
-                    .w(gpui_kit::relative(0.9))
-                    .max_w(px(622.))
-                    .rounded(px(14.))
+            .child(
+                Button::new("download-details-dismiss")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::Small)
+                    .icon(IconName::Close)
+                    .accessibility_label(close)
+                    .text_color(fg.opacity(0.65))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_download_details(window, cx);
+                    })),
+            )
+    }
+
+    fn render_download_details_body(
+        &self,
+        dialog: &DownloadDetails,
+        code_height: Pixels,
+        palette: &ThemePalette,
+    ) -> impl IntoElement {
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let red = hsla(palette.red_btn);
+        let is_error = dialog.download_title.is_some();
+        let text = dialog.text.clone();
+
+        v_flex()
+            .id("download-details-text")
+            .test_support()
+            .px(px(18.))
+            .py(px(28.))
+            .when_some(dialog.download_title.clone(), |body, title| {
+                body.gap_2()
+                    .child(div().truncate().text_sm().font_semibold().child(title))
+            })
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .max_h(code_height)
+                    .smooth_y_scrollbar()
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(border)
-                    .bg(hsla(palette.box_main))
-                    .text_color(fg)
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .child(
-                        h_flex_dir(cx)
-                            .justify_between()
-                            .items_center()
-                            .px(px(18.))
-                            .py(px(12.))
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                h_flex_dir(cx)
-                                    .gap_2()
-                                    .items_center()
-                                    .text_size(px(15.))
-                                    .font_semibold()
-                                    .child(Icon::new(icon).size(px(18.)).text_color(if is_error {
-                                        red
-                                    } else {
-                                        hsla(palette.blue_btn)
-                                    }))
-                                    .when(is_error, |header| header.text_color(red))
-                                    .child(title),
-                            )
-                            .child(
-                                Button::new("download-details-dismiss")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .icon(IconName::Close)
-                                    .accessibility_label(close.clone())
-                                    .text_color(fg.opacity(0.65))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_download_details(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("download-details-text")
-                            .test_support()
-                            .px(px(18.))
-                            .py(px(28.))
-                            .when_some(dialog.download_title.clone(), |body, title| {
-                                body.gap_2()
-                                    .child(div().truncate().text_sm().font_semibold().child(title))
-                            })
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .max_h(code_height)
-                                    .smooth_y_scrollbar()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(hsla(palette.background))
-                                    .px(px(14.))
-                                    .py(px(12.))
-                                    .font_family("JetBrains Mono")
-                                    .text_size(px(12.))
-                                    .line_height(px(19.))
-                                    .when(is_error, |details| {
-                                        details.text_color(fg.blend(red.opacity(0.25)))
-                                    })
-                                    .when(!is_error, |details| details.text_center())
-                                    .whitespace_normal()
-                                    .child(SelectableText::new(
-                                        "download-details-selection",
-                                        text.clone(),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        h_flex_dir(cx)
-                            .justify_end()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(18.))
-                            .py(px(12.))
-                            .border_t_1()
-                            .border_color(border)
-                            .child(
-                                Button::new("download-details-close")
-                                    .cursor_pointer()
-                                    .ghost()
-                                    .h(px(29.))
-                                    .text_size(px(13.))
-                                    .px(px(14.))
-                                    .rounded(px(8.))
-                                    .bg(border)
-                                    .label(close)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_download_details(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("download-details-copy")
-                                    .cursor_pointer()
-                                    .when(closing, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .primary()
-                                    .h(px(29.))
-                                    .text_size(px(13.))
-                                    .px(px(14.))
-                                    .rounded(px(8.))
-                                    .icon(Icon::new(IconName::Copy).size(px(14.)))
-                                    .label(copy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                            text.clone(),
-                                        ));
-                                        if let Some(dialog) = &mut this.download_details {
-                                            dialog.copied = true;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .relative()
-                    .with_spring("details-popup-animation", progress, |popup, opacity| {
-                        popup.opacity(opacity).top(px(8. * (1. - opacity)))
-                    }),
+                    .bg(hsla(palette.background))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .line_height(px(19.))
+                    .when(is_error, |details| {
+                        details.text_color(fg.blend(red.opacity(0.25)))
+                    })
+                    .when(!is_error, |details| details.text_center())
+                    .whitespace_normal()
+                    .child(SelectableText::new("download-details-selection", text)),
             )
+    }
+
+    fn render_download_details_footer(
+        &self,
+        dialog: &DownloadDetails,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let close = tr_or(tr, "close", "Close");
+        let copy = if dialog.copied {
+            tr_or(tr, "copiedText", "Copied!")
+        } else {
+            tr_or(tr, "clickToCopy", "Click to copy")
+        };
+        let closing = dialog.closing;
+        let text = dialog.text.clone();
+
+        h_flex_dir(cx)
+            .justify_end()
+            .items_center()
+            .gap(px(10.))
+            .px(px(18.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                Button::new("download-details-close")
+                    .cursor_pointer()
+                    .ghost()
+                    .h(px(29.))
+                    .text_size(px(13.))
+                    .px(px(14.))
+                    .rounded(px(8.))
+                    .bg(border)
+                    .label(close)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_download_details(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("download-details-copy")
+                    .cursor_pointer()
+                    .when(closing, |control| control.disabled(true).cursor_default())
+                    .primary()
+                    .h(px(29.))
+                    .text_size(px(13.))
+                    .px(px(14.))
+                    .rounded(px(8.))
+                    .icon(Icon::new(IconName::Copy).size(px(14.)))
+                    .label(copy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+                        if let Some(dialog) = &mut this.download_details {
+                            dialog.copied = true;
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+
+    fn downloads_have_clearable(&self) -> bool {
+        self.downloads.iter().any(|entry| !entry.is_active())
     }
 
     fn render_downloads(
@@ -3714,42 +3830,23 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tr = &self.state.read(cx).translations;
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let red = hsla(palette.red_btn);
-        let blue = hsla(palette.blue_btn);
-        let red_pressed = hsla(palette.red_btn_bottom);
-        let blue_pressed = hsla(palette.blue_btn_bottom);
-
-        let no_downloads_title = tr_or(tr, "noDownloadsYet", "No downloads yet");
-        let no_downloads_hint = tr_or(
-            tr,
-            "noDownloadsHint",
-            "Paste a video URL or add multiple links to start downloading.",
-        );
-        let clear_label = tr_or(tr, "clearDownloads", "Clear Downloads");
-        let open_file_label = tr_or(tr, "openFile", "Open file");
-
-        let has_clearable = self.downloads.iter().any(|d| {
-            !matches!(
-                d.status,
-                DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
-            )
-        });
-        let now = cx.background_executor().now();
-        let row_gap = window.rem_size() * 0.75;
+        let layout = DownloadListLayout {
+            has_clearable: self.downloads_have_clearable(),
+            now: cx.background_executor().now(),
+            row_gap: window.rem_size() * 0.75,
+        };
         if !cx.reduce_motion()
             && self.downloads.iter().any(|entry| {
                 entry
                     .exit_started_at
-                    .is_some_and(|start| now - start < DOWNLOAD_EXIT)
+                    .is_some_and(|start| layout.now - start < DOWNLOAD_EXIT)
             })
         {
             window.request_animation_frame();
         }
+
+        let show_empty_state =
+            self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching;
 
         v_flex()
             .w_full()
@@ -3760,576 +3857,638 @@ impl HomeView {
             .when_some(reveal, |list, index| {
                 list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
             })
-            .when(
-                self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching,
-                |this| {
-                    this.items_center().justify_center().child(
-                        v_flex()
-                            .id("home-empty-state")
-                            .test_support()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .text_center()
-                            .opacity(0.45)
-                            .child(
-                                div()
-                                    .text_color(blue)
-                                    .child(Icon::new(AppIcon::DownloadCloud).size(px(48.))),
-                            )
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child(no_downloads_title),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(no_downloads_hint),
-                            ),
-                    )
-                },
-            )
-            .when(!self.downloads.is_empty(), |this| {
-                this.children(self.downloads.iter().enumerate().map(|(index, entry)| {
-                    let entry_id = entry.id;
-                    let cancel = entry.cancel.clone();
-                    let thumb_url = entry.thumbnail.clone();
-                    let removing = entry.exit_started_at.is_some();
-                    let has_remote_thumb = is_http_url(&thumb_url);
-                    let completed_path = match &entry.status {
-                        DownloadStatus::Completed(p) => Some(p.clone()),
-                        _ => None,
-                    };
-                    let failed_msg = match &entry.status {
-                        DownloadStatus::Failed(m) => Some(m.clone()),
-                        _ => None,
-                    };
-                    let is_active = matches!(
-                        entry.status,
-                        DownloadStatus::Running | DownloadStatus::Queued | DownloadStatus::Paused
-                    );
-                    let is_paused = entry.status == DownloadStatus::Paused;
-                    let is_completed = completed_path.is_some();
-                    let is_failed = failed_msg.is_some();
-                    let is_summary = is_completed || is_failed;
-                    let tr = &self.state.read(cx).translations;
-                    let badge_label = if is_summary {
-                        let (key, fallback) = match &entry.spec.mode {
-                            DownloadMode::Video { .. }
-                            | DownloadMode::AutoPreset { is_video: true, .. } => ("video", "Video"),
-                            DownloadMode::Subtitles { .. } => ("subtitles", "Subtitles"),
-                            _ => ("audio", "Audio"),
-                        };
-                        let mut label = tr_or(tr, key, fallback).to_uppercase();
-                        if let Some(detail) = entry.spec.chapter_title.as_deref().or_else(|| {
-                            entry
-                                .spec
-                                .range_cmd
-                                .as_deref()
-                                .map(|range| range.trim_start_matches('*'))
-                        }) {
-                            label.push_str(" • ");
-                            label.push_str(detail);
-                        }
-                        label
-                    } else {
-                        entry.tag_label.clone()
-                    };
-                    let details_label =
-                        tr_or(tr, "errorClickForDetails", "Error! Click for details");
-                    let retry_label = tr_or(tr, "retry", "Retry");
-                    let command = entry.command_preview.clone();
-                    let terminal_label = "View yt-dlp Command";
-                    let command_button = download_action(("cmd-dl", entry_id), blue)
-                        .when(removing, |control| {
-                            control.disabled(true).cursor_default()
-                        })
-                        .w(px(if is_completed { 37. } else { 27. }))
-                        .h(px(if is_completed { 32. } else { 22. }))
-                        .rounded(px(if is_completed { 8. } else { 6. }))
-                        .bg(border)
-                        .text_color(fg)
-                        .hover(move |style| style.bg(border.blend(fg.opacity(0.3))))
-                        .active(move |style| style.bg(border.blend(fg.opacity(0.15))))
-                        .accessibility_label(terminal_label)
-                        .tooltip(move |window, cx| Tooltip::new(terminal_label).build(window, cx))
-                        .child(
-                            Icon::new(gpui_kit::assets::IconName::Terminal)
-                                .size(px(if is_completed { 15. } else { 13. })),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_download_details(command.clone(), None, window, cx);
-                        }));
-                    let (active_command, completed_command, failed_command) = if is_failed {
-                        (None, None, Some(command_button))
-                    } else if is_completed {
-                        (None, Some(command_button), None)
-                    } else {
-                        (Some(command_button), None, None)
-                    };
-                    let dismiss_label = if is_active {
-                        tr_or(tr, "cancel", "Cancel")
-                    } else {
-                        tr_or(tr, "close", "Dismiss")
-                    };
-                    let dismiss_button =
-                        download_action(("dismiss-dl", entry_id), blue)
-                            .when(removing, |control| {
-                                control.disabled(true).cursor_default()
-                            })
-                            .size(px(if is_summary { 28. } else { 20. }))
-                            .rounded_full()
-                            .bg(border)
-                            .text_color(muted)
-                            .hover(move |style| style.bg(red).text_color(gpui_kit::white()))
-                            .active(move |style| style.bg(red_pressed))
-                            .accessibility_label(dismiss_label.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(dismiss_label.clone()).build(window, cx)
-                            })
-                            .when(is_summary, |button| {
-                                button.absolute().top(px(10.)).right(px(10.))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.downloads.iter().any(|d| {
-                                    d.id == entry_id && d.status == DownloadStatus::Running
-                                }) {
-                                    cancel.cancel();
-                                } else {
-                                    this.remove_downloads(|entry| entry.id == entry_id, cx);
-                                }
-                            }));
-
-                    let dismiss_button = with_hover_rotation(
-                        dismiss_button,
-                        Icon::new(IconName::Close).size(px(14.)),
-                        ("dismiss-icon-hover", entry_id),
-                        90.,
-                        window,
-                        cx,
-                    );
-
-                    let (active_dismiss, summary_dismiss) = if is_summary {
-                        (None, Some(dismiss_button))
-                    } else {
-                        (Some(dismiss_button), None)
-                    };
-
-                    let card = h_flex_dir(cx)
-                        .id(("dl-card", entry_id))
-                        .test_support()
-                        .relative()
-                        .flex_shrink_0()
-                        .w_full()
-                        .max_w(px(900.))
-                        .mx_auto()
-                        .p_4()
-                        .when(is_summary, |card| card.py(px(14.)).px(px(18.)).pr(px(48.)))
-                        .gap_4()
-                        .items_center()
-                        .rounded(px(14.))
-                        .border_1()
-                        .border_color(if is_failed {
-                            border.blend(blue.opacity(0.35))
-                        } else {
-                            border
-                        })
-                        .bg(box_main)
-                        .shadow_sm()
-                        .child(
-                            div()
-                                .id(("dl-thumb", entry_id))
-                                .test_support()
-                                .w(px(156.))
-                                .h(px(92.))
-                                .flex_shrink_0()
-                                .relative()
-                                .overflow_hidden()
-                                .rounded(px(10.))
-                                .bg(hsla(palette.box_toggle))
-                                .child(thumbnail_img(&thumb_url).rounded(px(10.)))
-                                .when(has_remote_thumb, |thumb_box| {
-                                    let open_url = thumb_url.clone();
-                                    thumb_box.child(
-                                        download_action(("open-thumb", entry_id), blue)
-                                            .when(removing, |control| {
-                                                control.disabled(true).cursor_default()
-                                            })
-                                            .accessibility_label("Open thumbnail")
-                                            .absolute()
-                                            .top(px(6.))
-                                            .right(px(6.))
-                                            .size(px(24.))
-                                            .rounded(px(6.))
-                                            .border_color(border)
-                                            .bg(gpui_kit::black().opacity(0.72))
-                                            .text_color(gpui_kit::white())
-                                            .hover(move |style| {
-                                                style
-                                                    .bg(blue)
-                                                    .border_color(gpui_kit::white().opacity(0.45))
-                                            })
-                                            .active(move |style| style.bg(blue_pressed))
-                                            .on_click(move |_, _, cx| {
-                                                cx.open_url(&open_url);
-                                            })
-                                            .child(Icon::new(IconName::ExternalLink).size(px(12.))),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(6.))
-                                        .left(px(6.))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(5.))
-                                        .bg(gpui_kit::black().opacity(0.75))
-                                        .when(is_summary, |badge| {
-                                            badge.border_1().border_color(border)
-                                        })
-                                        .text_size(px(11.))
-                                        .font_semibold()
-                                        .text_color(gpui_kit::white())
-                                        .child(badge_label),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .when(is_summary, |title| {
-                                                    title
-                                                        .whitespace_normal()
-                                                        .line_clamp(2)
-                                                        .overflow_hidden()
-                                                })
-                                                .when(!is_summary, |title| title.truncate())
-                                                .text_size(px(if is_summary { 16. } else { 14. }))
-                                                .font_semibold()
-                                                .text_color(fg)
-                                                .child(entry.title.clone()),
-                                        )
-                                        .when(!is_summary, |row| {
-                                            row.children(active_command)
-                                                .when(is_active, |row| {
-                                                    row.child(
-                                                        Button::new(("pause-dl", entry_id))
-                                                            .cursor_pointer()
-                                                            .when(removing, |control| {
-                                                                control.disabled(true).cursor_default()
-                                                            })
-                                                            .ghost()
-                                                            .with_size(Size::XSmall)
-                                                            .icon(if is_paused {
-                                                                IconName::Play
-                                                            } else {
-                                                                IconName::Pause
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.toggle_pause_resume(
-                                                                        entry_id, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    )
-                                                })
-                                                .children(active_dismiss)
-                                        }),
-                                )
-                                .when_some(entry.channel.clone(), |card, channel| {
-                                    card.when(is_summary, |card| {
-                                        card.child(
-                                            h_flex_dir(cx)
-                                                .gap_1p5()
-                                                .min_w_0()
-                                                .text_size(px(13.))
-                                                .font_semibold()
-                                                .text_color(muted)
-                                                .child(
-                                                    Icon::new(gpui_kit::assets::IconName::User)
-                                                        .size(px(12.))
-                                                        .flex_shrink_0(),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("dl-channel", entry_id))
-                                                        .test_support()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .child(channel),
-                                                ),
-                                        )
-                                    })
-                                })
-                                .when_some(completed_path, |card, path| {
-                                    card.child(
-                                        h_flex_dir(cx)
-                                            .gap_2()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .pt_1()
-                                            .child(
-                                                download_action(("open-file", entry_id), blue)
-                                                    .when(removing, |control| {
-                                                        control.disabled(true).cursor_default()
-                                                    })
-                                                    .gap(px(6.))
-                                                    .bg(blue)
-                                                    .text_color(gpui_kit::white())
-                                                    .text_size(px(13.))
-                                                    .shadow(vec![
-                                                        BoxShadow::new(
-                                                            px(0.),
-                                                            px(2.),
-                                                            blue.opacity(0.3),
-                                                        )
-                                                        .blur_radius(px(6.)),
-                                                    ])
-                                                    .hover(move |style| {
-                                                        style.shadow(vec![
-                                                            BoxShadow::new(
-                                                                px(0.),
-                                                                px(4.),
-                                                                blue.opacity(0.45),
-                                                            )
-                                                            .blur_radius(px(12.)),
-                                                        ])
-                                                    })
-                                                    .active(move |style| style.bg(blue_pressed))
-                                                    .h(px(34.))
-                                                    .px(px(14.))
-                                                    .rounded(px(8.))
-                                                    .font_semibold()
-                                                    .child(Icon::new(AppIcon::Folder).size(px(18.)))
-                                                    .accessibility_label(open_file_label.clone())
-                                                    .child(open_file_label.clone())
-                                                    .on_click(move |_, _, _| {
-                                                        let _ = reveal_in_file_manager(&path);
-                                                    }),
-                                            )
-                                            .children(completed_command),
-                                    )
-                                })
-                                .when(!is_summary, |card| {
-                                    card.child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(entry.status_text.clone())
-                                            .when(!entry.speed_text.is_empty(), |row| {
-                                                row.child(entry.speed_text.clone())
-                                            }),
-                                    )
-                                })
-                                .when(
-                                    matches!(
-                                        entry.status,
-                                        DownloadStatus::Running | DownloadStatus::Paused
-                                    ),
-                                    |card| {
-                                        card.child(
-                                            div()
-                                                .id(("dl-progress", entry_id))
-                                                .test_support()
-                                                .w_full()
-                                                .child(
-                                                    ProgressBar::new(("prog", entry_id), entry.percent),
-                                                ),
-                                        )
-                                    },
-                                )
-                                .when_some(failed_msg, |card, message| {
-                                    let title = entry.title.clone();
-                                    card.child(
-                                        h_flex_dir(cx)
-                                            .justify_between()
-                                            .items_center()
-                                            .gap_2()
-                                            .flex_wrap()
-                                            .child(
-                                                download_action(
-                                                    ("dl-error-details", entry_id),
-                                                    blue,
-                                                )
-                                                .when(removing, |control| {
-                                                    control.disabled(true).cursor_default()
-                                                })
-                                                .text_size(px(12.))
-                                                .font_semibold()
-                                                .text_color(red)
-                                                .underline()
-                                                .hover(move |style| {
-                                                    style.text_color(red.opacity(0.8))
-                                                })
-                                                .accessibility_label(details_label.clone())
-                                                .child(details_label)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.open_download_details(
-                                                            message.clone(),
-                                                            Some(title.clone()),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                            )
-                                            .child(
-                                                h_flex_dir(cx)
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        download_action(
-                                                            ("dl-retry", entry_id),
-                                                            blue,
-                                                        )
-                                                        .when(removing, |control| {
-                                                            control.disabled(true).cursor_default()
-                                                        })
-                                                        .h(px(24.))
-                                                        .px_1p5()
-                                                        .rounded(px(6.))
-                                                        .bg(border)
-                                                        .text_size(px(13.))
-                                                        .font_semibold()
-                                                        .text_color(red)
-                                                        .hover(move |style| {
-                                                            style
-                                                                .bg(red.opacity(0.15))
-                                                                .border_color(red)
-                                                        })
-                                                        .accessibility_label(retry_label.clone())
-                                                        .child(retry_label)
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.retry_download(entry_id, cx);
-                                                            },
-                                                        )),
-                                                    )
-                                                    .children(failed_command),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("dl-error-progress", entry_id))
-                                            .test_support()
-                                            .w_full()
-                                            .h(px(6.))
-                                            .rounded_full()
-                                            .bg(border)
-                                            .child(div().h_full().rounded_full().bg(red).w(
-                                                gpui_kit::relative(
-                                                    (entry.percent / 100.).clamp(0., 1.),
-                                                ),
-                                            )),
-                                    )
-                                }),
-                        )
-                        .children(summary_dismiss);
-                    let gap = if index + 1 < self.downloads.len() || has_clearable {
-                        row_gap
-                    } else {
-                        px(0.)
-                    };
-                    let row = v_flex().w_full().flex_shrink_0();
-                    if let Some(started_at) = entry.exit_started_at {
-                        let t =
-                            ((now - started_at).as_secs_f32() / DOWNLOAD_EXIT.as_secs_f32()).min(1.);
-                        let remaining = 1. - t * t * (3. - 2. * t);
-                        row.h(entry.height.get() * remaining)
-                            .mb(gap * remaining)
-                            .overflow_hidden()
-                            .child(card.opacity(remaining))
-                    } else {
-                        let height = entry.height.clone();
-                        row.mb(gap)
-                            .on_children_prepainted(move |bounds, _, _| {
-                                if let Some(card) = bounds.first() {
-                                    height.set(card.size.height);
-                                }
-                            })
-                            .child(card)
-                    }
-                }))
-                .when(has_clearable, |col| {
-                    let clear_red = hsla(0xef4444);
-                    let clear_button = download_action("clear-downloads-btn", blue)
-                        .accessibility_label(clear_label.clone())
-                        .gap_2()
-                        .h(px(34.))
-                        .px(px(18.))
-                        .rounded(px(8.))
-                        .bg(box_main)
-                        .border_color(border)
-                        .text_color(muted)
-                        .text_size(px(13.))
-                        .font_semibold()
-                        .hover(move |style| {
-                            style
-                                .bg(clear_red.opacity(0.1))
-                                .border_color(clear_red.opacity(0.3))
-                                .text_color(clear_red)
-                                .shadow(vec![
-                                    BoxShadow::new(px(0.), px(4.), clear_red.opacity(0.12))
-                                        .blur_radius(px(12.)),
-                                ])
-                        })
-                        .active(move |style| {
-                            style
-                                .bg(clear_red.opacity(0.18))
-                                .border_color(clear_red.opacity(0.3))
-                                .text_color(clear_red)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.remove_downloads(
-                                |entry| {
-                                    !matches!(
-                                        entry.status,
-                                        DownloadStatus::Running
-                                            | DownloadStatus::Queued
-                                            | DownloadStatus::Paused
-                                    )
-                                },
-                                cx,
-                            );
-                        }));
-                    let clear_button = with_hover_rotation(
-                        clear_button,
-                        Icon::new(AppIcon::Trash).size(px(15.)),
-                        "clear-icon-hover",
-                        -8.,
-                        window,
-                        cx,
-                    )
-                    .child(clear_label);
-                    col.child(
-                        h_flex()
-                            .justify_center()
-                            .pt(px(18.))
-                            .pb_6()
-                            .child(clear_button),
-                    )
+            .when(show_empty_state, |list| {
+                list.items_center()
+                    .justify_center()
+                    .child(self.render_empty_downloads(palette, cx))
+            })
+            .when(!self.downloads.is_empty(), |list| {
+                let rows = self.downloads.iter().enumerate().map(|(index, entry)| {
+                    self.render_download_row(entry, index, layout, palette, window, cx)
+                });
+                list.children(rows).when(layout.has_clearable, |list| {
+                    list.child(self.render_clear_downloads(palette, window, cx))
                 })
             })
+    }
+
+    fn render_empty_downloads(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+
+        v_flex()
+            .id("home-empty-state")
+            .test_support()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_center()
+            .opacity(0.45)
+            .child(
+                div()
+                    .text_color(blue)
+                    .child(Icon::new(AppIcon::DownloadCloud).size(px(48.))),
+            )
+            .child(div().text_lg().font_semibold().text_color(fg).child(tr_or(
+                tr,
+                "noDownloadsYet",
+                "No downloads yet",
+            )))
+            .child(div().text_sm().text_color(muted).child(tr_or(
+                tr,
+                "noDownloadsHint",
+                "Paste a video URL or add multiple links to start downloading.",
+            )))
+    }
+
+    fn render_download_row(
+        &self,
+        entry: &DownloadEntry,
+        index: usize,
+        layout: DownloadListLayout,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let gap = if index + 1 < self.downloads.len() || layout.has_clearable {
+            layout.row_gap
+        } else {
+            px(0.)
+        };
+        let card = self.render_download_card(entry, palette, window, cx);
+        let row = v_flex().w_full().flex_shrink_0();
+
+        match entry.exit_started_at {
+            Some(started_at) => {
+                let elapsed = (layout.now - started_at).as_secs_f32() / DOWNLOAD_EXIT.as_secs_f32();
+                let t = elapsed.min(1.);
+                let remaining = 1. - t * t * (3. - 2. * t);
+                row.h(entry.height.get() * remaining)
+                    .mb(gap * remaining)
+                    .overflow_hidden()
+                    .child(card.opacity(remaining))
+            }
+            None => {
+                let height = entry.height.clone();
+                row.mb(gap)
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(card) = bounds.first() {
+                            height.set(card.size.height);
+                        }
+                    })
+                    .child(card)
+            }
+        }
+    }
+
+    fn render_download_card(
+        &self,
+        entry: &DownloadEntry,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + gpui_kit::Styled {
+        let border = hsla(palette.box_separation);
+        let blue = hsla(palette.blue_btn);
+        let is_summary = entry.is_summary();
+        let is_failed = entry.failure_message().is_some();
+
+        h_flex_dir(cx)
+            .id(("dl-card", entry.id))
+            .test_support()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(900.))
+            .mx_auto()
+            .p_4()
+            .when(is_summary, |card| card.py(px(14.)).px(px(18.)).pr(px(48.)))
+            .gap_4()
+            .items_center()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if is_failed {
+                border.blend(blue.opacity(0.35))
+            } else {
+                border
+            })
+            .bg(hsla(palette.box_main))
+            .shadow_sm()
+            .child(self.render_download_thumbnail(entry, is_summary, palette, cx))
+            .child(self.render_download_body(entry, palette, window, cx))
+            .when(is_summary, |card| {
+                card.child(self.download_dismiss_button(entry, true, palette, window, cx))
+            })
+    }
+
+    fn render_download_thumbnail(
+        &self,
+        entry: &DownloadEntry,
+        is_summary: bool,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let border = hsla(palette.box_separation);
+        let blue = hsla(palette.blue_btn);
+        let blue_pressed = hsla(palette.blue_btn_bottom);
+        let removing = entry.exit_started_at.is_some();
+        let thumbnail = entry.thumbnail.clone();
+        let open_url = thumbnail.clone();
+        let tr = &self.state.read(cx).translations;
+        let badge_label = download_badge_label(entry, tr);
+
+        div()
+            .id(("dl-thumb", entry.id))
+            .test_support()
+            .w(px(156.))
+            .h(px(92.))
+            .flex_shrink_0()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .bg(hsla(palette.box_toggle))
+            .child(thumbnail_img(&thumbnail).rounded(px(10.)))
+            .when(is_http_url(&thumbnail), |thumb_box| {
+                thumb_box.child(
+                    download_action(("open-thumb", entry.id), blue)
+                        .when(removing, |control| control.disabled(true).cursor_default())
+                        .accessibility_label("Open thumbnail")
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .border_color(border)
+                        .bg(gpui_kit::black().opacity(0.72))
+                        .text_color(gpui_kit::white())
+                        .hover(move |style| {
+                            style.bg(blue).border_color(gpui_kit::white().opacity(0.45))
+                        })
+                        .active(move |style| style.bg(blue_pressed))
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&open_url);
+                        })
+                        .child(Icon::new(IconName::ExternalLink).size(px(12.))),
+                )
+            })
+            .child(download_badge(badge_label, is_summary, border))
+    }
+
+    fn render_download_body(
+        &self,
+        entry: &DownloadEntry,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let is_summary = entry.is_summary();
+        let mut body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(self.render_download_title_row(entry, palette, window, cx));
+
+        if is_summary && let Some(channel) = entry.channel.clone() {
+            body = body.child(self.render_download_channel(channel, entry.id, palette, cx));
+        }
+
+        if let Some(path) = entry.completed_path() {
+            body = body.child(self.render_download_completed_actions(entry, path, palette, cx));
+        }
+
+        if !is_summary {
+            body = body.child(self.render_download_status(entry, palette, cx));
+        }
+
+        if entry.is_running_or_paused() {
+            body = body.child(
+                div()
+                    .id(("dl-progress", entry.id))
+                    .test_support()
+                    .w_full()
+                    .child(ProgressBar::new(("prog", entry.id), entry.percent)),
+            );
+        }
+
+        if let Some(message) = entry.failure_message() {
+            body = body
+                .child(self.render_download_failure_actions(entry, message, palette, cx))
+                .child(self.render_download_failure_bar(entry, palette));
+        }
+
+        body
+    }
+
+    fn render_download_title_row(
+        &self,
+        entry: &DownloadEntry,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let is_summary = entry.is_summary();
+        let fg = hsla(palette.text);
+
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(is_summary, |title| {
+                        title.whitespace_normal().line_clamp(2).overflow_hidden()
+                    })
+                    .when(!is_summary, |title| title.truncate())
+                    .text_size(px(if is_summary { 16. } else { 14. }))
+                    .font_semibold()
+                    .text_color(fg)
+                    .child(entry.title.clone()),
+            )
+            .when(!is_summary, |row| {
+                row.child(self.download_command_button(entry, false, palette, cx))
+                    .when(entry.is_active(), |row| {
+                        row.child(self.download_pause_button(entry, cx))
+                    })
+                    .child(self.download_dismiss_button(entry, false, palette, window, cx))
+            })
+    }
+
+    fn render_download_channel(
+        &self,
+        channel: String,
+        entry_id: u64,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let muted = hsla(palette.text).opacity(0.68);
+
+        h_flex_dir(cx)
+            .gap_1p5()
+            .min_w_0()
+            .text_size(px(13.))
+            .font_semibold()
+            .text_color(muted)
+            .child(
+                Icon::new(gpui_kit::assets::IconName::User)
+                    .size(px(12.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .id(("dl-channel", entry_id))
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
+                    .child(channel),
+            )
+    }
+
+    fn render_download_completed_actions(
+        &self,
+        entry: &DownloadEntry,
+        path: &Path,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tr = &self.state.read(cx).translations;
+        let open_file_label = tr_or(tr, "openFile", "Open file");
+        let blue = hsla(palette.blue_btn);
+        let blue_pressed = hsla(palette.blue_btn_bottom);
+
+        h_flex_dir(cx)
+            .gap_2()
+            .flex_wrap()
+            .items_center()
+            .pt_1()
+            .child(download_open_file_action(
+                entry.id,
+                path.to_path_buf(),
+                open_file_label,
+                blue,
+                blue_pressed,
+                entry.exit_started_at.is_some(),
+            ))
+            .child(self.download_command_button(entry, true, palette, cx))
+    }
+
+    fn render_download_status(
+        &self,
+        entry: &DownloadEntry,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let muted = hsla(palette.text).opacity(0.68);
+
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .justify_between()
+            .text_xs()
+            .text_color(muted)
+            .child(entry.status_text.clone())
+            .when(!entry.speed_text.is_empty(), |row| {
+                row.child(entry.speed_text.clone())
+            })
+    }
+
+    fn render_download_failure_actions(
+        &self,
+        entry: &DownloadEntry,
+        message: &str,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let red = hsla(palette.red_btn);
+        let blue = hsla(palette.blue_btn);
+        let details_label = tr_or(tr, "errorClickForDetails", "Error! Click for details");
+        let retry_label = tr_or(tr, "retry", "Retry");
+        let removing = entry.exit_started_at.is_some();
+        let entry_id = entry.id;
+        let message = message.to_string();
+        let title = entry.title.clone();
+
+        let retry = download_action(("dl-retry", entry_id), blue)
+            .when(removing, |control| control.disabled(true).cursor_default())
+            .h(px(24.))
+            .px_1p5()
+            .rounded(px(6.))
+            .bg(border)
+            .text_size(px(13.))
+            .font_semibold()
+            .text_color(red)
+            .hover(move |style| style.bg(red.opacity(0.15)).border_color(red))
+            .accessibility_label(retry_label.clone())
+            .child(retry_label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.retry_download(entry_id, cx);
+            }));
+
+        let details = download_action(("dl-error-details", entry_id), blue)
+            .when(removing, |control| control.disabled(true).cursor_default())
+            .text_size(px(12.))
+            .font_semibold()
+            .text_color(red)
+            .underline()
+            .hover(move |style| style.text_color(red.opacity(0.8)))
+            .accessibility_label(details_label.clone())
+            .child(details_label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_download_details(message.clone(), Some(title.clone()), window, cx);
+            }));
+
+        h_flex_dir(cx)
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(details)
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(retry)
+                    .child(self.download_command_button(entry, false, palette, cx)),
+            )
+    }
+
+    fn render_download_failure_bar(
+        &self,
+        entry: &DownloadEntry,
+        palette: &ThemePalette,
+    ) -> impl IntoElement {
+        let border = hsla(palette.box_separation);
+        let red = hsla(palette.red_btn);
+
+        div()
+            .id(("dl-error-progress", entry.id))
+            .test_support()
+            .w_full()
+            .h(px(6.))
+            .rounded_full()
+            .bg(border)
+            .child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .bg(red)
+                    .w(gpui_kit::relative((entry.percent / 100.).clamp(0., 1.))),
+            )
+    }
+
+    fn download_command_button(
+        &self,
+        entry: &DownloadEntry,
+        large: bool,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> BaseButton {
+        let border = hsla(palette.box_separation);
+        let fg = hsla(palette.text);
+        let blue = hsla(palette.blue_btn);
+        let removing = entry.exit_started_at.is_some();
+        let command = entry.command_preview.clone();
+        let entry_id = entry.id;
+        let label = "View yt-dlp Command";
+
+        download_action(("cmd-dl", entry_id), blue)
+            .when(removing, |control| control.disabled(true).cursor_default())
+            .w(px(if large { 37. } else { 27. }))
+            .h(px(if large { 32. } else { 22. }))
+            .rounded(px(if large { 8. } else { 6. }))
+            .bg(border)
+            .text_color(fg)
+            .hover(move |style| style.bg(border.blend(fg.opacity(0.3))))
+            .active(move |style| style.bg(border.blend(fg.opacity(0.15))))
+            .accessibility_label(label)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .child(
+                Icon::new(gpui_kit::assets::IconName::Terminal).size(px(if large {
+                    15.
+                } else {
+                    13.
+                })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_download_details(command.clone(), None, window, cx);
+            }))
+    }
+
+    fn download_pause_button(&self, entry: &DownloadEntry, cx: &Context<Self>) -> Button {
+        let entry_id = entry.id;
+        let removing = entry.exit_started_at.is_some();
+
+        Button::new(("pause-dl", entry_id))
+            .cursor_pointer()
+            .when(removing, |control| control.disabled(true).cursor_default())
+            .ghost()
+            .with_size(Size::XSmall)
+            .icon(if entry.status == DownloadStatus::Paused {
+                IconName::Play
+            } else {
+                IconName::Pause
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_pause_resume(entry_id, cx);
+            }))
+    }
+
+    fn download_dismiss_button(
+        &self,
+        entry: &DownloadEntry,
+        is_summary: bool,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> BaseButton {
+        let tr = &self.state.read(cx).translations;
+        let border = hsla(palette.box_separation);
+        let red = hsla(palette.red_btn);
+        let red_pressed = hsla(palette.red_btn_bottom);
+        let blue = hsla(palette.blue_btn);
+        let muted = hsla(palette.text).opacity(0.68);
+        let removing = entry.exit_started_at.is_some();
+        let entry_id = entry.id;
+        let cancel = entry.cancel.clone();
+        let label = if entry.is_active() {
+            tr_or(tr, "cancel", "Cancel")
+        } else {
+            tr_or(tr, "close", "Dismiss")
+        };
+
+        let dismiss = download_action(("dismiss-dl", entry_id), blue)
+            .when(removing, |control| control.disabled(true).cursor_default())
+            .size(px(if is_summary { 28. } else { 20. }))
+            .rounded_full()
+            .bg(border)
+            .text_color(muted)
+            .hover(move |style| style.bg(red).text_color(gpui_kit::white()))
+            .active(move |style| style.bg(red_pressed))
+            .accessibility_label(label.clone())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .when(is_summary, |button| {
+                button.absolute().top(px(10.)).right(px(10.))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this
+                    .downloads
+                    .iter()
+                    .any(|d| d.id == entry_id && d.status == DownloadStatus::Running)
+                {
+                    cancel.cancel();
+                } else {
+                    this.remove_downloads(|entry| entry.id == entry_id, cx);
+                }
+            }));
+
+        with_hover_rotation(
+            dismiss,
+            Icon::new(IconName::Close).size(px(14.)),
+            ("dismiss-icon-hover", entry_id),
+            90.,
+            window,
+            cx,
+        )
+    }
+
+    fn render_clear_downloads(
+        &self,
+        palette: &ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let clear_label = tr_or(tr, "clearDownloads", "Clear Downloads");
+        let clear_red = hsla(0xef4444);
+        let box_main = hsla(palette.box_main);
+        let border = hsla(palette.box_separation);
+        let muted = hsla(palette.text).opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+
+        let clear_button = download_action("clear-downloads-btn", blue)
+            .accessibility_label(clear_label.clone())
+            .gap_2()
+            .h(px(34.))
+            .px(px(18.))
+            .rounded(px(8.))
+            .bg(box_main)
+            .border_color(border)
+            .text_color(muted)
+            .text_size(px(13.))
+            .font_semibold()
+            .hover(move |style| {
+                style
+                    .bg(clear_red.opacity(0.1))
+                    .border_color(clear_red.opacity(0.3))
+                    .text_color(clear_red)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(4.), clear_red.opacity(0.12))
+                            .blur_radius(px(12.)),
+                    ])
+            })
+            .active(move |style| {
+                style
+                    .bg(clear_red.opacity(0.18))
+                    .border_color(clear_red.opacity(0.3))
+                    .text_color(clear_red)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.remove_downloads(|entry| !entry.is_active(), cx);
+            }));
+
+        let clear_button = with_hover_rotation(
+            clear_button,
+            Icon::new(AppIcon::Trash).size(px(15.)),
+            "clear-icon-hover",
+            -8.,
+            window,
+            cx,
+        )
+        .child(clear_label);
+
+        h_flex()
+            .justify_center()
+            .pt(px(18.))
+            .pb_6()
+            .child(clear_button)
+    }
+
+    fn render_page_body(
+        &self,
+        palette: &ThemePalette,
+        reveal: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let controls = v_flex()
+            .w_full()
+            .max_w(px(960.))
+            .mx_auto()
+            .px_6()
+            .gap_5()
+            .child(self.render_top_bar(palette, window, cx))
+            .child(self.render_input_area(palette, window, cx));
+
+        v_flex()
+            .w_full()
+            .min_h_full()
+            .py_6()
+            .gap_5()
+            .child(controls)
+            .when_some(self.loaded_meta.as_ref(), |body, meta| {
+                body.child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .child(self.render_video_panel(meta, palette, window, cx)),
+                )
+            })
+            .child(self.render_downloads(palette, reveal, window, cx))
     }
 }
 
@@ -4347,7 +4506,6 @@ impl Render for HomeView {
                     .iter()
                     .position(|row| row.id == id && row.exit_started_at.is_none())
             });
-        let meta_clone = self.loaded_meta.clone();
 
         div()
             .id("home-root")
@@ -4357,46 +4515,165 @@ impl Render for HomeView {
             .smooth_y_scrollbar()
             .with_auto_scroll(&self.scroll_handle, auto_scroll)
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
-                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                    && ev.keystroke.key.eq_ignore_ascii_case("v")
-                    && this.mode == HomeMode::Single
-                    && !this.is_fetching
-                    && !this.any_input_focused(window, cx)
-                {
-                    this.paste_from_keyboard(window, cx);
-                }
-            }))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_h_full()
-                    .py_6()
-                    .gap_5()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(960.))
-                            .mx_auto()
-                            .px_6()
-                            .gap_5()
-                            .child(self.render_top_bar(palette, window, cx))
-                            .child(self.render_input_area(palette, window, cx)),
-                    )
-                    .when_some(meta_clone, |this, meta| {
-                        this.child(
-                            div()
-                                .w_full()
-                                .px_3()
-                                .child(self.render_video_panel(&meta, palette, window, cx)),
-                        )
-                    })
-                    .child(self.render_downloads(palette, reveal, window, cx)),
+            .on_key_down(
+                cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                    if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                        && ev.keystroke.key.eq_ignore_ascii_case("v")
+                        && this.mode == HomeMode::Single
+                        && !this.is_fetching
+                        && !this.any_input_focused(window, cx)
+                    {
+                        this.paste_from_keyboard(window, cx);
+                    }
+                }),
             )
+            .child(self.render_page_body(palette, reveal, window, cx))
             .when_some(self.download_details.as_ref(), |this, dialog| {
                 this.child(self.render_download_details(dialog, palette, window, cx))
             })
     }
+}
+
+fn loading_spinner(palette: &ThemePalette) -> impl IntoElement {
+    div()
+        .relative()
+        .size(px(24.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(2.))
+                .size(px(20.))
+                .rounded_full()
+                .border_2()
+                .border_color(hsla(palette.box_separation)),
+        )
+        .child(
+            Spinner::new()
+                .icon(IconName::LoaderCircle)
+                .with_size(px(24.))
+                .color(hsla(palette.blue_btn)),
+        )
+}
+
+fn advanced_card(border: Hsla, background: Hsla) -> Div {
+    v_flex()
+        .w_full()
+        .px_5()
+        .py_4()
+        .gap_3()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(border)
+        .bg(background)
+}
+
+fn card_title(label: String, color: Hsla) -> Div {
+    div()
+        .text_base()
+        .font_semibold()
+        .text_color(color)
+        .child(label)
+}
+
+fn card_title_small(label: String, color: Hsla) -> Div {
+    div()
+        .text_sm()
+        .font_semibold()
+        .text_color(color)
+        .child(label)
+}
+
+fn count_badge(count: usize, background: Hsla, color: Hsla) -> Div {
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded(px(999.))
+        .bg(background)
+        .text_xs()
+        .text_color(color)
+        .child(count.to_string())
+}
+
+fn download_badge(label: String, emphasized: bool, border: Hsla) -> Div {
+    div()
+        .absolute()
+        .bottom(px(6.))
+        .left(px(6.))
+        .px_1p5()
+        .py_0p5()
+        .rounded(px(5.))
+        .bg(gpui_kit::black().opacity(0.75))
+        .when(emphasized, |badge| badge.border_1().border_color(border))
+        .text_size(px(11.))
+        .font_semibold()
+        .text_color(gpui_kit::white())
+        .child(label)
+}
+
+fn download_badge_label(
+    entry: &DownloadEntry,
+    tr: &ytdownloader_core::i18n::Translations,
+) -> String {
+    if !entry.is_summary() {
+        return entry.tag_label.clone();
+    }
+    let (key, fallback) = match &entry.spec.mode {
+        DownloadMode::Video { .. } | DownloadMode::AutoPreset { is_video: true, .. } => {
+            ("video", "Video")
+        }
+        DownloadMode::Subtitles { .. } => ("subtitles", "Subtitles"),
+        _ => ("audio", "Audio"),
+    };
+    let mut label = tr_or(tr, key, fallback).to_uppercase();
+    let detail = entry.spec.chapter_title.as_deref().or_else(|| {
+        entry
+            .spec
+            .range_cmd
+            .as_deref()
+            .map(|range| range.trim_start_matches('*'))
+    });
+    if let Some(detail) = detail {
+        label.push_str(" • ");
+        label.push_str(detail);
+    }
+    label
+}
+
+fn download_open_file_action(
+    entry_id: u64,
+    path: PathBuf,
+    label: String,
+    blue: Hsla,
+    blue_pressed: Hsla,
+    disabled: bool,
+) -> BaseButton {
+    download_action(("open-file", entry_id), blue)
+        .when(disabled, |control| control.disabled(true).cursor_default())
+        .gap(px(6.))
+        .bg(blue)
+        .text_color(gpui_kit::white())
+        .text_size(px(13.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(2.), blue.opacity(0.3)).blur_radius(px(6.)),
+        ])
+        .hover(move |style| {
+            style.shadow(vec![
+                BoxShadow::new(px(0.), px(4.), blue.opacity(0.45)).blur_radius(px(12.)),
+            ])
+        })
+        .active(move |style| style.bg(blue_pressed))
+        .h(px(34.))
+        .px(px(14.))
+        .rounded(px(8.))
+        .font_semibold()
+        .child(Icon::new(AppIcon::Folder).size(px(18.)))
+        .accessibility_label(label.clone())
+        .child(label)
+        .on_click(move |_, _, _| {
+            let _ = reveal_in_file_manager(&path);
+        })
 }
 
 fn download_action(id: impl Into<ElementId>, focus_color: Hsla) -> BaseButton {
@@ -4481,6 +4758,21 @@ fn mode_pill(id: &'static str, label: String, foreground: Hsla) -> Stateful<Div>
         .font_semibold()
         .text_color(foreground)
         .child(label)
+}
+
+fn preset_field(
+    label: String,
+    label_color: Hsla,
+    width: Pixels,
+    state: &Entity<SelectState<Vec<SelectOption>>>,
+) -> Div {
+    let select = Select::new(state).cursor_pointer().with_size(Size::Small);
+
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(div().text_xs().text_color(label_color).child(label))
+        .child(div().w(width).child(select))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4829,7 +5121,10 @@ mod tests {
             window.render_frame(cx);
             let panel = window.find("home-media-panel").bounds();
             assert_eq!(panel.size.width, px(476.));
-            assert!((px(580.)..=px(610.)).contains(&panel.size.height), "{panel:?}");
+            assert!(
+                (px(580.)..=px(610.)).contains(&panel.size.height),
+                "{panel:?}"
+            );
             let extract = window.find("extract-audio-btn").bounds();
             let close = window.find("close-info-panel").bounds();
             let tabs = window.find("audio-toggle-card").bounds();
@@ -4895,7 +5190,10 @@ mod tests {
             window.render_frame(cx);
             let empty = window.find("home-empty-state").bounds();
             assert!((empty.center().x - px(400.)).abs() <= px(2.));
-            assert!((px(350.)..px(460.)).contains(&empty.center().y), "{empty:?}");
+            assert!(
+                (px(350.)..px(460.)).contains(&empty.center().y),
+                "{empty:?}"
+            );
         });
     }
 
@@ -4911,11 +5209,12 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let option =
-                VideoSelectOption::from_format_label("1080p • mp4 • ~166.81 MB", "137".into(), false);
-            VideoPicker(cx.new(|cx| {
-                format_select(vec![option], window, cx)
-            }))
+            let option = VideoSelectOption::from_format_label(
+                "1080p • mp4 • ~166.81 MB",
+                "137".into(),
+                false,
+            );
+            VideoPicker(cx.new(|cx| format_select(vec![option], window, cx)))
         });
         let row_edge = cx.update(|window, cx| {
             window.render_frame(cx);
@@ -4989,7 +5288,12 @@ mod tests {
         });
         cx.update(|window, cx| {
             assert_eq!(
-                picker.read(cx).0.read(cx).selected_value().map(String::as_str),
+                picker
+                    .read(cx)
+                    .0
+                    .read(cx)
+                    .selected_value()
+                    .map(String::as_str),
                 Some("3")
             );
             window.click("input", cx);
