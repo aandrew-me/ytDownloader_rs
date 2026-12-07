@@ -1737,7 +1737,11 @@ impl Render for PrefsView {
                                                         let path = path.clone();
                                                         let task = cx.background_executor().spawn(async move {
                                                             config.ensure_file_at(&path)?;
-                                                            open::that_detached(&path)
+                                                            if let Err(open_err) = open::that_detached(&path) {
+                                                                ytdownloader_core::ytdlp::reveal_in_file_manager(&path)
+                                                                    .map_err(|_| open_err)?;
+                                                            }
+                                                            Ok::<(), std::io::Error>(())
                                                         });
                                                         cx.spawn_in(window, async move |_, cx| {
                                                             if let Err(err) = task.await {
