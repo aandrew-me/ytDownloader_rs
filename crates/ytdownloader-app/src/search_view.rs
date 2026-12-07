@@ -4,10 +4,14 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex};
+use gpui_kit::component::{
+    Icon, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
+};
 use gpui_kit::{
-    AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Hsla,
+    Anchor, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
+    Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px, relative, rems, rgb, svg,
@@ -35,7 +39,6 @@ pub struct SearchView {
     has_searched: bool,
     is_searching: bool,
     error_message: Option<String>,
-    toast: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -76,7 +79,6 @@ impl SearchView {
             has_searched: false,
             is_searching: false,
             error_message: None,
-            toast: None,
             _subs: vec![sub],
         }
     }
@@ -93,7 +95,6 @@ impl SearchView {
         self.is_searching = true;
         self.has_searched = true;
         self.error_message = None;
-        self.toast = None;
         self.results.clear();
         cx.notify();
 
@@ -271,7 +272,7 @@ impl SearchView {
                             .with_size(Size::Small)
                             .icon(IconName::Copy)
                             .label(copy_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()));
                                 let msg = tr_or(
@@ -280,8 +281,10 @@ impl SearchView {
                                     "URL copied to clipboard",
                                 )
                                 .to_string();
-                                this.toast = Some(msg);
-                                cx.notify();
+                                window.push_notification(
+                                    Notification::success(msg).placement(Anchor::BottomLeft),
+                                    cx,
+                                );
                             })),
                     ),
             )
@@ -305,7 +308,6 @@ impl Render for SearchView {
         let box_main = hsla(palette.box_main);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let green = hsla(palette.green_btn);
         let red = hsla(palette.red_btn);
         let blue = hsla(palette.blue_btn);
         let blue_bottom = hsla(palette.blue_btn_bottom);
@@ -434,33 +436,6 @@ impl Render for SearchView {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .when_some(self.toast.as_ref(), |col, msg| {
-                        col.child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .px_3()
-                                .py_2()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(green)
-                                .text_xs()
-                                .text_color(green)
-                                .child(msg.clone())
-                                .child(
-                                    Button::new("search-toast-close")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .icon(IconName::Close)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toast = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    })
                     .when_some(self.error_message.as_ref(), |col, err| {
                         col.child(
                             div()

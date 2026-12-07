@@ -1513,6 +1513,16 @@ mod ui_tests {
                 "long log line failed to wrap inside viewport: {msg_bounds:?}"
             );
 
+            window.click("copy-logs-btn", cx);
+            assert_eq!(window.notifications(cx).len(), 1);
+            assert!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .is_some_and(|text| text.contains("App initialized"))
+            );
+            window.render_frame(cx);
+            assert_eq!(window.find(("log-msg", 0usize)).bounds(), first_msg_bounds);
+
             shell.update(cx, |s, cx| s.switch_page(NavPage::About, window, cx));
             window.render_frame(cx);
             assert_eq!(shell.read(cx).active_page, NavPage::About);
@@ -1571,9 +1581,26 @@ mod ui_tests {
             assert!((px(720.)..=px(760.)).contains(&last.bottom()), "{last:?}");
             assert!(window.try_find(("hist-item", 0usize)).is_none());
             window.click(("hist-del", MAX_HISTORY_ITEMS - 1), cx);
-            window.click("hist-confirm-yes", cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find(last_row).is_some());
+            window.click("ok", cx);
+            assert!(!window.has_active_dialog(cx));
             assert!(window.try_find(last_row).is_none());
             assert!(window.try_find(("hist-item", MAX_HISTORY_ITEMS - 2)).is_some());
+
+            window.click("hist-clear-all", cx);
+            assert!(window.has_active_dialog(cx));
+            window.click("cancel", cx);
+            assert!(!window.has_active_dialog(cx));
+            assert_eq!(
+                shell.read(cx).state.read(cx).history.items().len(),
+                MAX_HISTORY_ITEMS - 1,
+            );
+
+            window.click("hist-clear-all", cx);
+            window.click("ok", cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(shell.read(cx).state.read(cx).history.items().is_empty());
         })
         .unwrap();
     }

@@ -4,16 +4,18 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, WindowExt as _,
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
+    Anchor, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Render, ScrollEvent, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
     canvas, div, list, prelude::FluentBuilder as _, px, rgb,
@@ -53,7 +55,7 @@ impl SelectItem for FormatFilterOption {
 }
 
 #[derive(Clone)]
-enum PendingConfirm {
+enum HistoryRemoval {
     DeleteItem { id: String, title: String },
     ClearAll,
 }
@@ -66,7 +68,6 @@ pub struct HistoryView {
     filtered_items: Rc<Vec<HistoryItem>>,
     stats: HistoryStats,
     history_dirty: bool,
-    pending_confirm: Option<PendingConfirm>,
     toast: Option<(String, bool)>,
     _subs: Vec<Subscription>,
 }
@@ -168,7 +169,6 @@ impl HistoryView {
             filtered_items: Rc::default(),
             stats: HistoryStats::default(),
             history_dirty: true,
-            pending_confirm: None,
             toast: None,
             _subs: vec![search_sub, format_sub, history_sub],
         }
@@ -251,6 +251,66 @@ impl HistoryView {
                         .viewport_from_layout(),
                 ),
             )
+    }
+
+    fn confirm_removal(
+        &self,
+        removal: HistoryRemoval,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tr = &self.state.read(cx).translations;
+        let (label, prompt) = match &removal {
+            HistoryRemoval::DeleteItem { title, .. } => {
+                let prompt = tr_or(
+                    tr,
+                    "confirmDeleteHistoryItem",
+                    "Are you sure you want to delete this item from history?",
+                );
+                (tr_or(tr, "delete", "Delete"), format!("{prompt} ({title})"))
+            }
+            HistoryRemoval::ClearAll => (
+                tr_or(tr, "clearAllHistory", "Clear All History"),
+                tr_or(
+                    tr,
+                    "confirmClearAllHistory",
+                    "Are you sure you want to clear all download history? This cannot be undone!",
+                )
+                .to_string(),
+            ),
+        };
+        let label = SharedString::from(label.to_string());
+        let cancel = SharedString::from(tr_or(tr, "cancel", "Cancel").to_string());
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = view.clone();
+            let removal = removal.clone();
+            alert
+                .centered()
+                .entrance(DialogEntrance::Fade)
+                .confirm()
+                .title(label.clone())
+                .description(prompt.clone())
+                .ok_text(label.clone())
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel.clone())
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let result = this.state.update(cx, |st, _| match &removal {
+                            HistoryRemoval::DeleteItem { id, .. } => {
+                                st.history.remove_item(id).map(|_| ())
+                            }
+                            HistoryRemoval::ClearAll => st.history.clear(),
+                        });
+                        this.history_dirty = true;
+                        if let Err(err) = result {
+                            this.toast = Some((format!("History update failed: {err}"), true));
+                        }
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
     fn export_history(&mut self, as_csv: bool, cx: &mut Context<Self>) {
@@ -513,7 +573,7 @@ impl HistoryView {
                                 .with_size(Size::Small)
                                 .icon(IconName::Copy)
                                 .label(copy_label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         url_copy.clone(),
                                     ));
@@ -523,8 +583,10 @@ impl HistoryView {
                                         "URL copied to clipboard",
                                     )
                                     .to_string();
-                                    this.toast = Some((msg, false));
-                                    cx.notify();
+                                    window.push_notification(
+                                        Notification::success(msg).placement(Anchor::BottomLeft),
+                                        cx,
+                                    );
                                 })),
                         )
                     })
@@ -576,12 +638,15 @@ impl HistoryView {
                             .with_size(Size::Small)
                             .icon(Icon::new(AppIcon::Trash))
                             .label(delete_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pending_confirm = Some(PendingConfirm::DeleteItem {
-                                    id: item_id.clone(),
-                                    title: item_title.clone(),
-                                });
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_removal(
+                                    HistoryRemoval::DeleteItem {
+                                        id: item_id.clone(),
+                                        title: item_title.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
                             })),
                     ),
             )
@@ -620,20 +685,6 @@ impl Render for HistoryView {
                     "Your download history will appear here",
                 )
                 .to_string(),
-                tr_or(
-                    tr,
-                    "confirmDeleteHistoryItem",
-                    "Are you sure you want to delete this item from history?",
-                )
-                .to_string(),
-                tr_or(
-                    tr,
-                    "confirmClearAllHistory",
-                    "Are you sure you want to clear all download history? This cannot be undone!",
-                )
-                .to_string(),
-                tr_or(tr, "delete", "Delete").to_string(),
-                tr_or(tr, "cancel", "Cancel").to_string(),
             );
             (palette, strings)
         };
@@ -657,10 +708,6 @@ impl Render for HistoryView {
             common_fmt_label,
             empty_title,
             empty_desc,
-            confirm_del_msg,
-            confirm_clear_msg,
-            delete_label,
-            cancel_label,
         ) = strings;
 
         let most_common = self
@@ -802,96 +849,11 @@ impl Render for HistoryView {
                                     .when(!has_any_history, |control| {
                                         control.disabled(true).cursor_default()
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_confirm = Some(PendingConfirm::ClearAll);
-                                        cx.notify();
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
                                     })),
                             ),
                     )
-                    .when_some(self.pending_confirm.clone(), |col, pending| {
-                        let (prompt, confirm_btn_label) = match &pending {
-                            PendingConfirm::DeleteItem { title, .. } => (
-                                format!("{confirm_del_msg} ({title})"),
-                                delete_label.clone(),
-                            ),
-                            PendingConfirm::ClearAll => {
-                                (confirm_clear_msg.clone(), clear_all_label.clone())
-                            }
-                        };
-                        col.child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .px_4()
-                                .py_3()
-                                .gap_3()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(red)
-                                .bg(red.opacity(0.12))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(fg)
-                                        .child(prompt),
-                                )
-                                .child(
-                                    h_flex_dir(cx)
-                                        .gap_2()
-                                        .child(
-                                            Button::new("hist-confirm-yes")
-                                                .cursor_pointer()
-                                                .custom(
-                                                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                        .color(red)
-                                                        .foreground(white())
-                                                        .hover(red.opacity(0.88))
-                                                        .active(red.opacity(0.76)),
-                                                )
-                                                .bg(red)
-                                                .with_size(Size::Small)
-                                                .label(confirm_btn_label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let res = match &pending {
-                                                        PendingConfirm::DeleteItem { id, .. } => {
-                                                            let id = id.clone();
-                                                            this.state
-                                                                .update(cx, |st, _| {
-                                                                    st.history.remove_item(&id).map(|_| ())
-                                                                })
-                                                        }
-                                                        PendingConfirm::ClearAll => {
-                                                            this.state.update(cx, |st, _| st.history.clear())
-                                                        }
-                                                    };
-                                                    this.history_dirty = true;
-                                                    if let Err(err) = res {
-                                                        this.toast = Some((
-                                                            format!("History update failed: {err}"),
-                                                            true,
-                                                        ));
-                                                    }
-                                                    this.pending_confirm = None;
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("hist-confirm-no")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .label(cancel_label.clone())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pending_confirm = None;
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                ),
-                        )
-                    })
                     .when_some(self.toast.as_ref(), |col, (msg, is_err)| {
                         let accent = if *is_err { red } else { green };
                         col.child(

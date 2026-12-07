@@ -1,9 +1,12 @@
 //! In-app Logs and Diagnostics view (`src/logs.js` equivalent).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Anchor, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use ytdownloader_core::logs::{LogLevel, build_github_issue_url, build_issue_markdown, format_logs_text};
@@ -13,14 +16,13 @@ use crate::smooth_scroll::SmoothScrollElement as _;
 
 pub struct LogsView {
     state: Entity<AppState>,
-    toast: Option<String>,
     _state_sub: Subscription,
 }
 
 impl LogsView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let state_sub = cx.observe(&state, |_, _, cx| cx.notify());
-        Self { state, toast: None, _state_sub: state_sub }
+        Self { state, _state_sub: state_sub }
     }
 }
 
@@ -101,11 +103,14 @@ impl Render for LogsView {
                                     .with_size(Size::Small)
                                     .icon(IconName::Copy)
                                     .label(copy_label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         let text = format_logs_text(&this.state.read(cx).logs.snapshot());
                                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        this.toast = Some(logs_copied_msg.clone());
-                                        cx.notify();
+                                        window.push_notification(
+                                            Notification::success(logs_copied_msg.clone())
+                                                .placement(Anchor::BottomLeft),
+                                            cx,
+                                        );
                                     })),
                             )
                             .child(
@@ -115,7 +120,7 @@ impl Render for LogsView {
                                     .with_size(Size::Small)
                                     .icon(IconName::ExternalLink)
                                     .label(report_label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         let st = this.state.read(cx);
                                         let diag = st.diagnostics();
                                         let snapshot = st.logs.snapshot();
@@ -123,8 +128,11 @@ impl Render for LogsView {
                                         cx.write_to_clipboard(ClipboardItem::new_string(md));
                                         let url = build_github_issue_url(&diag, "aandrew-me/ytDownloader");
                                         cx.open_url(&url);
-                                        this.toast = Some(opening_gh_msg.clone());
-                                        cx.notify();
+                                        window.push_notification(
+                                            Notification::info(opening_gh_msg.clone())
+                                                .placement(Anchor::BottomLeft),
+                                            cx,
+                                        );
                                     })),
                             )
                             .child(
@@ -136,25 +144,11 @@ impl Render for LogsView {
                                     .label(clear_label)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.read(cx).logs.clear();
-                                        this.toast = None;
                                         cx.notify();
                                     })),
                             ),
                     ),
             )
-            .when_some(self.toast.as_ref(), |this, msg| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.success)
-                        .text_xs()
-                        .text_color(theme.success)
-                        .child(msg.clone()),
-                )
-            })
             .child(
                 v_flex()
                     .w_full()
