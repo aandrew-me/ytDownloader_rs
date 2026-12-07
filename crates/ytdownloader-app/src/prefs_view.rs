@@ -11,13 +11,16 @@ use gpui_kit::base::{Disableable as _, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{
+    SearchableVec, Select, SelectDelegate, SelectEvent, SelectItem, SelectState,
+};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, Context, ElementId, Entity, FocusHandle, Hsla,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, ElementId, Entity,
+    FocusHandle, FontWeight, Hsla, Task,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
@@ -27,7 +30,7 @@ use ytdownloader_core::config::{
     AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
     extract_domains_from_netscape, parse_proxy_url,
 };
-use ytdownloader_core::i18n::{AVAILABLE_LOCALES, Translations, resolve_locale_code};
+use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, resolve_locale_code};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
@@ -186,6 +189,101 @@ impl SelectItem for ChoiceItem {
     }
 }
 
+#[derive(Clone)]
+struct LocaleChoice(&'static LocaleEntry);
+
+impl SelectItem for LocaleChoice {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.0.label.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0.code
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        self.0.label.to_lowercase().contains(&query)
+            || self.0.code.to_ascii_lowercase().contains(&query)
+            || self.0.english_name.is_some_and(|name| name.to_lowercase().contains(&query))
+    }
+}
+
+struct LocaleChoices(SearchableVec<LocaleChoice>);
+
+impl SelectDelegate for LocaleChoices {
+    type Item = LocaleChoice;
+
+    fn items_count(&self, section: usize) -> usize {
+        self.0.items_count(section)
+    }
+
+    fn item(&self, index: IndexPath) -> Option<&Self::Item> {
+        self.0.item(index)
+    }
+
+    fn position<V: PartialEq>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SelectItem<Value = V>,
+    {
+        self.0.position(value)
+    }
+
+    fn perform_search(&mut self, query: &str, window: &mut Window, cx: &mut App) -> Task<()> {
+        self.0.perform_search(query, window, cx)
+    }
+
+    fn render_item(
+        &self,
+        _: IndexPath,
+        item: &Self::Item,
+        checked: bool,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        Some(
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .py_0p5()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(item.title()),
+                )
+                .when_some(item.0.english_name, |row, name| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(name),
+                    )
+                })
+                .when(checked, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .right_2()
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(Icon::new(IconName::Check).xsmall()),
+                    )
+                })
+                .child(crate::app_state::select_option_cursor())
+                .into_any_element(),
+        )
+    }
+}
+
 fn choice(value: &str, label: &str) -> ChoiceItem {
     ChoiceItem {
         title: SharedString::from(label.to_string()),
@@ -300,7 +398,7 @@ pub struct PrefsView {
 
     // Selects
     theme_select: Entity<SelectState<Vec<ChoiceItem>>>,
-    locale_select: Entity<SelectState<Vec<ChoiceItem>>>,
+    locale_select: Entity<SelectState<LocaleChoices>>,
     zoom_select: Entity<SelectState<Vec<ChoiceItem>>>,
     update_channel_select: Entity<SelectState<Vec<ChoiceItem>>>,
     quality_select: Entity<SelectState<Vec<ChoiceItem>>>,
@@ -350,13 +448,9 @@ impl PrefsView {
                 value: t.id.to_string(),
             })
             .collect();
-        let locale_items: Vec<ChoiceItem> = AVAILABLE_LOCALES
-            .iter()
-            .map(|l| ChoiceItem {
-                title: SharedString::from(l.label),
-                value: l.code.to_string(),
-            })
-            .collect();
+        let locale_items = LocaleChoices(SearchableVec::new(
+            AVAILABLE_LOCALES.iter().map(LocaleChoice).collect::<Vec<_>>(),
+        ));
         let codec_items = vec![
             choice("avc1", "H.264 (AVC)"),
             choice("av01", "AV1"),
@@ -385,7 +479,10 @@ impl PrefsView {
 
         // ----- selects -----
         let theme_select = make_select(theme_items, &cfg.theme, window, cx);
-        let locale_select = make_select(locale_items, resolve_locale_code(&cfg.locale), window, cx);
+        let locale_index = locale_items.position(&resolve_locale_code(&cfg.locale));
+        let locale_select = cx.new(|cx| {
+            SelectState::new(locale_items, locale_index, window, cx).searchable(true)
+        });
         let zoom_select = make_select(zoom_items(), cfg.zoom_level.trim(), window, cx);
         let update_channel_select =
             make_select(update_channel_items(&tr), &cfg.update_channel, window, cx);
@@ -516,7 +613,7 @@ impl PrefsView {
         subs.push(cx.subscribe_in(
             &locale_select,
             window,
-            |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, window, cx| {
+            |this, _, ev: &SelectEvent<LocaleChoices>, window, cx| {
                 if let SelectEvent::Confirm(Some(val)) = ev {
                     let tr = this.state.update(cx, |st, cx| {
                         st.set_locale(val);
@@ -1669,7 +1766,13 @@ impl Render for PrefsView {
                                         setting_row(
                                             lang_label,
                                             div(),
-                                            div().w(px(220.)).child(Select::new(&self.locale_select).cursor_pointer()),
+                                            div().w(px(220.)).child(
+                                                Select::new(&self.locale_select)
+                                                    .accessibility_label(lang_label.to_string())
+                                                    .menu_width(rems(17.5))
+                                                    .menu_max_h(rems(17.))
+                                                    .cursor_pointer(),
+                                            ),
                                             cx,
                                         ),
                                     );
@@ -3351,6 +3454,17 @@ mod tests {
     use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
 
     use crate::assets::register_app_fonts;
+
+    #[test]
+    fn language_search_matches_native_and_english_names_and_locale_codes() {
+        let german = LocaleChoice(
+            AVAILABLE_LOCALES.iter().find(|locale| locale.code == "de-DE").unwrap(),
+        );
+        assert!(german.matches(" deutsch "));
+        assert!(german.matches("GERMAN"));
+        assert!(german.matches("de-de"));
+        assert!(!german.matches("French"));
+    }
 
     fn open_prefs(
         cx: &mut TestAppContext,
