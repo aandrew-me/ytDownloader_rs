@@ -312,6 +312,51 @@ fn mix_hex(a: u32, b: u32, weight_a: f32) -> Hsla {
     rgb((mix(16) << 16) | (mix(8) << 8) | mix(0)).into()
 }
 
+/// Palette values shared by the playlist header and sections.
+#[derive(Clone, Copy)]
+struct PaletteColors {
+    bg: Hsla,
+    box_main: Hsla,
+    box_toggle: Hsla,
+    box_toggle_on: Hsla,
+    item_bg: Hsla,
+    card_inset: Hsla,
+    close_bg: Hsla,
+    list_bg: Hsla,
+    border: Hsla,
+    fg: Hsla,
+    muted: Hsla,
+    green: Hsla,
+    green_bottom: Hsla,
+    blue: Hsla,
+    red: Hsla,
+    completed: Hsla,
+}
+
+impl PaletteColors {
+    fn from_palette(palette: ThemePalette) -> Self {
+        let fg = hsla(palette.text);
+        Self {
+            bg: hsla(palette.background),
+            box_main: hsla(palette.box_main),
+            box_toggle: hsla(palette.box_toggle),
+            box_toggle_on: hsla(palette.box_toggle_on),
+            item_bg: hsla(palette.item_bg),
+            card_inset: mix_hex(palette.item_bg, palette.box_main, 0.65),
+            close_bg: mix_hex(palette.item_bg, palette.box_main, 0.90),
+            list_bg: mix_hex(palette.item_bg, palette.box_main, 0.35),
+            border: hsla(palette.box_separation),
+            fg,
+            muted: fg.opacity(0.68),
+            green: hsla(palette.green_btn),
+            green_bottom: hsla(palette.green_btn_bottom),
+            blue: hsla(palette.blue_btn),
+            red: hsla(palette.red_btn),
+            completed: if palette.is_dark { white() } else { fg },
+        }
+    }
+}
+
 fn truncate_middle(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars || max_chars < 6 {
@@ -1355,45 +1400,12 @@ impl PlaylistView {
         palette: ThemePalette,
         reveal: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
+        let colors = PaletteColors::from_palette(palette);
         let paste_banner = self.render_paste_banner(self.batch_is_downloading, cx);
-        let sel_quality = self
-            .batch_video_quality
-            .read(cx)
-            .selected_value()
-            .cloned()
-            .unwrap_or_else(|| "1080".into());
         let tr = &self.state.read(cx).translations;
-        let bg = hsla(palette.background);
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let box_toggle_on = hsla(palette.box_toggle_on);
-        let item_bg = hsla(palette.item_bg);
-        let card_inset_bg = mix_hex(palette.item_bg, palette.box_main, 0.65);
-        let close_bg = mix_hex(palette.item_bg, palette.box_main, 0.90);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let completed_color = if palette.is_dark { white() } else { fg };
-        let green = hsla(palette.green_btn);
-        let green_bottom = hsla(palette.green_btn_bottom);
-        let blue = hsla(palette.blue_btn);
-        let red = hsla(palette.red_btn);
         let copy_label = tr_or(tr, "copy", "Copy").to_owned();
         let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
-
-        let show_empty =
-            !self.batch_show_options && !self.batch_is_downloading && self.batch_items.is_empty();
-
-        let show_video_fmt = !matches!(sel_quality.as_str(), "best" | "worst");
-
-        let overall_pct = if self.batch_total_count > 0 {
-            ((self.batch_completed_count as f32 / self.batch_total_count as f32) * 100.0)
-                .clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
-
         let empty_title = tr_or(tr, "noDownloadsYet", "No downloads yet").to_string();
         let empty_hint = tr_or(
             tr,
@@ -1401,6 +1413,9 @@ impl PlaylistView {
             "Paste a playlist URL to start downloading.",
         )
         .to_string();
+
+        let show_empty =
+            !self.batch_show_options && !self.batch_is_downloading && self.batch_items.is_empty();
 
         v_flex()
             .w_full()
@@ -1414,7 +1429,7 @@ impl PlaylistView {
                     err,
                     820.,
                     10.,
-                    red,
+                    colors.red,
                     copy_label.clone(),
                     copied_msg.clone(),
                 ))
@@ -1423,958 +1438,1021 @@ impl PlaylistView {
                 col.child(Self::render_empty_state(palette, empty_title, empty_hint))
             })
             .when(self.batch_show_options, |col| {
-                let closing = self.batch_options_closing;
-                let anim_epoch = self.batch_options_anim_epoch;
-                let url_text = self.batch_url.clone().unwrap_or_default();
-                let link_label = tr_or(tr, "link", "Link:").to_string();
-                let batch_title = tr_or(tr, "batchPlaylist", "Batch (All)").to_string();
-                let video_label = tr_or(tr, "video", "Video").to_string();
-                let audio_label = tr_or(tr, "audio", "Audio").to_string();
-                let video_qual_label = tr_or(tr, "videoQuality", "Video Quality").to_string();
-                let video_fmt_label = tr_or(tr, "selectVideoFormat", "Select Video Format")
-                    .trim()
-                    .to_string();
-                let audio_fmt_label = tr_or(tr, "selectAudioFormat", "Select Audio Format")
-                    .trim()
-                    .to_string();
-                let audio_qual_label = tr_or(tr, "selectQuality", "Select Quality").to_string();
-                let download_label = tr_or(tr, "download", "Download").to_string();
-                let more_opts_label = tr_or(tr, "moreOptions", "More options").to_string();
-                let range_label = tr_or(tr, "playlistRange", "Playlist range").to_string();
-                let start_label = tr_or(tr, "start", "Start").to_ascii_uppercase();
-                let end_label = tr_or(tr, "end", "End").to_ascii_uppercase();
-                let subs_label = tr_or(tr, "subtitles", "Subtitles").to_string();
-                let subs_desc = tr_or(
-                    tr,
-                    "downloadSubtitlesAvailable",
-                    "Download subtitles if available",
-                )
-                .to_string();
-                let thumbs_label =
-                    tr_or(tr, "downloadThumbnails", "Download thumbnails").to_string();
-                let save_links_label =
-                    tr_or(tr, "saveVideoLinksToFile", "Save video links to a file").to_string();
+                col.child(self.render_batch_options(colors, cx))
+            })
+            .when(
+                self.batch_is_downloading || !self.batch_items.is_empty(),
+                |col| col.child(self.render_batch_progress(colors, reveal, cx)),
+            )
+    }
 
-                col.child(
-                    v_flex()
-                        .id("pl-batch-options")
-                        .test_support()
+    fn render_batch_options(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let url_text = self.batch_url.clone().unwrap_or_default();
+        let batch_title = tr_or(tr, "batchPlaylist", "Batch (All)").to_string();
+        let link_label = tr_or(tr, "link", "Link:").to_string();
+        let video_label = tr_or(tr, "video", "Video").to_string();
+        let audio_label = tr_or(tr, "audio", "Audio").to_string();
+        let download_label = tr_or(tr, "download", "Download").to_string();
+
+        let selected_quality = self
+            .batch_video_quality
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_else(|| "1080".into());
+        let show_video_fmt = !matches!(selected_quality.as_str(), "best" | "worst");
+        let closing = self.batch_options_closing;
+        let anim_epoch = self.batch_options_anim_epoch;
+
+        v_flex()
+            .id("pl-batch-options")
+            .test_support()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .p_6()
+            .gap_4()
+            .rounded(px(20.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .shadow_lg()
+            .child(self.render_batch_options_header(batch_title, colors, cx))
+            .child(self.render_batch_link_row(link_label, url_text, colors, cx))
+            .child(self.render_batch_media_tabs(video_label, audio_label, colors, cx))
+            .child(self.render_batch_settings(show_video_fmt, download_label, colors, cx))
+            .child(self.render_batch_advanced_toggle(colors, cx))
+            .when(
+                self.batch_advanced_open || self.batch_advanced_closing,
+                |card| card.child(self.render_batch_advanced_panel(colors, cx)),
+            )
+            .with_animation(
+                ElementId::NamedInteger("playlist-batch-options".into(), anim_epoch),
+                Animation::new(Duration::from_millis(220)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                move |el, delta| {
+                    let progress = if closing { 1.0 - delta } else { delta };
+                    el.opacity(0.2 + 0.8 * progress)
+                        .mt(px(8. * (1.0 - progress)))
+                },
+            )
+    }
+
+    fn render_batch_options_header(
+        &self,
+        title: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .w_full()
+            .pb_3()
+            .border_b_1()
+            .border_color(colors.border)
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        Icon::new(LucideIcon::List)
+                            .size(px(20.))
+                            .text_color(colors.blue),
+                    )
+                    .child(div().text_lg().font_bold().child(title)),
+            )
+            .child(self.render_batch_close_button(colors, cx))
+    }
+
+    fn render_batch_close_button(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("playlist-batch-close")
+            .test_support()
+            .w(px(34.))
+            .h(px(34.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.close_bg)
+            .text_color(colors.fg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(colors.red)
+                    .border_color(colors.red)
+                    .text_color(white())
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.batch_options_closing = true;
+                this.batch_options_anim_epoch = this.batch_options_anim_epoch.wrapping_add(1);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(220))
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.batch_options_closing {
+                            view.batch_show_options = false;
+                            view.batch_options_closing = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }))
+            .child(Icon::new(IconName::Close).size(px(16.)))
+    }
+
+    fn render_batch_link_row(
+        &self,
+        label: String,
+        url: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .w_full()
+            .px_4()
+            .py_2p5()
+            .gap_2p5()
+            .items_center()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.card_inset)
+            .child(
+                Icon::new(LucideIcon::Link)
+                    .size(px(16.))
+                    .text_color(colors.blue),
+            )
+            .child(div().text_sm().font_semibold().child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family("JetBrains Mono")
+                    .text_sm()
+                    .text_color(colors.fg.opacity(0.85))
+                    .child(url),
+            )
+    }
+
+    fn render_batch_media_tabs(
+        &self,
+        video_label: String,
+        audio_label: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .w_full()
+            .gap_3()
+            .child(self.render_batch_media_tab(
+                "pl-tab-video",
+                MediaKind::Video,
+                AppIcon::Video,
+                video_label,
+                colors,
+                cx,
+            ))
+            .child(self.render_batch_media_tab(
+                "pl-tab-audio",
+                MediaKind::Audio,
+                AppIcon::Music,
+                audio_label,
+                colors,
+                cx,
+            ))
+    }
+
+    fn render_batch_media_tab(
+        &self,
+        id: &'static str,
+        kind: MediaKind,
+        icon: AppIcon,
+        label: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = self.batch_media == kind;
+
+        h_flex()
+            .id(id)
+            .flex_1()
+            .py_3()
+            .px_5()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if selected {
+                gpui_kit::transparent_black()
+            } else {
+                colors.border
+            })
+            .cursor_pointer()
+            .bg(if selected {
+                colors.box_toggle_on
+            } else {
+                colors.box_toggle
+            })
+            .when(selected, |el| el.shadow_sm())
+            .hover(move |s| s.border_color(colors.blue))
+            .text_color(if selected { white() } else { colors.fg })
+            .font_semibold()
+            .text_base()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.batch_media = kind;
+                cx.notify();
+            }))
+            .child(Icon::new(icon).size(px(20.)))
+            .child(label)
+    }
+
+    fn render_batch_settings(
+        &self,
+        show_video_fmt: bool,
+        download_label: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .w_full()
+            .p_5()
+            .gap_4()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.card_inset)
+            .when(self.batch_media == MediaKind::Video, |card| {
+                card.child(
+                    h_flex_dir(cx)
                         .w_full()
-                        .max_w(px(820.))
-                        .mx_auto()
-                        .p_6()
+                        .flex_wrap()
+                        .items_stretch()
                         .gap_4()
-                        .rounded(px(20.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(box_main)
-                        .shadow_lg()
-                        .child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .pb_3()
-                                .border_b_1()
-                                .border_color(border)
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    h_flex_dir(cx)
-                                        .items_center()
-                                        .gap_2p5()
-                                        .child(
-                                            Icon::new(LucideIcon::List)
-                                                .size(px(20.))
-                                                .text_color(blue),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_lg()
-                                                .font_bold()
-                                                .child(batch_title),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("playlist-batch-close")
-                                        .test_support()
-                                        .w(px(34.))
-                                        .h(px(34.))
-                                        .rounded(px(10.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(close_bg)
-                                        .text_color(fg)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(move |s| {
-                                            s.bg(red).border_color(red).text_color(white())
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.batch_options_closing = true;
-                                            this.batch_options_anim_epoch =
-                                                this.batch_options_anim_epoch.wrapping_add(1);
-                                            cx.notify();
-                                            cx.spawn(async move |this, cx| {
-                                                cx.background_executor()
-                                                    .timer(Duration::from_millis(220))
-                                                    .await;
-                                                let _ = this.update(cx, |view, cx| {
-                                                    if view.batch_options_closing {
-                                                        view.batch_show_options = false;
-                                                        view.batch_options_closing = false;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            })
-                                            .detach();
-                                        }))
-                                        .child(Icon::new(IconName::Close).size(px(16.))),
-                                ),
-                        )
-                        .child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .px_4()
-                                .py_2p5()
-                                .gap_2p5()
-                                .items_center()
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(card_inset_bg)
-                                .child(Icon::new(LucideIcon::Link).size(px(16.)).text_color(blue))
-                                .child(div().text_sm().font_semibold().child(link_label))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family("JetBrains Mono")
-                                        .text_sm()
-                                        .text_color(fg.opacity(0.85))
-                                        .child(url_text),
-                                ),
-                        )
-                        .child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .gap_3()
-                                .child(
-                                    h_flex()
-                                        .id("pl-tab-video")
-                                        .flex_1()
-                                        .py_3()
-                                        .px_5()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_2()
-                                        .rounded(px(14.))
-                                        .border_1()
-                                        .border_color(if self.batch_media == MediaKind::Video {
-                                            gpui_kit::transparent_black()
-                                        } else {
-                                            border
-                                        })
-                                        .cursor_pointer()
-                                        .bg(if self.batch_media == MediaKind::Video {
-                                            box_toggle_on
-                                        } else {
-                                            box_toggle
-                                        })
-                                        .when(self.batch_media == MediaKind::Video, |el| el.shadow_sm())
-                                        .hover(move |s| s.border_color(blue))
-                                        .text_color(if self.batch_media == MediaKind::Video {
-                                            white()
-                                        } else {
-                                            fg
-                                        })
-                                        .font_semibold()
-                                        .text_base()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.batch_media = MediaKind::Video;
-                                            cx.notify();
-                                        }))
-                                        .child(Icon::new(AppIcon::Video).size(px(20.)))
-                                        .child(video_label),
-                                )
-                                .child(
-                                    h_flex()
-                                        .id("pl-tab-audio")
-                                        .flex_1()
-                                        .py_3()
-                                        .px_5()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_2()
-                                        .rounded(px(14.))
-                                        .border_1()
-                                        .border_color(if self.batch_media == MediaKind::Audio {
-                                            gpui_kit::transparent_black()
-                                        } else {
-                                            border
-                                        })
-                                        .cursor_pointer()
-                                        .bg(if self.batch_media == MediaKind::Audio {
-                                            box_toggle_on
-                                        } else {
-                                            box_toggle
-                                        })
-                                        .when(self.batch_media == MediaKind::Audio, |el| el.shadow_sm())
-                                        .hover(move |s| s.border_color(blue))
-                                        .text_color(if self.batch_media == MediaKind::Audio {
-                                            white()
-                                        } else {
-                                            fg
-                                        })
-                                        .font_semibold()
-                                        .text_base()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.batch_media = MediaKind::Audio;
-                                            cx.notify();
-                                        }))
-                                        .child(Icon::new(AppIcon::Music).size(px(20.)))
-                                        .child(audio_label),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .p_5()
-                                .gap_4()
-                                .rounded(px(16.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(card_inset_bg)
-                                .when(self.batch_media == MediaKind::Video, |card| {
-                                    card.child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .flex_wrap()
-                                            .items_stretch()
-                                            .gap_4()
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w(px(240.))
-                                                    .p_4()
-                                                    .gap_2p5()
-                                                    .rounded(px(14.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(box_main)
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                Icon::new(LucideIcon::Monitor)
-                                                                    .size(px(18.))
-                                                                    .text_color(blue),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_semibold()
-                                                                    .child(video_qual_label),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.batch_video_quality)
-                                                            .cursor_pointer()
-                                                            .bg(bg)
-                                                            .border_color(border)
-                                                            .rounded(px(10.)),
-                                                    ),
-                                            )
-                                            .when(show_video_fmt, |row| {
-                                                row.child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w(px(240.))
-                                                        .p_4()
-                                                        .gap_2p5()
-                                                        .rounded(px(14.))
-                                                        .border_1()
-                                                        .border_color(border)
-                                                        .bg(box_main)
-                                                        .child(
-                                                            h_flex_dir(cx)
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    Icon::new(LucideIcon::FileText)
-                                                                        .size(px(18.))
-                                                                        .text_color(blue),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .font_semibold()
-                                                                        .child(video_fmt_label),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            Select::new(&self.batch_video_type)
-                                                                .cursor_pointer()
-                                                                .bg(bg)
-                                                                .border_color(border)
-                                                                .rounded(px(10.)),
-                                                        ),
-                                                )
-                                            }),
-                                    )
-                                })
-                                .when(self.batch_media == MediaKind::Audio, |card| {
-                                    card.child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .flex_wrap()
-                                            .gap_4()
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w(px(240.))
-                                                    .p_4()
-                                                    .gap_2p5()
-                                                    .rounded(px(14.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(box_main)
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                Icon::new(AppIcon::Music)
-                                                                    .size(px(18.))
-                                                                    .text_color(blue),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_semibold()
-                                                                    .child(audio_fmt_label),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.batch_audio_format)
-                                                            .cursor_pointer()
-                                                            .bg(bg)
-                                                            .border_color(border)
-                                                            .rounded(px(10.)),
-                                                    ),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w(px(240.))
-                                                    .p_4()
-                                                    .gap_2p5()
-                                                    .rounded(px(14.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(box_main)
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                Icon::new(AppIcon::Sliders)
-                                                                    .size(px(18.))
-                                                                    .text_color(blue),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_semibold()
-                                                                    .child(audio_qual_label),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.batch_audio_quality)
-                                                            .cursor_pointer()
-                                                            .bg(bg)
-                                                            .border_color(border)
-                                                            .rounded(px(10.)),
-                                                    ),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    h_flex().w_full().justify_center().child(
-                                        div()
-                                            .id("pl-batch-download")
-                                            .test_support()
-                                            .w_full()
-                                            .max_w(px(320.))
-                                            .h(px(48.))
-                                            .rounded(px(14.))
-                                            .cursor_pointer()
-                                            .bg(linear_gradient(
-                                                135.,
-                                                linear_color_stop(green, 0.),
-                                                linear_color_stop(green_bottom, 1.),
-                                            ))
-                                            .shadow(vec![BoxShadow {
-                                                color: green.opacity(0.35),
-                                                offset: point(px(0.), px(4.)),
-                                                blur_radius: px(16.),
-                                                spread_radius: px(0.),
-                                                inset: false,
-                                            }])
-                                            .hover(|s| s.opacity(0.92))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let kind = match this.batch_media {
-                                                    MediaKind::Video => BatchPlaylistKind::Video,
-                                                    MediaKind::Audio => BatchPlaylistKind::Audio,
-                                                };
-                                                this.start_batch_download(kind, cx);
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .size_full()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap_2()
-                                                    .text_base()
-                                                    .font_bold()
-                                                    .text_color(white())
-                                                    .child(
-                                                        Icon::new(AppIcon::DownloadCloud)
-                                                            .size(px(18.)),
-                                                    )
-                                                    .child(download_label),
-                                            ),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            h_flex().w_full().justify_center().child(
-                                div()
-                                    .id("pl-batch-adv")
-                                    .test_support()
-                                    .px_5()
-                                    .py_2p5()
-                                    .rounded(px(12.))
-                                    .border_1()
-                                    .border_color(blue.opacity(0.28))
-                                    .bg(blue.opacity(0.12))
-                                    .text_color(blue)
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        s.bg(blue.opacity(0.20)).border_color(blue)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.batch_advanced_open && !this.batch_advanced_closing {
-                                            this.batch_advanced_closing = true;
-                                            this.batch_advanced_anim_epoch = this.batch_advanced_anim_epoch.wrapping_add(1);
-                                            cx.notify();
-                                            cx.spawn(async move |this, cx| {
-                                                cx.background_executor().timer(Duration::from_millis(220)).await;
-                                                let _ = this.update(cx, |view, cx| {
-                                                    if view.batch_advanced_closing {
-                                                        view.batch_advanced_open = false;
-                                                        view.batch_advanced_closing = false;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            }).detach();
-                                        } else {
-                                            this.batch_advanced_open = true;
-                                            this.batch_advanced_closing = false;
-                                            this.batch_advanced_anim_epoch = this.batch_advanced_anim_epoch.wrapping_add(1);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .child(Icon::new(LucideIcon::Settings).size(px(16.)))
-                                            .child(more_opts_label)
-                                            .child(
-                                                Icon::new(if self.batch_advanced_open {
-                                                    LucideIcon::ChevronUp
-                                                } else {
-                                                    LucideIcon::ChevronDown
-                                                })
-                                                .size(px(16.)),
-                                            ),
-                                    ),
-                            ),
-                        )
-                        .when(self.batch_advanced_open || self.batch_advanced_closing, |card| {
-                            let closing = self.batch_advanced_closing;
-                            let anim_epoch = self.batch_advanced_anim_epoch;
-                            card.child(
-                                div().child(
-                                v_flex()
-                                    .id("pl-batch-advanced-panel")
-                                    .test_support()
-                                    .w_full()
-                                    .p_5()
-                                    .gap_4()
-                                    .rounded(px(16.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(card_inset_bg)
-                                    .child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .flex_wrap()
-                                            .gap_4()
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w(px(260.))
-                                                    .min_h(px(144.))
-                                                    .p_4()
-                                                    .gap_3()
-                                                    .rounded(px(14.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(box_main)
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .items_start()
-                                                            .gap_3()
-                                                            .child(
-                                                                Icon::new(LucideIcon::ListOrdered)
-                                                                    .size(px(20.))
-                                                                    .text_color(blue)
-                                                                    .mt_0p5(),
-                                                            )
-                                                            .child(
-                                                                v_flex()
-                                                                    .gap_0p5()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .font_semibold()
-                                                                            .child(range_label),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(muted)
-                                                                            .child("Download a specific range of videos"),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        h_flex()
-                                                            .w_full()
-                                                            .items_center()
-                                                            .gap_2p5()
-                                                            .child(
-                                                                h_flex()
-                                                                    .flex_1()
-                                                                    .items_center()
-                                                                    .gap_1p5()
-                                                                    .pl_3()
-                                                                    .pr_2()
-                                                                    .py_1()
-                                                                    .rounded(px(10.))
-                                                                    .border_1()
-                                                                    .border_color(border)
-                                                                    .bg(bg)
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .font_bold()
-                                                                            .text_color(blue)
-                                                                            .child(start_label),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w(px(48.))
-                                                                            .child(
-                                                                                Input::new(&self.range_start_input)
-                                                                                    .appearance(false)
-                                                                                    .with_size(Size::Small),
-                                                                            ),
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_bold()
-                                                                    .text_color(fg.opacity(0.5))
-                                                                    .child("→"),
-                                                            )
-                                                            .child(
-                                                                h_flex()
-                                                                    .flex_1()
-                                                                    .items_center()
-                                                                    .gap_1p5()
-                                                                    .pl_3()
-                                                                    .pr_2()
-                                                                    .py_1()
-                                                                    .rounded(px(10.))
-                                                                    .border_1()
-                                                                    .border_color(border)
-                                                                    .bg(bg)
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .font_bold()
-                                                                            .text_color(blue)
-                                                                            .child(end_label),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w(px(48.))
-                                                                            .child(
-                                                                                Input::new(&self.range_end_input)
-                                                                                    .appearance(false)
-                                                                                    .with_size(Size::Small),
-                                                                            ),
-                                                                    ),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex_dir(cx)
-                                                    .id("pl-batch-subs-card")
-                                                    .flex_1()
-                                                    .min_w(px(260.))
-                                                .min_h(px(144.))
-                                                    .p_4()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_3()
-                                                    .rounded(px(14.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(box_main)
-                                                    .hover(move |s| s.border_color(blue))
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .items_start()
-                                                            .gap_3()
-                                                            .child(
-                                                                Icon::new(LucideIcon::Captions)
-                                                                    .size(px(20.))
-                                                                    .text_color(blue)
-                                                                    .mt_0p5(),
-                                                            )
-                                                            .child(
-                                                                v_flex()
-                                                                    .gap_0p5()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .font_semibold()
-                                                                            .child(subs_label),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(muted)
-                                                                            .child(subs_desc),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        Switch::new("pl-batch-subs")
-                                                            .cursor_pointer()
-                                                            .checked(self.batch_subtitles)
-                                                            .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                                                this.batch_subtitles = *val;
-                                                                cx.notify();
-                                                            })),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .flex_wrap()
-                                            .justify_center()
-                                            .gap_3()
-                                            .pt_1()
-                                            .child(
-                                                div()
-                                                    .id("pl-dl-thumbs")
-                                                    .test_support()
-                                                    .px_4()
-                                                    .py_2p5()
-                                                    .rounded(px(12.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(item_bg)
-                                                    .text_color(fg)
-                                                    .cursor_pointer()
-                                                    .hover(move |s| {
-                                                        s.border_color(blue).text_color(blue)
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.start_batch_download(
-                                                            BatchPlaylistKind::Thumbnails,
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .text_sm()
-                                                            .font_semibold()
-                                                            .child(
-                                                                Icon::new(LucideIcon::Image)
-                                                                    .size(px(16.)),
-                                                            )
-                                                            .child(thumbs_label),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("pl-save-links")
-                                                    .test_support()
-                                                    .px_4()
-                                                    .py_2p5()
-                                                    .rounded(px(12.))
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .bg(item_bg)
-                                                    .text_color(fg)
-                                                    .cursor_pointer()
-                                                    .hover(move |s| {
-                                                        s.border_color(blue).text_color(blue)
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.start_batch_download(
-                                                            BatchPlaylistKind::Links,
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .text_sm()
-                                                            .font_semibold()
-                                                            .child(
-                                                                Icon::new(LucideIcon::Link2)
-                                                                    .size(px(16.)),
-                                                            )
-                                                            .child(save_links_label),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .with_animation(
-                                ElementId::NamedInteger("playlist-batch-advanced".into(), anim_epoch),
-                                Animation::new(Duration::from_millis(220))
-                                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                                move |el, delta| {
-                                    let progress = if closing { 1.0 - delta } else { delta };
-                                    el.opacity(0.2 + 0.8 * progress)
-                                        .mt(px(8. * (1.0 - progress)))
-                                },
-                            ))
-                        })
-                        .with_animation(
-                            ElementId::NamedInteger("playlist-batch-options".into(), anim_epoch),
-                            Animation::new(Duration::from_millis(220))
-                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                            move |el, delta| {
-                                let progress = if closing { 1.0 - delta } else { delta };
-                                el.opacity(0.2 + 0.8 * progress)
-                                    .mt(px(8. * (1.0 - progress)))
-                            },
-                        ),
+                        .child(self.render_batch_video_quality_card(colors, cx))
+                        .when(show_video_fmt, |row| {
+                            row.child(self.render_batch_video_format_card(colors, cx))
+                        }),
                 )
             })
-            .when(self.batch_is_downloading || !self.batch_items.is_empty(), |col| {
-                col.child(
-                    v_flex()
+            .when(self.batch_media == MediaKind::Audio, |card| {
+                card.child(
+                    h_flex_dir(cx)
                         .w_full()
-                        .max_w(px(820.))
-                        .mx_auto()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .child(if self.batch_playlist_name.is_empty() {
-                                            "Downloading playlist...".to_string()
-                                        } else {
-                                            self.batch_playlist_name.clone()
-                                        }),
-                                )
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .gap_2()
-                                        .child(self.auto_scroll_toggle("pl-batch-auto-scroll", cx))
-                                        .child(
-                                            Button::new("pl-batch-open-dir")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .icon(IconName::FolderOpen)
-                                                .label(tr_or(tr, "openDownloadFolder", "Open download folder").to_string())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_downloads_folder(cx);
-                                                })),
-                                        )
-                                        .when(self.batch_is_downloading, |row| {
-                                            row.child(
-                                                Button::new("pl-batch-stop")
-                                                    .cursor_pointer()
-                                                    .custom(
-                                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                            .color(red)
-                                                            .foreground(white())
-                                                            .hover(red.opacity(0.88))
-                                                            .active(red.opacity(0.76)),
-                                                    )
-                                                    .bg(red)
-                                                    .with_size(Size::Small)
-                                                    .label(tr_or(tr, "cancel", "Cancel").to_string())
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.stop_batch_download(cx);
-                                                    })),
-                                            )
-                                        }),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .p_3()
-                                .gap_2()
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(box_main)
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .justify_between()
-                                        .text_xs()
-                                        .child(
-                                            div()
-                                                .font_semibold()
-                                                .child(tr_or(tr, "overallProgress", "Overall Progress").to_string()),
-                                        )
-                                        .child(div().text_color(muted).child(format!(
-                                            "{} / {} ({}%)",
-                                            self.batch_completed_count,
-                                            self.batch_total_count,
-                                            overall_pct.round() as u32
-                                        ))),
-                                )
-                                .child(ProgressBar::new("pl-batch-overall", overall_pct).compact()),
-                        )
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .gap_2()
-                                .when_some(
-                                    self.batch_items.len().checked_sub(1).filter(|_| reveal),
-                                    |list, index| {
-                                        list.on_children_prepainted(reveal_child(&self.page_scroll_handle, index))
-                                    },
-                                )
-                                .children(self.batch_items.iter().enumerate().map(|(idx, item)| {
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .items_center()
-                                        .p_3()
-                                        .gap_3()
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(box_main)
-                                        .child(
-                                            div()
-                                                .w(px(130.))
-                                                .h(px(76.))
-                                                .flex_shrink_0()
-                                                .relative()
-                                                .overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(box_toggle)
-                                                .child(thumbnail_img(&item.thumbnail))
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .bottom(px(4.))
-                                                        .right(px(4.))
-                                                        .px_1p5()
-                                                        .rounded(px(4.))
-                                                        .bg(gpui_kit::black().opacity(0.78))
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .text_color(gpui_kit::white())
-                                                        .child(item.kind_label.clone()),
-                                                ),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .font_semibold()
-                                                        .child(format!("{}. {}", item.index, item.title)),
-                                                )
-                                                .child(ProgressBar::new(("pl-batch-prog", idx), item.percent).compact())
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(if item.completed { completed_color } else { muted })
-                                                        .child(item.status_text.clone()),
-                                                ),
-                                        )
-                                })),
-                        ),
+                        .flex_wrap()
+                        .gap_4()
+                        .child(self.render_batch_audio_format_card(colors, cx))
+                        .child(self.render_batch_audio_quality_card(colors, cx)),
                 )
             })
+            .child(self.render_batch_download_button(download_label, colors, cx))
+    }
+
+    fn render_batch_option_card<I, C>(
+        &self,
+        icon: I,
+        label: String,
+        control: C,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<I, C>
+    where
+        I: Into<Icon>,
+        C: IntoElement,
+    {
+        v_flex()
+            .flex_1()
+            .min_w(px(240.))
+            .p_4()
+            .gap_2p5()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(icon).size(px(18.)).text_color(colors.blue))
+                    .child(div().text_sm().font_semibold().child(label)),
+            )
+            .child(control)
+    }
+
+    fn render_batch_video_quality_card(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let label = tr_or(tr, "videoQuality", "Video Quality").to_string();
+
+        self.render_batch_option_card(
+            LucideIcon::Monitor,
+            label,
+            Select::new(&self.batch_video_quality)
+                .cursor_pointer()
+                .bg(colors.bg)
+                .border_color(colors.border)
+                .rounded(px(10.)),
+            colors,
+            cx,
+        )
+    }
+
+    fn render_batch_video_format_card(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let label = tr_or(tr, "selectVideoFormat", "Select Video Format")
+            .trim()
+            .to_string();
+
+        self.render_batch_option_card(
+            LucideIcon::FileText,
+            label,
+            Select::new(&self.batch_video_type)
+                .cursor_pointer()
+                .bg(colors.bg)
+                .border_color(colors.border)
+                .rounded(px(10.)),
+            colors,
+            cx,
+        )
+    }
+
+    fn render_batch_audio_format_card(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let label = tr_or(tr, "selectAudioFormat", "Select Audio Format")
+            .trim()
+            .to_string();
+
+        self.render_batch_option_card(
+            AppIcon::Music,
+            label,
+            Select::new(&self.batch_audio_format)
+                .cursor_pointer()
+                .bg(colors.bg)
+                .border_color(colors.border)
+                .rounded(px(10.)),
+            colors,
+            cx,
+        )
+    }
+
+    fn render_batch_audio_quality_card(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let label = tr_or(tr, "selectQuality", "Select Quality").to_string();
+
+        self.render_batch_option_card(
+            AppIcon::Sliders,
+            label,
+            Select::new(&self.batch_audio_quality)
+                .cursor_pointer()
+                .bg(colors.bg)
+                .border_color(colors.border)
+                .rounded(px(10.)),
+            colors,
+            cx,
+        )
+    }
+
+    fn render_batch_download_button(
+        &self,
+        label: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex().w_full().justify_center().child(
+            div()
+                .id("pl-batch-download")
+                .test_support()
+                .w_full()
+                .max_w(px(320.))
+                .h(px(48.))
+                .rounded(px(14.))
+                .cursor_pointer()
+                .bg(linear_gradient(
+                    135.,
+                    linear_color_stop(colors.green, 0.),
+                    linear_color_stop(colors.green_bottom, 1.),
+                ))
+                .shadow(vec![BoxShadow {
+                    color: colors.green.opacity(0.35),
+                    offset: point(px(0.), px(4.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .hover(|s| s.opacity(0.92))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let kind = match this.batch_media {
+                        MediaKind::Video => BatchPlaylistKind::Video,
+                        MediaKind::Audio => BatchPlaylistKind::Audio,
+                    };
+                    this.start_batch_download(kind, cx);
+                }))
+                .child(
+                    h_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_base()
+                        .font_bold()
+                        .text_color(white())
+                        .child(Icon::new(AppIcon::DownloadCloud).size(px(18.)))
+                        .child(label),
+                ),
+        )
+    }
+
+    fn render_batch_advanced_toggle(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let more_options = tr_or(tr, "moreOptions", "More options").to_string();
+
+        h_flex().w_full().justify_center().child(
+            div()
+                .id("pl-batch-adv")
+                .test_support()
+                .px_5()
+                .py_2p5()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(colors.blue.opacity(0.28))
+                .bg(colors.blue.opacity(0.12))
+                .text_color(colors.blue)
+                .cursor_pointer()
+                .hover(move |s| s.bg(colors.blue.opacity(0.20)).border_color(colors.blue))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.batch_advanced_open && !this.batch_advanced_closing {
+                        this.batch_advanced_closing = true;
+                        this.batch_advanced_anim_epoch =
+                            this.batch_advanced_anim_epoch.wrapping_add(1);
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(220))
+                                .await;
+                            let _ = this.update(cx, |view, cx| {
+                                if view.batch_advanced_closing {
+                                    view.batch_advanced_open = false;
+                                    view.batch_advanced_closing = false;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    } else {
+                        this.batch_advanced_open = true;
+                        this.batch_advanced_closing = false;
+                        this.batch_advanced_anim_epoch =
+                            this.batch_advanced_anim_epoch.wrapping_add(1);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .font_semibold()
+                        .child(Icon::new(LucideIcon::Settings).size(px(16.)))
+                        .child(more_options)
+                        .child(
+                            Icon::new(if self.batch_advanced_open {
+                                LucideIcon::ChevronUp
+                            } else {
+                                LucideIcon::ChevronDown
+                            })
+                            .size(px(16.)),
+                        ),
+                ),
+        )
+    }
+
+    fn render_batch_advanced_panel(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let range_label = tr_or(tr, "playlistRange", "Playlist range").to_string();
+        let start_label = tr_or(tr, "start", "Start").to_ascii_uppercase();
+        let end_label = tr_or(tr, "end", "End").to_ascii_uppercase();
+        let subtitles_label = tr_or(tr, "subtitles", "Subtitles").to_string();
+        let subtitles_hint = tr_or(
+            tr,
+            "downloadSubtitlesAvailable",
+            "Download subtitles if available",
+        )
+        .to_string();
+        let thumbnails_label = tr_or(tr, "downloadThumbnails", "Download thumbnails").to_string();
+        let save_links_label =
+            tr_or(tr, "saveVideoLinksToFile", "Save video links to a file").to_string();
+        let closing = self.batch_advanced_closing;
+        let anim_epoch = self.batch_advanced_anim_epoch;
+
+        div()
+            .child(
+                v_flex()
+                    .id("pl-batch-advanced-panel")
+                    .test_support()
+                    .w_full()
+                    .p_5()
+                    .gap_4()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.card_inset)
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .flex_wrap()
+                            .gap_4()
+                            .child(self.render_batch_range_card(
+                                range_label,
+                                start_label,
+                                end_label,
+                                colors,
+                                cx,
+                            ))
+                            .child(self.render_batch_subtitles_card(
+                                subtitles_label,
+                                subtitles_hint,
+                                colors,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_3()
+                            .pt_1()
+                            .child(self.render_batch_secondary_action(
+                                "pl-dl-thumbs",
+                                LucideIcon::Image,
+                                thumbnails_label,
+                                BatchPlaylistKind::Thumbnails,
+                                colors,
+                                cx,
+                            ))
+                            .child(self.render_batch_secondary_action(
+                                "pl-save-links",
+                                LucideIcon::Link2,
+                                save_links_label,
+                                BatchPlaylistKind::Links,
+                                colors,
+                                cx,
+                            )),
+                    ),
+            )
+            .with_animation(
+                ElementId::NamedInteger("playlist-batch-advanced".into(), anim_epoch),
+                Animation::new(Duration::from_millis(220)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                move |el, delta| {
+                    let progress = if closing { 1.0 - delta } else { delta };
+                    el.opacity(0.2 + 0.8 * progress)
+                        .mt(px(8. * (1.0 - progress)))
+                },
+            )
+    }
+
+    fn render_batch_range_card(
+        &self,
+        range_label: String,
+        start_label: String,
+        end_label: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .flex_1()
+            .min_w(px(260.))
+            .min_h(px(144.))
+            .p_4()
+            .gap_3()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(
+                h_flex_dir(cx)
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        Icon::new(LucideIcon::ListOrdered)
+                            .size(px(20.))
+                            .text_color(colors.blue)
+                            .mt_0p5(),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(div().text_sm().font_semibold().child(range_label))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.muted)
+                                    .child("Download a specific range of videos"),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2p5()
+                    .child(self.render_batch_range_input(
+                        &self.range_start_input,
+                        start_label,
+                        colors,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .text_color(colors.fg.opacity(0.5))
+                            .child("→"),
+                    )
+                    .child(self.render_batch_range_input(&self.range_end_input, end_label, colors)),
+            )
+    }
+
+    fn render_batch_range_input(
+        &self,
+        input: &Entity<InputState>,
+        label: String,
+        colors: PaletteColors,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .flex_1()
+            .items_center()
+            .gap_1p5()
+            .pl_3()
+            .pr_2()
+            .py_1()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.bg)
+            .child(
+                div()
+                    .text_xs()
+                    .font_bold()
+                    .text_color(colors.blue)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(48.))
+                    .child(Input::new(input).appearance(false).with_size(Size::Small)),
+            )
+    }
+
+    fn render_batch_subtitles_card(
+        &self,
+        label: String,
+        hint: String,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .id("pl-batch-subs-card")
+            .flex_1()
+            .min_w(px(260.))
+            .min_h(px(144.))
+            .p_4()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .hover(move |s| s.border_color(colors.blue))
+            .child(
+                h_flex_dir(cx)
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        Icon::new(LucideIcon::Captions)
+                            .size(px(20.))
+                            .text_color(colors.blue)
+                            .mt_0p5(),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(div().text_sm().font_semibold().child(label))
+                            .child(div().text_xs().text_color(colors.muted).child(hint)),
+                    ),
+            )
+            .child(
+                Switch::new("pl-batch-subs")
+                    .cursor_pointer()
+                    .checked(self.batch_subtitles)
+                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                        this.batch_subtitles = *val;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_batch_secondary_action<I>(
+        &self,
+        id: &'static str,
+        icon: I,
+        label: String,
+        kind: BatchPlaylistKind,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<I>
+    where
+        I: Into<Icon>,
+    {
+        div()
+            .id(id)
+            .test_support()
+            .px_4()
+            .py_2p5()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.item_bg)
+            .text_color(colors.fg)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(colors.blue).text_color(colors.blue))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.start_batch_download(kind, cx);
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .font_semibold()
+                    .child(Icon::new(icon).size(px(16.)))
+                    .child(label),
+            )
+    }
+
+    fn render_batch_progress(
+        &self,
+        colors: PaletteColors,
+        reveal: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let overall_pct = if self.batch_total_count > 0 {
+            ((self.batch_completed_count as f32 / self.batch_total_count as f32) * 100.0)
+                .clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let title = if self.batch_playlist_name.is_empty() {
+            "Downloading playlist...".to_string()
+        } else {
+            self.batch_playlist_name.clone()
+        };
+        let open_label = tr_or(tr, "openDownloadFolder", "Open download folder").to_string();
+        let cancel_label = tr_or(tr, "cancel", "Cancel").to_string();
+        let overall_label = tr_or(tr, "overallProgress", "Overall Progress").to_string();
+
+        v_flex()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(div().text_base().font_semibold().child(title))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.auto_scroll_toggle("pl-batch-auto-scroll", cx))
+                            .child(
+                                Button::new("pl-batch-open-dir")
+                                    .cursor_pointer()
+                                    .outline()
+                                    .with_size(Size::Small)
+                                    .icon(IconName::FolderOpen)
+                                    .label(open_label)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_downloads_folder(cx);
+                                    })),
+                            )
+                            .when(self.batch_is_downloading, |row| {
+                                row.child(
+                                    Button::new("pl-batch-stop")
+                                        .cursor_pointer()
+                                        .custom(
+                                            gpui_kit::component::button::ButtonCustomVariant::new(
+                                                cx,
+                                            )
+                                            .color(colors.red)
+                                            .foreground(white())
+                                            .hover(colors.red.opacity(0.88))
+                                            .active(colors.red.opacity(0.76)),
+                                        )
+                                        .bg(colors.red)
+                                        .with_size(Size::Small)
+                                        .label(cancel_label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_batch_download(cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .child(Self::render_overall_progress(
+                "pl-batch-overall",
+                self.batch_completed_count,
+                self.batch_total_count,
+                overall_pct,
+                overall_label,
+                colors,
+            ))
+            .child(self.render_batch_item_list(reveal, colors, cx))
+    }
+
+    fn render_batch_item_list(
+        &self,
+        reveal: bool,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .when_some(
+                self.batch_items.len().checked_sub(1).filter(|_| reveal),
+                |list, index| {
+                    list.on_children_prepainted(reveal_child(&self.page_scroll_handle, index))
+                },
+            )
+            .children(
+                self.batch_items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item)| self.render_batch_item_row(idx, item, colors, cx)),
+            )
+    }
+
+    fn render_batch_item_row(
+        &self,
+        idx: usize,
+        item: &BatchItemCard,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .p_3()
+            .gap_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(
+                div()
+                    .w(px(130.))
+                    .h(px(76.))
+                    .flex_shrink_0()
+                    .relative()
+                    .overflow_hidden()
+                    .rounded(px(10.))
+                    .bg(colors.box_toggle)
+                    .child(thumbnail_img(&item.thumbnail))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .right(px(4.))
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(gpui_kit::black().opacity(0.78))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(gpui_kit::white())
+                            .child(item.kind_label.clone()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .child(format!("{}. {}", item.index, item.title)),
+                    )
+                    .child(ProgressBar::new(("pl-batch-prog", idx), item.percent).compact())
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if item.completed {
+                                colors.completed
+                            } else {
+                                colors.muted
+                            })
+                            .child(item.status_text.clone()),
+                    ),
+            )
+    }
+
+    fn render_overall_progress(
+        id: &'static str,
+        completed: usize,
+        total: usize,
+        percent: f32,
+        label: String,
+        colors: PaletteColors,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .text_xs()
+                    .child(div().font_semibold().child(label))
+                    .child(div().text_color(colors.muted).child(format!(
+                        "{} / {} ({}%)",
+                        completed,
+                        total,
+                        percent.round() as u32
+                    ))),
+            )
+            .child(ProgressBar::new(id, percent).compact())
     }
 
     fn render_selective_row(
         &self,
         idx: usize,
-        palette: ThemePalette,
+        colors: PaletteColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let row = &self.selective_entries[idx];
         let tr = &self.state.read(cx).translations;
         let copy_label = tr_or(tr, "copy", "Copy").to_owned();
         let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let red = hsla(palette.red_btn);
 
         let status_color = if row.completed {
-            if palette.is_dark { white() } else { fg }
+            colors.completed
         } else if row.failed {
-            red
+            colors.red
         } else {
-            muted
+            colors.muted
         };
         let dropdown = |id: &'static str,
                         value: &str,
@@ -2395,7 +2473,7 @@ impl PlaylistView {
                     .pr_1()
                     .rounded(px(6.))
                     .ghost()
-                    .bg(box_toggle)
+                    .bg(colors.box_toggle)
                     .with_size(Size::Small)
                     .label(label)
                     .dropdown_caret(true)
@@ -2436,14 +2514,14 @@ impl PlaylistView {
             .rounded(px(12.))
             .border_1()
             .border_color(if row.selected {
-                border
+                colors.border
             } else {
-                border.opacity(0.45)
+                colors.border.opacity(0.45)
             })
             .bg(if row.selected {
-                box_main
+                colors.box_main
             } else {
-                box_main.opacity(0.6)
+                colors.box_main.opacity(0.6)
             })
             .child(
                 Checkbox::new(("sel-cb", idx))
@@ -2468,7 +2546,7 @@ impl PlaylistView {
                     .relative()
                     .overflow_hidden()
                     .rounded(px(8.))
-                    .bg(box_toggle)
+                    .bg(colors.box_toggle)
                     .child(thumbnail_img(&row.entry.thumbnail))
                     .when(!row.entry.duration_str.is_empty(), |tile| {
                         tile.child(
@@ -2504,7 +2582,7 @@ impl PlaylistView {
                             div()
                                 .truncate()
                                 .text_xs()
-                                .text_color(muted)
+                                .text_color(colors.muted)
                                 .child(row.entry.channel.clone()),
                         )
                     })
@@ -2593,20 +2671,388 @@ impl PlaylistView {
         reveal: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let box_toggle_on = hsla(palette.box_toggle_on);
-        let border = hsla(palette.box_separation);
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let green = hsla(palette.green_btn);
-        let blue = hsla(palette.blue_btn);
-        let red = hsla(palette.red_btn);
+    ) -> impl IntoElement + use<> {
+        let colors = PaletteColors::from_palette(palette);
+        let paste_banner = self.render_paste_banner(
+            self.selective_is_fetching || self.selective_is_downloading,
+            cx,
+        );
+        let tr = &self.state.read(cx).translations;
+        let copy_label = tr_or(tr, "copy", "Copy").to_owned();
+        let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
+        let empty_title = tr_or(tr, "noDownloadsYet", "No downloads yet").to_string();
+        let empty_hint = tr_or(
+            tr,
+            "noPlaylistDownloadsHint",
+            "Paste a playlist URL to start downloading.",
+        )
+        .to_string();
+        let fetching_label = tr_or(tr, "fetchingPlaylist", "Fetching playlist...").to_string();
 
+        v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .child(paste_banner)
+            .when_some(self.selective_error.as_ref(), |col, err| {
+                col.child(render_error_banner(
+                    "copy-selective-error",
+                    err,
+                    860.,
+                    8.,
+                    colors.red,
+                    copy_label.clone(),
+                    copied_msg.clone(),
+                ))
+            })
+            .when(self.selective_is_fetching, |col| {
+                col.child(Self::render_fetching_notice(fetching_label, colors))
+            })
+            .when(
+                !self.selective_is_fetching && self.selective_entries.is_empty(),
+                |col| col.child(Self::render_empty_state(palette, empty_title, empty_hint)),
+            )
+            .when(
+                !self.selective_is_fetching && !self.selective_entries.is_empty(),
+                |col| col.child(self.render_selective_list_section(colors, reveal, window, cx)),
+            )
+    }
+
+    fn render_fetching_notice(label: String, colors: PaletteColors) -> impl IntoElement + use<> {
+        v_flex()
+            .flex_1()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(Spinner::new())
+            .child(div().text_sm().text_color(colors.muted).child(label))
+    }
+
+    fn render_selective_list_section(
+        &self,
+        colors: PaletteColors,
+        reveal: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .w_full()
+            .max_w(px(980.))
+            .mx_auto()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(self.render_selective_playlist_header(colors))
+            .child(self.render_selective_controls(colors, cx))
+            .when(
+                self.selective_is_downloading || self.selective_completed_count > 0,
+                |col| col.child(self.render_selective_overall_progress(colors)),
+            )
+            .child(self.render_selective_list(reveal, colors, window, cx))
+    }
+
+    fn render_selective_playlist_header(&self, colors: PaletteColors) -> impl IntoElement + use<> {
+        let total = self.selective_entries.len();
+        let selected_count = self.selective_entries.iter().filter(|e| e.selected).count();
+
+        h_flex()
+            .w_full()
+            .p_4()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .truncate()
+                            .child(self.selective_title.clone()),
+                    )
+                    .when(!self.selective_channel.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.muted)
+                                .child(self.selective_channel.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(px(6.))
+                    .bg(colors.box_toggle)
+                    .text_xs()
+                    .font_semibold()
+                    .child(format!("{total} videos ({selected_count} selected)")),
+            )
+    }
+
+    fn render_selective_controls(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .p_3()
+            .gap_2()
+            .items_center()
+            .justify_between()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.box_main)
+            .child(self.render_selective_bulk_settings(colors, cx))
+            .child(self.render_selective_action_controls(colors, cx))
+    }
+
+    fn render_selective_bulk_settings(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let total = self.selective_entries.len();
         let selected_count = self.selective_entries.iter().filter(|e| e.selected).count();
         let all_selected = total > 0 && selected_count == total;
+
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("sel-toggle-all")
+                    .cursor_pointer()
+                    .outline()
+                    .with_size(Size::Small)
+                    .label(if all_selected {
+                        "Deselect All"
+                    } else {
+                        "Select All"
+                    })
+                    .when(self.selective_is_downloading, |control| {
+                        control.disabled(true).cursor_default()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_select_all(cx);
+                    })),
+            )
+            .child(self.render_bulk_media_toggle(colors, cx))
+            .when(self.bulk_is_video, |row| {
+                row.child(
+                    div()
+                        .w(px(120.))
+                        .child(Select::new(&self.bulk_quality).cursor_pointer()),
+                )
+                .child(
+                    div()
+                        .w(px(95.))
+                        .child(Select::new(&self.bulk_format).cursor_pointer()),
+                )
+            })
+            .when(!self.bulk_is_video, |row| {
+                row.child(
+                    div()
+                        .w(px(100.))
+                        .child(Select::new(&self.bulk_audio_ext).cursor_pointer()),
+                )
+            })
+            .child(self.render_bulk_apply_button(colors, cx))
+    }
+
+    fn render_bulk_media_toggle(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .p_0p5()
+            .gap_1()
+            .rounded(px(6.))
+            .bg(colors.box_toggle)
+            .child(self.render_bulk_media_button("bulk-vid-btn", true, "Video", colors, cx))
+            .child(self.render_bulk_media_button("bulk-aud-btn", false, "Audio", colors, cx))
+    }
+
+    fn render_bulk_media_button(
+        &self,
+        id: &'static str,
+        video: bool,
+        label: &'static str,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = self.bulk_is_video == video;
+
+        Button::new(id)
+            .cursor_pointer()
+            .custom(
+                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                    .color(if selected {
+                        colors.box_toggle_on
+                    } else {
+                        colors.box_toggle
+                    })
+                    .foreground(if selected { white() } else { colors.fg })
+                    .hover(colors.box_toggle_on.opacity(0.85))
+                    .active(colors.box_toggle_on),
+            )
+            .bg(if selected {
+                colors.box_toggle_on
+            } else {
+                colors.box_toggle
+            })
+            .with_size(Size::XSmall)
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.bulk_is_video = video;
+                cx.notify();
+            }))
+    }
+
+    fn render_bulk_apply_button(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        Button::new("bulk-apply")
+            .cursor_pointer()
+            .custom(
+                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                    .color(colors.blue)
+                    .foreground(white())
+                    .hover(colors.blue.opacity(0.88))
+                    .active(colors.blue.opacity(0.76)),
+            )
+            .when(!self.selective_is_downloading, |b| b.bg(colors.blue))
+            .with_size(Size::Small)
+            .label("Apply")
+            .when(self.selective_is_downloading, |control| {
+                control.disabled(true).cursor_default()
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.apply_bulk_settings(cx);
+            }))
+    }
+
+    fn render_selective_action_controls(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected_count = self.selective_entries.iter().filter(|e| e.selected).count();
+
+        h_flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(self.auto_scroll_toggle("pl-selective-auto-scroll", cx))
+            .child(
+                Button::new("sel-open-folder")
+                    .cursor_pointer()
+                    .outline()
+                    .with_size(Size::Small)
+                    .icon(IconName::FolderOpen)
+                    .label("Open Folder")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_downloads_folder(cx);
+                    })),
+            )
+            .when(self.selective_is_downloading, |row| {
+                row.child(self.render_selective_stop_button(colors, cx))
+            })
+            .when(!self.selective_is_downloading, |row| {
+                row.child(self.render_selective_download_button(selected_count, colors, cx))
+            })
+    }
+
+    fn render_selective_stop_button(
+        &self,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        Button::new("sel-stop")
+            .cursor_pointer()
+            .custom(
+                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                    .color(colors.red)
+                    .foreground(white())
+                    .hover(colors.red.opacity(0.88))
+                    .active(colors.red.opacity(0.76)),
+            )
+            .bg(colors.red)
+            .with_size(Size::Small)
+            .label("Stop")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stop_selective_downloads(cx);
+            }))
+    }
+
+    fn render_selective_download_button(
+        &self,
+        selected_count: usize,
+        colors: PaletteColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        Button::new("sel-dl-start")
+            .cursor_pointer()
+            .custom(
+                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                    .color(colors.green)
+                    .foreground(white())
+                    .hover(colors.green.opacity(0.88))
+                    .active(colors.green.opacity(0.76)),
+            )
+            .when(selected_count > 0, |b| b.bg(colors.green))
+            .with_size(Size::Small)
+            .icon(LucideIcon::Download)
+            .label(format!("Download Selected ({selected_count})"))
+            .when(selected_count == 0, |control| {
+                control.disabled(true).cursor_default()
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.start_selective_downloads(cx);
+            }))
+    }
+
+    fn render_selective_overall_progress(&self, colors: PaletteColors) -> impl IntoElement + use<> {
+        let overall_pct = if self.selective_total_selected > 0 {
+            ((self.selective_completed_count as f32 / self.selective_total_selected as f32) * 100.0)
+                .clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+
+        Self::render_overall_progress(
+            "pl-selective-overall",
+            self.selective_completed_count,
+            self.selective_total_selected,
+            overall_pct,
+            "Overall Progress".to_string(),
+            colors,
+        )
+    }
+
+    fn render_selective_list(
+        &self,
+        reveal: Option<usize>,
+        colors: PaletteColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let auto_scroll = self.state.read(cx).config.auto_scroll_downloads;
         let list_gap = rems(0.5);
         let list_padding = rems(0.625);
@@ -2620,411 +3066,101 @@ impl PlaylistView {
                 .fold(px(0.), |top, size| top + size.height + gap);
             Some((top, row.height, list_padding.to_pixels(window.rem_size())))
         });
-        let overall_pct = if self.selective_total_selected > 0 {
-            ((self.selective_completed_count as f32 / self.selective_total_selected as f32) * 100.0)
-                .clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
 
-        let paste_banner = self.render_paste_banner(
-            self.selective_is_fetching || self.selective_is_downloading,
-            cx,
-        );
-        let tr = &self.state.read(cx).translations;
-        let empty_title = tr_or(tr, "noDownloadsYet", "No downloads yet").to_string();
-        let empty_hint = tr_or(
-            tr,
-            "noPlaylistDownloadsHint",
-            "Paste a playlist URL to start downloading.",
-        )
-        .to_string();
-
-        v_flex()
+        div()
+            .when_some(reveal, |list, (top, height, padding)| {
+                let scroll = self.selective_auto_scroll.clone();
+                list.on_children_prepainted(move |_, window, _| {
+                    let handle = scroll.handle();
+                    let mut viewport = handle.bounds();
+                    viewport.origin.y += padding;
+                    viewport.size.height = (viewport.size.height - padding * 2.).max(px(0.));
+                    let row = Bounds::new(
+                        point(viewport.left(), viewport.top() + top + handle.offset().y),
+                        size(viewport.size.width, height),
+                    );
+                    scroll.reveal(viewport, row, window);
+                })
+            })
+            .id("sel-list-container")
+            .test_support()
+            .relative()
             .w_full()
             .flex_1()
-            .min_h_0()
-            .gap_4()
-            .child(paste_banner)
-            .when_some(self.selective_error.as_ref(), |col, err| {
-                let tr = &self.state.read(cx).translations;
-                col.child(render_error_banner(
-                    "copy-selective-error",
-                    err,
-                    860.,
-                    8.,
-                    red,
-                    tr_or(tr, "copy", "Copy").to_owned(),
-                    tr_or(tr, "copiedText", "Copied!").to_owned(),
-                ))
-            })
-            .when(self.selective_is_fetching, |col| {
-                col.child(
-                    v_flex()
-                        .flex_1()
-                        .w_full()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .child(Spinner::new())
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(tr_or(tr, "fetchingPlaylist", "Fetching playlist...").to_string()),
-                        ),
+            .min_h(px(200.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.list_bg)
+            .overflow_hidden()
+            .on_scroll(self.selective_auto_scroll.on_scroll(
+                "selective-playlist-scroll".into(),
+                auto_scroll,
+                window,
+                cx,
+            ))
+            .child(
+                v_virtual_list(
+                    cx.entity(),
+                    "sel-virtual-list",
+                    self.selective_item_sizes.clone(),
+                    move |view, visible_range, _, cx| {
+                        let mut items = Vec::with_capacity(visible_range.len());
+                        for idx in visible_range {
+                            if idx < view.selective_entries.len() {
+                                items.push(view.render_selective_row(idx, colors, cx));
+                            }
+                        }
+                        items
+                    },
                 )
-            })
-            .when(!self.selective_is_fetching && self.selective_entries.is_empty(), |col| {
-                col.child(Self::render_empty_state(palette, empty_title, empty_hint))
-            })
-            .when(!self.selective_is_fetching && !self.selective_entries.is_empty(), |col| {
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(980.))
-                        .mx_auto()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .p_4()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(box_main)
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .truncate()
-                                                .child(self.selective_title.clone()),
-                                        )
-                                        .when(!self.selective_channel.is_empty(), |c| {
-                                            c.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(self.selective_channel.clone()),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded(px(6.))
-                                        .bg(box_toggle)
-                                        .text_xs()
-                                        .font_semibold()
-                                        .child(format!("{total} videos ({selected_count} selected)")),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .p_3()
-                                .gap_2()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(box_main)
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("sel-toggle-all")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .label(if all_selected { "Deselect All" } else { "Select All" })
-                                                .when(self.selective_is_downloading, |control| {
-                                                    control.disabled(true).cursor_default()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_select_all(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .p_0p5()
-                                                .gap_1()
-                                                .rounded(px(6.))
-                                                .bg(box_toggle)
-                                                .child(
-                                                    Button::new("bulk-vid-btn")
-                                                        .cursor_pointer()
-                                                        .custom(
-                                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                                .color(if self.bulk_is_video { box_toggle_on } else { box_toggle })
-                                                                .foreground(if self.bulk_is_video { white() } else { fg })
-                                                                .hover(box_toggle_on.opacity(0.85))
-                                                                .active(box_toggle_on),
-                                                        )
-                                                        .bg(if self.bulk_is_video { box_toggle_on } else { box_toggle })
-                                                        .with_size(Size::XSmall)
-                                                        .label("Video")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.bulk_is_video = true;
-                                                            cx.notify();
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("bulk-aud-btn")
-                                                        .cursor_pointer()
-                                                        .custom(
-                                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                                .color(if !self.bulk_is_video { box_toggle_on } else { box_toggle })
-                                                                .foreground(if !self.bulk_is_video { white() } else { fg })
-                                                                .hover(box_toggle_on.opacity(0.85))
-                                                                .active(box_toggle_on),
-                                                        )
-                                                        .bg(if !self.bulk_is_video { box_toggle_on } else { box_toggle })
-                                                        .with_size(Size::XSmall)
-                                                        .label("Audio")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.bulk_is_video = false;
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        )
-                                        .when(self.bulk_is_video, |row| {
-                                            row.child(div().w(px(120.)).child(Select::new(&self.bulk_quality).cursor_pointer()))
-                                                .child(div().w(px(95.)).child(Select::new(&self.bulk_format).cursor_pointer()))
-                                        })
-                                        .when(!self.bulk_is_video, |row| {
-                                            row.child(div().w(px(100.)).child(Select::new(&self.bulk_audio_ext).cursor_pointer()))
-                                        })
-                                        .child(
-                                            Button::new("bulk-apply")
-                                                .cursor_pointer()
-                                                .custom(
-                                                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                        .color(blue)
-                                                        .foreground(white())
-                                                        .hover(blue.opacity(0.88))
-                                                        .active(blue.opacity(0.76)),
-                                                )
-                                                .when(!self.selective_is_downloading, |b| b.bg(blue))
-                                                .with_size(Size::Small)
-                                                .label("Apply")
-                                                .when(self.selective_is_downloading, |control| {
-                                                    control.disabled(true).cursor_default()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.apply_bulk_settings(cx);
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .flex_wrap()
-                                        .gap_2()
-                                        .child(self.auto_scroll_toggle("pl-selective-auto-scroll", cx))
-                                        .child(
-                                            Button::new("sel-open-folder")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .icon(IconName::FolderOpen)
-                                                .label("Open Folder")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_downloads_folder(cx);
-                                                })),
-                                        )
-                                        .when(self.selective_is_downloading, |row| {
-                                            row.child(
-                                                Button::new("sel-stop")
-                                                    .cursor_pointer()
-                                                    .custom(
-                                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                            .color(red)
-                                                            .foreground(white())
-                                                            .hover(red.opacity(0.88))
-                                                            .active(red.opacity(0.76)),
-                                                    )
-                                                    .bg(red)
-                                                    .with_size(Size::Small)
-                                                    .label("Stop")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.stop_selective_downloads(cx);
-                                                    })),
-                                            )
-                                        })
-                                        .when(!self.selective_is_downloading, |row| {
-                                            row.child(
-                                                Button::new("sel-dl-start")
-                                                    .cursor_pointer()
-                                                    .custom(
-                                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                            .color(green)
-                                                            .foreground(white())
-                                                            .hover(green.opacity(0.88))
-                                                            .active(green.opacity(0.76)),
-                                                    )
-                                                    .when(selected_count > 0, |b| b.bg(green))
-                                                    .with_size(Size::Small)
-                                                    .icon(LucideIcon::Download)
-                                                    .label(format!("Download Selected ({selected_count})"))
-                                                    .when(selected_count == 0, |control| {
-                                                        control.disabled(true).cursor_default()
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.start_selective_downloads(cx);
-                                                    })),
-                                            )
-                                        }),
-                                ),
-                        )
-                        .when(self.selective_is_downloading || self.selective_completed_count > 0, |col| {
-                            col.child(
-                                v_flex()
-                                    .w_full()
-                                    .p_3()
-                                    .gap_2()
-                                    .rounded(px(10.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(box_main)
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .justify_between()
-                                            .text_xs()
-                                            .child(div().font_semibold().child("Overall Progress"))
-                                            .child(div().text_color(muted).child(format!(
-                                                "{} / {} ({}%)",
-                                                self.selective_completed_count,
-                                                self.selective_total_selected,
-                                                overall_pct.round() as u32
-                                            ))),
-                                    )
-                                    .child(ProgressBar::new("pl-selective-overall", overall_pct).compact()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .when_some(reveal, |list, (top, height, padding)| {
-                                    let scroll = self.selective_auto_scroll.clone();
-                                    list.on_children_prepainted(move |_, window, _| {
-                                        let handle = scroll.handle();
-                                        let mut viewport = handle.bounds();
-                                        viewport.origin.y += padding;
-                                        viewport.size.height = (viewport.size.height - padding * 2.).max(px(0.));
-                                        let row = Bounds::new(
-                                            point(viewport.left(), viewport.top() + top + handle.offset().y),
-                                            size(viewport.size.width, height),
-                                        );
-                                        scroll.reveal(viewport, row, window);
-                                    })
-                                })
-                                .id("sel-list-container")
-                                .test_support()
-                                .relative()
-                                .w_full()
-                                .flex_1()
-                                .min_h(px(200.))
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(mix_hex(palette.item_bg, palette.box_main, 0.35))
-                                .overflow_hidden()
-                                .on_scroll(self.selective_auto_scroll.on_scroll(
-                                    "selective-playlist-scroll".into(),
-                                    auto_scroll,
-                                    window,
-                                    cx,
-                                ))
-                                .child(
-                                    v_virtual_list(
-                                        cx.entity(),
-                                        "sel-virtual-list",
-                                        self.selective_item_sizes.clone(),
-                                        move |view, visible_range, _, cx| {
-                                            let mut items = Vec::with_capacity(visible_range.len());
-                                            for idx in visible_range {
-                                                if idx < view.selective_entries.len() {
-                                                    items.push(view.render_selective_row(
-                                                        idx,
-                                                        palette,
-                                                        cx,
-                                                    ));
-                                                }
-                                            }
-                                            items
-                                        },
-                                    )
-                                    .size_full()
-                                    .p(list_padding)
-                                    .pr_4()
-                                    .gap(list_gap)
-                                    // The container drives the same handle for wheel and touchpad input.
-                                    .overflow_hidden()
-                                    .track_scroll(&self.selective_scroll_handle),
-                                )
-                                .child(
-                                    div().absolute().inset_0().child(
-                                        Scrollbar::vertical(&self.selective_scroll_handle)
-                                            .id("sel-list-scrollbar")
-                                            .mode(ScrollbarMode::Always)
-                                            .viewport_from_layout(),
-                                    ),
-                                ),
-                        ),
-                )
-            })
-    }
-}
-
-impl Render for PlaylistView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, download_path, batch_label, selective_label) = {
-            let st = self.state.read(cx);
-            let tr = &st.translations;
-            (
-                active_palette_or(&st.config.theme, cx),
-                st.download_dir().to_string_lossy().into_owned(),
-                tr_or(tr, "batchPlaylist", "Batch (All)").to_string(),
-                tr_or(tr, "selectivePlaylist", "Selective (Pick Videos)").to_string(),
+                .size_full()
+                .p(list_padding)
+                .pr_4()
+                .gap(list_gap)
+                // The container drives the same handle for wheel and touchpad input.
+                .overflow_hidden()
+                .track_scroll(&self.selective_scroll_handle),
             )
-        };
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.selective_scroll_handle)
+                        .id("sel-list-scrollbar")
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout(),
+                ),
+            )
+    }
 
-        let bg = hsla(palette.background);
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
+    fn render_header(
+        &self,
+        palette: ThemePalette,
+        download_path: &str,
+        batch_label: String,
+        selective_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .justify_center()
+            .flex_wrap()
+            .gap_4()
+            .child(self.render_mode_toggle(batch_label, selective_label, palette, window, cx))
+            .child(self.render_download_path_pill(download_path, palette, cx))
+    }
+
+    fn render_mode_toggle(
+        &self,
+        batch_label: String,
+        selective_label: String,
+        palette: ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
-
-        let folder_label = truncate_middle(&download_path, 34);
-
-        let selective_list_active = self.mode == PlaylistMode::Selective
-            && !self.selective_is_fetching
-            && !self.selective_entries.is_empty();
-        let auto_scroll = self.state.read(cx).config.auto_scroll_downloads;
-        let reveal_batch = std::mem::take(&mut self.pending_batch_reveal)
-            && auto_scroll
-            && self.batch_is_downloading;
-        let reveal_selective = self.pending_selective_reveal.take().filter(|_| {
-            selective_list_active && auto_scroll && self.selective_is_downloading
-        });
-
         let toggle = ModeToggle::new(
             "playlist-mode-highlight",
             self.mode == PlaylistMode::Selective,
@@ -3064,11 +3200,95 @@ impl Render for PlaylistView {
                 .child(label)
         });
 
+        toggle.render(
+            mode_buttons,
+            hsla(palette.box_main),
+            hsla(palette.box_toggle),
+            hsla(palette.blue_btn),
+        )
+    }
+
+    fn render_download_path_pill(
+        &self,
+        download_path: &str,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+        let folder_label = truncate_middle(download_path, 34);
+
+        h_flex_dir(cx)
+            .id("pl-path-pill")
+            .test_support()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(hsla(palette.box_toggle))
+            .bg(hsla(palette.box_main))
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(blue).text_color(fg).bg(blue.opacity(0.08)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pick_download_folder(cx);
+            }))
+            .child(Icon::new(AppIcon::Folder).size(px(15.)))
+            .child(div().text_xs().child(folder_label))
+    }
+
+    fn render_active_mode(
+        &self,
+        palette: ThemePalette,
+        reveal_batch: bool,
+        reveal_selective: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        match self.mode {
+            PlaylistMode::Batch => self
+                .render_batch_section(palette, reveal_batch, cx)
+                .into_any_element(),
+            PlaylistMode::Selective => self
+                .render_selective_section(palette, reveal_selective, window, cx)
+                .into_any_element(),
+        }
+    }
+}
+
+impl Render for PlaylistView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (palette, download_path, batch_label, selective_label) = {
+            let st = self.state.read(cx);
+            let tr = &st.translations;
+            (
+                active_palette_or(&st.config.theme, cx),
+                st.download_dir().to_string_lossy().into_owned(),
+                tr_or(tr, "batchPlaylist", "Batch (All)").to_string(),
+                tr_or(tr, "selectivePlaylist", "Selective (Pick Videos)").to_string(),
+            )
+        };
+
+        let auto_scroll = self.state.read(cx).config.auto_scroll_downloads;
+        let selective_list_active = self.mode == PlaylistMode::Selective
+            && !self.selective_is_fetching
+            && !self.selective_entries.is_empty();
+        let reveal_batch = std::mem::take(&mut self.pending_batch_reveal)
+            && auto_scroll
+            && self.batch_is_downloading;
+        let reveal_selective = self
+            .pending_selective_reveal
+            .take()
+            .filter(|_| selective_list_active && auto_scroll && self.selective_is_downloading);
+
         let root = div()
             .id("playlist-root")
             .size_full()
-            .bg(bg)
-            .text_color(fg)
+            .bg(hsla(palette.background))
+            .text_color(hsla(palette.text))
             .on_key_down(
                 cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                     if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
@@ -3091,46 +3311,21 @@ impl Render for PlaylistView {
                     .mx_auto()
                     .p_6()
                     .gap_4()
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .items_center()
-                            .justify_center()
-                            .flex_wrap()
-                            .gap_4()
-                            .child(toggle.render(mode_buttons, box_main, box_toggle, blue))
-                            .child(
-                                h_flex_dir(cx)
-                                    .id("pl-path-pill")
-                                    .test_support()
-                                    .px_4()
-                                    .py_2()
-                                    .gap_2()
-                                    .items_center()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(box_toggle)
-                                    .bg(box_main)
-                                    .text_color(muted)
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        s.border_color(blue).text_color(fg).bg(blue.opacity(0.08))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pick_download_folder(cx);
-                                    }))
-                                    .child(Icon::new(AppIcon::Folder).size(px(15.)))
-                                    .child(div().text_xs().child(folder_label)),
-                            ),
-                    )
-                    .child(match self.mode {
-                        PlaylistMode::Batch => {
-                            self.render_batch_section(palette, reveal_batch, cx).into_any_element()
-                        }
-                        PlaylistMode::Selective => self
-                            .render_selective_section(palette, reveal_selective, window, cx)
-                            .into_any_element(),
-                    }),
+                    .child(self.render_header(
+                        palette,
+                        &download_path,
+                        batch_label,
+                        selective_label,
+                        window,
+                        cx,
+                    ))
+                    .child(self.render_active_mode(
+                        palette,
+                        reveal_batch,
+                        reveal_selective,
+                        window,
+                        cx,
+                    )),
             );
 
         if selective_list_active {
