@@ -33,7 +33,7 @@ use ytdownloader_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 use crate::app_state::{AppState, h_flex_dir};
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
-use crate::themes::{active_palette_or, hsla};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Clone)]
 struct SelectOpt {
@@ -294,9 +294,13 @@ fn probe_gpu_encoders(
     available
 }
 
-fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
+fn tr_or(tr: &Translations, key: &str, fallback: &str) -> String {
     let val = tr.t(key);
-    if val == key { fallback } else { val }
+    if val == key {
+        fallback.to_string()
+    } else {
+        val.to_string()
+    }
 }
 
 fn white() -> Hsla {
@@ -734,6 +738,950 @@ impl CompressorView {
             ("qualityCustomDesc", "Choose exact CRF")
         }
     }
+
+    fn quality_presets(&self, cx: &App) -> [(QualityPresetKind, String, String); 6] {
+        let tr = &self.state.read(cx).translations;
+        [
+            (
+                QualityPresetKind::Small,
+                tr_or(tr, "qualitySmallFile", "Small File"),
+                tr_or(tr, "qualitySmallFileDesc", "Decent quality, smaller size"),
+            ),
+            (
+                QualityPresetKind::Balanced,
+                tr_or(tr, "qualityBalanced", "Balanced"),
+                tr_or(tr, "qualityBalancedDesc", "Recommended"),
+            ),
+            (
+                QualityPresetKind::High,
+                tr_or(tr, "qualityHigh", "High Quality"),
+                tr_or(tr, "qualityHighDesc", "Excellent detail, larger size"),
+            ),
+            (
+                QualityPresetKind::Custom,
+                tr_or(tr, "qualityCustom", "Custom"),
+                tr_or(tr, "qualityCustomDesc", "Choose exact CRF"),
+            ),
+            (
+                QualityPresetKind::TargetSize,
+                tr_or(tr, "qualityTargetSize", "Target Size"),
+                tr_or(tr, "qualityTargetSizeDesc", "Specify target MB"),
+            ),
+            (
+                QualityPresetKind::TargetPercent,
+                tr_or(tr, "qualityTargetPercent", "Target %"),
+                tr_or(tr, "qualityTargetPercentDesc", "Compress to % of size"),
+            ),
+        ]
+    }
+
+    fn render_file_controls(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let box_toggle = hsla(palette.box_toggle);
+        let blue = hsla(palette.blue_btn);
+        let drag_drop_label = tr_or(
+            &self.state.read(cx).translations,
+            "dragAndDropFiles",
+            "Drag and drop file(s)",
+        );
+        let choose_files_label =
+            tr_or(&self.state.read(cx).translations, "chooseFiles", "Choose File(s)");
+        let no_files_label =
+            tr_or(&self.state.read(cx).translations, "noFilesSelected", "No files selected");
+        let has_files = !self.files.is_empty();
+
+        v_flex()
+            .id("comp-drop-zone")
+            .w_full()
+            .p_7()
+            .gap_4()
+            .items_center()
+            .rounded(px(12.))
+            .border_2()
+            .border_color(fg.opacity(0.5))
+            .bg(box_toggle)
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                if this.is_compressing {
+                    return;
+                }
+                let dropped: Vec<SelectedFile> = paths
+                    .paths()
+                    .iter()
+                    .filter(|p| p.is_file())
+                    .map(|p| {
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        SelectedFile {
+                            path: p.clone(),
+                            name,
+                            size_bytes,
+                        }
+                    })
+                    .collect();
+                if !dropped.is_empty() {
+                    this.files = dropped;
+                    this.error_message = None;
+                    cx.notify();
+                }
+            }))
+            .child(div().text_xs().text_color(muted).child(drag_drop_label))
+            .child(
+                h_flex_dir(cx)
+                    .gap_2()
+                    .child(
+                        Button::new("comp-choose-files")
+                            .cursor_pointer()
+                            .custom(
+                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                    .color(blue)
+                                    .foreground(white())
+                                    .hover(blue.opacity(0.88))
+                                    .active(blue.opacity(0.76)),
+                            )
+                            .when(!self.is_compressing, |b| b.bg(blue))
+                            .with_size(Size::Medium)
+                            .icon(LucideIcon::Film)
+                            .label(choose_files_label)
+                            .when(self.is_compressing, |control| {
+                                control.disabled(true).cursor_default()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choose_files(cx);
+                            })),
+                    )
+                    .when(has_files, |row| {
+                        row.child(
+                            Button::new("comp-clear-files")
+                                .cursor_pointer()
+                                .outline()
+                                .with_size(Size::Medium)
+                                .icon(IconName::Close)
+                                .label("Clear")
+                                .when(self.is_compressing, |control| {
+                                    control.disabled(true).cursor_default()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.files.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(!has_files, |box_el| {
+                box_el.child(div().text_xs().text_color(muted).child(no_files_label))
+            })
+            .when(has_files, |box_el| {
+                box_el.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .children(self.files.iter().map(|f| {
+                            h_flex_dir(cx)
+                                .w_full()
+                                .justify_between()
+                                .px_3()
+                                .py_1p5()
+                                .rounded(px(6.))
+                                .bg(box_toggle)
+                                .text_xs()
+                                .child(div().truncate().child(f.name.clone()))
+                                .child(div().text_color(muted).child(format_bytes(f.size_bytes)))
+                        })),
+                )
+            })
+    }
+
+    fn render_quality_section(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let quality_label =
+            tr_or(&self.state.read(cx).translations, "videoQuality", "Video Quality");
+        let presets = self.quality_presets(cx);
+
+        v_flex()
+            .w_full()
+            .px_2()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_lg()
+                    .font_semibold()
+                    .child(quality_label),
+            )
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap_2p5()
+                    .children(presets.iter().take(5).cloned().enumerate().map(
+                        |(idx, (kind, label, desc))| {
+                            self.render_preset_card(idx, kind, &label, &desc, palette, cx)
+                        },
+                    )),
+            )
+            .child(self.render_target_percent_preset(&presets[5], palette, cx))
+            .when(self.quality_preset == QualityPresetKind::Custom, |card| {
+                card.child(self.render_custom_quality_controls(palette, cx))
+            })
+            .when(self.quality_preset == QualityPresetKind::TargetSize, |card| {
+                card.child(self.render_target_size_controls(palette, cx))
+            })
+            .when(self.quality_preset == QualityPresetKind::TargetPercent, |card| {
+                card.child(self.render_target_percent_controls(palette, cx))
+            })
+    }
+
+    fn render_preset_card(
+        &self,
+        idx: usize,
+        kind: QualityPresetKind,
+        label: &str,
+        desc: &str,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+        let border = hsla(palette.box_separation);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let active = self.quality_preset == kind;
+        let label = label.to_string();
+        let desc = desc.to_string();
+
+        v_flex()
+            .id(("comp-preset", idx))
+            .test_support()
+            .flex_1()
+            .min_w(px(140.))
+            .min_h(px(88.))
+            .overflow_hidden()
+            .p_4()
+            .gap_1()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if active { blue } else { border })
+            .bg(if active { box_toggle_on } else { box_toggle })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.quality_preset = kind;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id(("comp-preset-label", idx))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(if active { white() } else { fg })
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(("comp-preset-desc", idx))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(if active { white().opacity(0.85) } else { muted })
+                    .child(desc),
+            )
+    }
+
+    fn render_target_percent_preset(
+        &self,
+        preset: &(QualityPresetKind, String, String),
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let blue = hsla(palette.blue_btn);
+        let border = hsla(palette.box_separation);
+        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle_on = hsla(palette.box_toggle_on);
+        let (kind, label, desc) = preset;
+        let kind = *kind;
+        let active = self.quality_preset == kind;
+
+        v_flex()
+            .id("comp-preset-target-percent")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .min_h(px(72.))
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .gap_1()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if active { blue } else { border })
+            .bg(if active { box_toggle_on } else { box_toggle })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.quality_preset = kind;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("comp-preset-target-percent-label")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(if active { white() } else { fg })
+                    .child(label.clone()),
+            )
+            .child(
+                div()
+                    .id("comp-preset-target-percent-desc")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(if active { white().opacity(0.85) } else { muted })
+                    .child(desc.clone()),
+            )
+    }
+
+    fn render_custom_quality_controls(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let box_toggle = hsla(palette.box_toggle);
+        let (key, fallback) = Self::crf_description_key(self.crf_value);
+        let crf_desc = tr_or(&self.state.read(cx).translations, key, fallback);
+
+        v_flex()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(box_toggle)
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .justify_between()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(format!("CRF: {}", self.crf_value)),
+                    )
+                    .child(div().text_color(muted).child(crf_desc)),
+            )
+            .child(Slider::new(&self.crf_slider).cursor_pointer())
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("18 (Best)")
+                    .child("51 (Smallest)"),
+            )
+    }
+
+    fn render_target_size_controls(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = tr_or(
+            &self.state.read(cx).translations,
+            "targetSizeMB",
+            "Target Size (MB)",
+        );
+        target_input_controls(label, &self.target_size_input, palette, cx)
+    }
+
+    fn render_target_percent_controls(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = tr_or(
+            &self.state.read(cx).translations,
+            "targetPercentLabel",
+            "Target Percentage (%)",
+        );
+        target_input_controls(label, &self.target_percent_input, palette, cx)
+    }
+
+    fn render_advanced_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let adv_label =
+            tr_or(&self.state.read(cx).translations, "advancedSettings", "Advanced Settings");
+
+        v_flex()
+            .w_full()
+            .px_2()
+            .gap_3()
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("comp-adv-toggle")
+                            .cursor_pointer()
+                            .outline()
+                            .with_size(Size::Small)
+                            .icon(LucideIcon::SlidersHorizontal)
+                            .label(adv_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.advanced_open = !this.advanced_open;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                Collapsible::new()
+                    .motion_id("comp-adv-panel")
+                    .open(self.advanced_open)
+                    .w_full()
+                    .content(self.render_advanced_fields(cx)),
+            )
+    }
+
+    fn render_advanced_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fmt_label = tr_or(&self.state.read(cx).translations, "videoFormat", "Video format");
+        let enc_label = tr_or(&self.state.read(cx).translations, "videoEncoder", "Video Encoder");
+        let spd_label =
+            tr_or(&self.state.read(cx).translations, "compressionSpeed", "Compression Speed");
+        let aud_label = tr_or(&self.state.read(cx).translations, "audioFormat", "Audio Format");
+        let suffix_label = tr_or(&self.state.read(cx).translations, "outputSuffix", "Output suffix");
+
+        h_flex_dir(cx)
+            .w_full()
+            .flex_wrap()
+            .gap_3()
+            .child(select_field(&fmt_label, &self.format_select))
+            .child(select_field(&enc_label, &self.encoder_select))
+            .child(select_field(&spd_label, &self.speed_select))
+            .child(select_field(&aud_label, &self.audio_select))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .gap_1p5()
+                    .child(div().text_xs().font_semibold().child(suffix_label))
+                    .child(Input::new(&self.suffix_input)),
+            )
+    }
+
+    fn render_output_folder_row(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let box_toggle = hsla(palette.box_toggle);
+        let same_dir_label = tr_or(
+            &self.state.read(cx).translations,
+            "outputInSameFolder",
+            "Output in same folder",
+        );
+        let custom_dir_label = tr_or(
+            &self.state.read(cx).translations,
+            "selectCustomFolder",
+            "Select custom folder",
+        );
+        let custom_dir_display = self
+            .custom_output_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "No folder selected".to_string());
+
+        h_flex_dir(cx)
+            .w_full()
+            .p_4()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .rounded(px(10.))
+            .bg(box_toggle)
+            .child(div().text_xs().font_semibold().child(same_dir_label))
+            .when(!self.same_folder, |row| {
+                row.child(
+                    h_flex_dir(cx)
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("comp-pick-dir")
+                                .cursor_pointer()
+                                .outline()
+                                .with_size(Size::Small)
+                                .icon(IconName::FolderOpen)
+                                .label(custom_dir_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_custom_folder(cx);
+                                })),
+                        )
+                        .child(div().text_xs().text_color(muted).child(custom_dir_display)),
+                )
+            })
+            .child(
+                Switch::new("comp-same-dir")
+                    .cursor_pointer()
+                    .checked(self.same_folder)
+                    .on_click(cx.listener(|this, val: &bool, _, cx| {
+                        this.same_folder = *val;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_error_banner(
+        &self,
+        msg: &str,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let red = hsla(palette.red_btn);
+        let first_line = msg.lines().next().unwrap_or(msg).to_string();
+        let err_to_copy = msg.to_string();
+
+        v_flex()
+            .id("comp-err-banner")
+            .test_support()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(red)
+            .bg(red.opacity(0.1))
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(14.))
+                            .text_color(red)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(red)
+                            .child(first_line),
+                    )
+                    .child(self.render_error_banner_actions(&err_to_copy, cx)),
+            )
+            .child(
+                Collapsible::new()
+                    .motion_id("comp-err-details-panel")
+                    .open(self.show_error_details)
+                    .w_full()
+                    .content(
+                        div()
+                            .id("comp-error-details-text")
+                            .test_support()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_xs()
+                            .text_color(fg.opacity(0.75))
+                            .child(msg.to_string()),
+                    ),
+            )
+    }
+
+    fn render_error_banner_actions(
+        &self,
+        err_to_copy: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let copy_label = tr_or(&self.state.read(cx).translations, "copy", "Copy");
+        let copied_msg = tr_or(&self.state.read(cx).translations, "copiedText", "Copied!");
+        let err_to_copy = err_to_copy.to_string();
+
+        h_flex_dir(cx)
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("toggle-comp-err-details")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .child(
+                        h_flex_dir(cx)
+                            .items_center()
+                            .gap_1()
+                            .child("Error Details")
+                            .child(
+                                Icon::new(if self.show_error_details {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronLeft
+                                })
+                                .size(px(12.)),
+                            ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_error_details = !this.show_error_details;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("copy-comp-error")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(Icon::new(IconName::Copy).size(px(12.)))
+                    .label(copy_label)
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(err_to_copy.clone()));
+                        window.push_notification(
+                            Notification::success(copied_msg.clone())
+                                .placement(Anchor::BottomLeft),
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                Button::new("dismiss-comp-error")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(Icon::new(IconName::Close).size(px(12.)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.error_message = None;
+                        this.show_error_details = false;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_compression_actions(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let blue = hsla(palette.blue_btn);
+        let red = hsla(palette.red_btn);
+        let start_label =
+            tr_or(&self.state.read(cx).translations, "startCompression", "Start Compression");
+        let cancel_label = tr_or(&self.state.read(cx).translations, "cancel", "Cancel");
+
+        h_flex_dir(cx)
+            .w_full()
+            .justify_center()
+            .gap_3()
+            .child(
+                Button::new("comp-start-btn")
+                    .cursor_pointer()
+                    .custom(
+                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                            .color(blue)
+                            .foreground(white())
+                            .hover(blue.opacity(0.88))
+                            .active(blue.opacity(0.76)),
+                    )
+                    .when(!self.is_compressing && !self.files.is_empty(), |b| {
+                        b.bg(blue)
+                    })
+                    .with_size(Size::Medium)
+                    .icon(LucideIcon::Minimize2)
+                    .label(start_label)
+                    .when(self.is_compressing || self.files.is_empty(), |control| {
+                        control.disabled(true).cursor_default()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.start_compression(cx);
+                    })),
+            )
+            .when(self.is_compressing, |row| {
+                row.child(
+                    Button::new("comp-cancel-btn")
+                        .cursor_pointer()
+                        .custom(
+                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                .color(red)
+                                .foreground(white())
+                                .hover(red.opacity(0.88))
+                                .active(red.opacity(0.76)),
+                        )
+                        .bg(red)
+                        .with_size(Size::Medium)
+                        .label(cancel_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_compression(cx);
+                        })),
+                )
+            })
+    }
+
+    fn render_job_list(
+        &self,
+        palette: &ThemePalette,
+        reveal: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .max_w(px(980.))
+            .mx_auto()
+            .gap_2()
+            .when_some(reveal, |list, index| {
+                list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
+            })
+            .children(
+                self.jobs
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, job)| self.render_job_card(idx, job, palette, cx)),
+            )
+    }
+
+    fn render_job_card(
+        &self,
+        idx: usize,
+        job: &CompressionJobRow,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let box_main = hsla(palette.box_main);
+        let border = hsla(palette.box_separation);
+        let green = hsla(palette.green_btn);
+        let red = hsla(palette.red_btn);
+        let copy_label = tr_or(&self.state.read(cx).translations, "copy", "Copy");
+        let copied_msg = tr_or(&self.state.read(cx).translations, "copiedText", "Copied!");
+
+        let status_color = match &job.status {
+            CompressStatus::Completed(_) => green,
+            CompressStatus::Failed(_) | CompressStatus::Cancelled => red,
+            _ => muted,
+        };
+        let done_path = match &job.status {
+            CompressStatus::Completed(p) => Some(p.clone()),
+            _ => None,
+        };
+        let failed_msg = match &job.status {
+            CompressStatus::Failed(err) => Some(err.clone()),
+            _ => None,
+        };
+        let status_line = failed_msg.as_deref().map_or_else(
+            || job.status_text.clone(),
+            |err| err.lines().next().unwrap_or(err).to_string(),
+        );
+        let card_border = if failed_msg.is_some() {
+            red.opacity(0.65)
+        } else {
+            border
+        };
+        let show_details = job.show_error_details;
+        let filename = job.filename.clone();
+        let percent = job.percent;
+
+        v_flex()
+            .id(("comp-job-card", idx))
+            .test_support()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(card_border)
+            .bg(box_main)
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .child(filename),
+                            )
+                            .child(ProgressBar::new(("comp-job-prog", idx), percent))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(status_color)
+                                    .child(status_line),
+                            ),
+                    )
+                    .when_some(done_path, |row, p| {
+                        row.child(
+                            Button::new(("comp-open-out", idx))
+                                .cursor_pointer()
+                                .outline()
+                                .with_size(Size::Small)
+                                .icon(IconName::FolderOpen)
+                                .label("Open")
+                                .on_click(move |_, _, _| {
+                                    let _ = reveal_in_file_manager(&p);
+                                }),
+                        )
+                    })
+                    .when_some(failed_msg.clone(), |row, err| {
+                        row.child(self.render_job_failure_actions(
+                            idx,
+                            err,
+                            show_details,
+                            copy_label,
+                            copied_msg,
+                            cx,
+                        ))
+                    }),
+            )
+            .when_some(failed_msg, |card, err| {
+                card.child(
+                    Collapsible::new()
+                        .motion_id(("comp-job-err-panel", idx))
+                        .open(show_details)
+                        .w_full()
+                        .content(
+                            div()
+                                .id(("comp-job-err-details", idx))
+                                .test_support()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_xs()
+                                .text_color(fg.opacity(0.75))
+                                .child(err),
+                        ),
+                )
+            })
+    }
+
+    fn render_job_failure_actions(
+        &self,
+        idx: usize,
+        err: String,
+        show_details: bool,
+        copy_label: String,
+        copied_msg: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex_dir(cx)
+            .flex_shrink_0()
+            .items_center()
+            .gap_1p5()
+            .child(
+                Button::new(("comp-toggle-err", idx))
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::Small)
+                    .child(
+                        h_flex_dir(cx)
+                            .items_center()
+                            .gap_1()
+                            .child("Details")
+                            .child(
+                                Icon::new(if show_details {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronLeft
+                                })
+                                .size(px(12.)),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(j) = this.jobs.get_mut(idx) {
+                            j.show_error_details = !j.show_error_details;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                Button::new(("comp-copy-err", idx))
+                    .cursor_pointer()
+                    .outline()
+                    .with_size(Size::Small)
+                    .icon(IconName::Copy)
+                    .label(copy_label)
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(err.clone()));
+                        window.push_notification(
+                            Notification::success(copied_msg.clone())
+                                .placement(Anchor::BottomLeft),
+                            cx,
+                        );
+                    }),
+            )
+    }
+
+    fn render_compression_card(
+        &self,
+        palette: &ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let border = hsla(palette.box_separation);
+        let box_main = hsla(palette.box_main);
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .max_w(px(980.))
+            .mx_auto()
+            .p_5()
+            .gap_4()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(box_main)
+            .child(self.render_file_controls(palette, cx))
+            .child(self.render_quality_section(palette, cx))
+            .child(self.render_advanced_settings(cx))
+            .child(self.render_output_folder_row(palette, cx))
+            .when_some(self.error_message.as_ref(), |col, msg| {
+                col.child(self.render_error_banner(msg, palette, cx))
+            })
+            .child(self.render_compression_actions(palette, cx))
+    }
 }
 
 impl Render for CompressorView {
@@ -742,106 +1690,9 @@ impl Render for CompressorView {
             .pending_job_reveal
             .take()
             .filter(|_| self.is_compressing);
-        let (
-            palette,
-            drag_drop_label,
-            choose_files_label,
-            no_files_label,
-            quality_label,
-            adv_label,
-            fmt_label,
-            enc_label,
-            spd_label,
-            aud_label,
-            suffix_label,
-            same_dir_label,
-            custom_dir_label,
-            start_label,
-            cancel_label,
-            target_mb_label,
-            target_pct_label,
-            crf_desc,
-            copy_label,
-            copied_msg,
-            presets,
-        ) = {
-            let st = self.state.read(cx);
-            let palette = active_palette_or(&st.config.theme, cx);
-            let tr = &st.translations;
-            let (crf_desc_key, crf_desc_fallback) = Self::crf_description_key(self.crf_value);
-            (
-                palette,
-                tr_or(tr, "dragAndDropFiles", "Drag and drop file(s)").to_string(),
-                tr_or(tr, "chooseFiles", "Choose File(s)").to_string(),
-                tr_or(tr, "noFilesSelected", "No files selected").to_string(),
-                tr_or(tr, "videoQuality", "Video Quality").to_string(),
-                tr_or(tr, "advancedSettings", "Advanced Settings").to_string(),
-                tr_or(tr, "videoFormat", "Video format").to_string(),
-                tr_or(tr, "videoEncoder", "Video Encoder").to_string(),
-                tr_or(tr, "compressionSpeed", "Compression Speed").to_string(),
-                tr_or(tr, "audioFormat", "Audio Format").to_string(),
-                tr_or(tr, "outputSuffix", "Output suffix").to_string(),
-                tr_or(tr, "outputInSameFolder", "Output in same folder").to_string(),
-                tr_or(tr, "selectCustomFolder", "Select custom folder").to_string(),
-                tr_or(tr, "startCompression", "Start Compression").to_string(),
-                tr_or(tr, "cancel", "Cancel").to_string(),
-                tr_or(tr, "targetSizeMB", "Target Size (MB)").to_string(),
-                tr_or(tr, "targetPercentLabel", "Target Percentage (%)").to_string(),
-                tr_or(tr, crf_desc_key, crf_desc_fallback).to_string(),
-                tr_or(tr, "copy", "Copy").to_string(),
-                tr_or(tr, "copiedText", "Copied!").to_string(),
-                [
-                    (
-                        QualityPresetKind::Small,
-                        tr_or(tr, "qualitySmallFile", "Small File").to_string(),
-                        tr_or(tr, "qualitySmallFileDesc", "Decent quality, smaller size").to_string(),
-                    ),
-                    (
-                        QualityPresetKind::Balanced,
-                        tr_or(tr, "qualityBalanced", "Balanced").to_string(),
-                        tr_or(tr, "qualityBalancedDesc", "Recommended").to_string(),
-                    ),
-                    (
-                        QualityPresetKind::High,
-                        tr_or(tr, "qualityHigh", "High Quality").to_string(),
-                        tr_or(tr, "qualityHighDesc", "Excellent detail, larger size").to_string(),
-                    ),
-                    (
-                        QualityPresetKind::Custom,
-                        tr_or(tr, "qualityCustom", "Custom").to_string(),
-                        tr_or(tr, "qualityCustomDesc", "Choose exact CRF").to_string(),
-                    ),
-                    (
-                        QualityPresetKind::TargetSize,
-                        tr_or(tr, "qualityTargetSize", "Target Size").to_string(),
-                        tr_or(tr, "qualityTargetSizeDesc", "Specify target MB").to_string(),
-                    ),
-                    (
-                        QualityPresetKind::TargetPercent,
-                        tr_or(tr, "qualityTargetPercent", "Target %").to_string(),
-                        tr_or(tr, "qualityTargetPercentDesc", "Compress to % of size").to_string(),
-                    ),
-                ],
-            )
-        };
-
+        let palette = active_palette_or(&self.state.read(cx).config.theme, cx);
         let bg = hsla(palette.background);
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let box_toggle_on = hsla(palette.box_toggle_on);
-        let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
-        let green = hsla(palette.green_btn);
-        let red = hsla(palette.red_btn);
-
-        let files_summary = self.files.clone();
-        let custom_dir_display = self
-            .custom_output_dir
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "No folder selected".to_string());
 
         v_flex()
             .size_full()
@@ -852,747 +1703,9 @@ impl Render for CompressorView {
             .bg(bg)
             .text_color(fg)
             .min_w_0()
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(px(980.))
-                    .mx_auto()
-                    .p_5()
-                    .gap_4()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(box_main)
-                    .child(
-                        v_flex()
-                            .id("comp-drop-zone")
-                            .w_full()
-                            .p_7()
-                            .gap_4()
-                            .items_center()
-                            .rounded(px(12.))
-                            .border_2()
-                            .border_color(fg.opacity(0.5))
-                            .bg(box_toggle)
-                            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                                if this.is_compressing {
-                                    return;
-                                }
-                                let dropped: Vec<SelectedFile> = paths
-                                    .paths()
-                                    .iter()
-                                    .filter(|p| p.is_file())
-                                    .map(|p| {
-                                        let name = p
-                                            .file_name()
-                                            .and_then(|n| n.to_str())
-                                            .unwrap_or("file")
-                                            .to_string();
-                                        let size_bytes =
-                                            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                                        SelectedFile {
-                                            path: p.clone(),
-                                            name,
-                                            size_bytes,
-                                        }
-                                    })
-                                    .collect();
-                                if !dropped.is_empty() {
-                                    this.files = dropped;
-                                    this.error_message = None;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(drag_drop_label),
-                            )
-                            .child(
-                                h_flex_dir(cx)
-                                    .gap_2()
-                                    .child(
-                                        Button::new("comp-choose-files")
-                                            .cursor_pointer()
-                                            .custom(
-                                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                    .color(blue)
-                                                    .foreground(white())
-                                                    .hover(blue.opacity(0.88))
-                                                    .active(blue.opacity(0.76)),
-                                            )
-                                            .when(!self.is_compressing, |b| b.bg(blue))
-                                            .with_size(Size::Medium)
-                                            .icon(LucideIcon::Film)
-                                            .label(choose_files_label)
-                                            .when(self.is_compressing, |control| {
-                                                control.disabled(true).cursor_default()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.choose_files(cx);
-                                            })),
-                                    )
-                                    .when(!files_summary.is_empty(), |row| {
-                                        row.child(
-                                            Button::new("comp-clear-files")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Medium)
-                                                .icon(IconName::Close)
-                                                .label("Clear")
-                                                .when(self.is_compressing, |control| {
-                                                    control.disabled(true).cursor_default()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.files.clear();
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .when(files_summary.is_empty(), |box_el| {
-                                box_el.child(div().text_xs().text_color(muted).child(no_files_label))
-                            })
-                            .when(!files_summary.is_empty(), |box_el| {
-                                box_el.child(
-                                    v_flex()
-                                        .w_full()
-                                        .gap_1()
-                                        .children(files_summary.iter().map(|f| {
-                                            h_flex_dir(cx)
-                                                .w_full()
-                                                .justify_between()
-                                                .px_3()
-                                                .py_1p5()
-                                                .rounded(px(6.))
-                                                .bg(box_toggle)
-                                                .text_xs()
-                                                .child(div().truncate().child(f.name.clone()))
-                                                .child(
-                                                    div()
-                                                        .text_color(muted)
-                                                        .child(format_bytes(f.size_bytes)),
-                                                )
-                                        })),
-                                )
-                            })
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px_2()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .text_lg()
-                                    .font_semibold()
-                                    .child(quality_label),
-                            )
-                            .child(
-                                h_flex_dir(cx)
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .items_stretch()
-                                    .gap_2p5()
-                                    .children(presets.iter().take(5).cloned().enumerate().map(
-                                        |(idx, (kind, label, desc))| {
-                                            let active = self.quality_preset == kind;
-                                            v_flex()
-                                                .id(("comp-preset", idx))
-                                                .test_support()
-                                                .flex_1()
-                                                .min_w(px(140.))
-                                                .min_h(px(88.))
-                                                .overflow_hidden()
-                                                .p_4()
-                                                .gap_1()
-                                                .rounded(px(12.))
-                                                .border_1()
-                                                .border_color(if active { blue } else { border })
-                                                .bg(if active { box_toggle_on } else { box_toggle })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.quality_preset = kind;
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    div()
-                                                        .id(("comp-preset-label", idx))
-                                                        .test_support()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .whitespace_normal()
-                                                        .text_sm()
-                                                        .font_semibold()
-                                                        .text_color(if active { white() } else { fg })
-                                                        .child(label),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(("comp-preset-desc", idx))
-                                                        .test_support()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .whitespace_normal()
-                                                        .text_xs()
-                                                        .text_color(if active {
-                                                            white().opacity(0.85)
-                                                        } else {
-                                                            muted
-                                                        })
-                                                        .child(desc),
-                                                )
-                                        },
-                                    )),
-                            )
-                            .child({
-                                let (kind, label, desc) = presets[5].clone();
-                                let active = self.quality_preset == kind;
-                                v_flex()
-                                    .id("comp-preset-target-percent")
-                                    .test_support()
-                                    .w_full()
-                                    .min_w_0()
-                                    .min_h(px(72.))
-                                    .overflow_hidden()
-                                    .items_center()
-                                    .justify_center()
-                                    .p_3()
-                                    .gap_1()
-                                    .rounded(px(12.))
-                                    .border_1()
-                                    .border_color(if active { blue } else { border })
-                                    .bg(if active { box_toggle_on } else { box_toggle })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.quality_preset = kind;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .id("comp-preset-target-percent-label")
-                                            .test_support()
-                                            .w_full()
-                                            .min_w_0()
-                                            .text_center()
-                                            .whitespace_normal()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(if active { white() } else { fg })
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("comp-preset-target-percent-desc")
-                                            .test_support()
-                                            .w_full()
-                                            .min_w_0()
-                                            .text_center()
-                                            .whitespace_normal()
-                                            .text_xs()
-                                            .text_color(if active { white().opacity(0.85) } else { muted })
-                                            .child(desc),
-                                    )
-                            })
-                            .when(self.quality_preset == QualityPresetKind::Custom, |card| {
-                                card.child(
-                                    v_flex()
-                                        .w_full()
-                                        .p_3()
-                                        .gap_2()
-                                        .rounded(px(8.))
-                                        .bg(box_toggle)
-                                        .child(
-                                            h_flex_dir(cx)
-                                                .w_full()
-                                                .justify_between()
-                                                .text_xs()
-                                                .child(
-                                                    div()
-                                                        .font_semibold()
-                                                        .child(format!("CRF: {}", self.crf_value)),
-                                                )
-                                                .child(div().text_color(muted).child(crf_desc)),
-                                        )
-                                        .child(Slider::new(&self.crf_slider).cursor_pointer())
-                                        .child(
-                                            h_flex_dir(cx)
-                                                .w_full()
-                                                .justify_between()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child("18 (Best)")
-                                                .child("51 (Smallest)"),
-                                        ),
-                                )
-                            })
-                            .when(self.quality_preset == QualityPresetKind::TargetSize, |card| {
-                                card.child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .p_3()
-                                        .gap_3()
-                                        .items_center()
-                                        .rounded(px(8.))
-                                        .bg(box_toggle)
-                                        .child(div().text_xs().font_semibold().child(target_mb_label))
-                                        .child(div().w(px(140.)).child(Input::new(&self.target_size_input))),
-                                )
-                            })
-                            .when(self.quality_preset == QualityPresetKind::TargetPercent, |card| {
-                                card.child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .p_3()
-                                        .gap_3()
-                                        .items_center()
-                                        .rounded(px(8.))
-                                        .bg(box_toggle)
-                                        .child(div().text_xs().font_semibold().child(target_pct_label))
-                                        .child(div().w(px(140.)).child(Input::new(&self.target_percent_input))),
-                                )
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px_2()
-                            .gap_3()
-                            .child(
-                                h_flex_dir(cx)
-                                    .w_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        Button::new("comp-adv-toggle")
-                                            .cursor_pointer()
-                                            .outline()
-                                            .with_size(Size::Small)
-                                            .icon(LucideIcon::SlidersHorizontal)
-                                            .label(adv_label)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.advanced_open = !this.advanced_open;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                Collapsible::new()
-                                    .motion_id("comp-adv-panel")
-                                    .open(self.advanced_open)
-                                    .w_full()
-                                    .content(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .flex_wrap()
-                                            .gap_3()
-                                            .child(select_field(&fmt_label, &self.format_select))
-                                            .child(select_field(&enc_label, &self.encoder_select))
-                                            .child(select_field(&spd_label, &self.speed_select))
-                                            .child(select_field(&aud_label, &self.audio_select))
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w(px(220.))
-                                                    .gap_1p5()
-                                                    .child(div().text_xs().font_semibold().child(suffix_label))
-                                                    .child(Input::new(&self.suffix_input)),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .p_4()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .rounded(px(10.))
-                            .bg(box_toggle)
-                            .child(div().text_xs().font_semibold().child(same_dir_label))
-                            .when(!self.same_folder, |row| {
-                                row.child(
-                                    h_flex_dir(cx)
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("comp-pick-dir")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .with_size(Size::Small)
-                                                .icon(IconName::FolderOpen)
-                                                .label(custom_dir_label)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pick_custom_folder(cx);
-                                                })),
-                                        )
-                                        .child(div().text_xs().text_color(muted).child(custom_dir_display)),
-                                )
-                            })
-                            .child(
-                                Switch::new("comp-same-dir")
-                                    .cursor_pointer()
-                                    .checked(self.same_folder)
-                                    .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                        this.same_folder = *val;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when_some(self.error_message.as_ref(), |col, msg| {
-                        let first_line = msg.lines().next().unwrap_or(msg).to_string();
-                        let err_to_copy = msg.clone();
-                        let copied_msg = copied_msg.clone();
-                        col.child(
-                            v_flex()
-                                .id("comp-err-banner")
-                                .test_support()
-                                .w_full()
-                                .p_3()
-                                .gap_2()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(red)
-                                .bg(red.opacity(0.1))
-                                .child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            Icon::new(IconName::CircleAlert)
-                                                .size(px(14.))
-                                                .text_color(red)
-                                                .flex_shrink_0(),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(red)
-                                                .child(first_line),
-                                        )
-                                        .child(
-                                            h_flex_dir(cx)
-                                                .flex_shrink_0()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    Button::new("toggle-comp-err-details")
-                                                        .cursor_pointer()
-                                                        .ghost()
-                                                        .with_size(Size::XSmall)
-                                                        .child(
-                                                            h_flex_dir(cx)
-                                                                .items_center()
-                                                                .gap_1()
-                                                                .child("Error Details")
-                                                                .child(
-                                                                    Icon::new(
-                                                                        if self.show_error_details {
-                                                                            IconName::ChevronDown
-                                                                        } else {
-                                                                            IconName::ChevronLeft
-                                                                        },
-                                                                    )
-                                                                    .size(px(12.)),
-                                                                ),
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.show_error_details =
-                                                                !this.show_error_details;
-                                                            cx.notify();
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("copy-comp-error")
-                                                        .cursor_pointer()
-                                                        .ghost()
-                                                        .with_size(Size::XSmall)
-                                                        .icon(Icon::new(IconName::Copy).size(px(12.)))
-                                                        .label(copy_label.clone())
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    err_to_copy.clone(),
-                                                                ),
-                                                            );
-                                                            window.push_notification(
-                                                                Notification::success(
-                                                                    copied_msg.clone(),
-                                                                )
-                                                                .placement(Anchor::BottomLeft),
-                                                                cx,
-                                                            );
-                                                        }),
-                                                )
-                                                .child(
-                                                    Button::new("dismiss-comp-error")
-                                                        .cursor_pointer()
-                                                        .ghost()
-                                                        .with_size(Size::XSmall)
-                                                        .icon(Icon::new(IconName::Close).size(px(12.)))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.error_message = None;
-                                                            this.show_error_details = false;
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    Collapsible::new()
-                                        .motion_id("comp-err-details-panel")
-                                        .open(self.show_error_details)
-                                        .w_full()
-                                        .content(
-                                            div()
-                                                .id("comp-error-details-text")
-                                                .test_support()
-                                                .min_w_0()
-                                                .whitespace_normal()
-                                                .text_xs()
-                                                .text_color(fg.opacity(0.75))
-                                                .child(msg.clone()),
-                                        ),
-                                ),
-                        )
-                    })
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .justify_center()
-                            .gap_3()
-                            .child(
-                                Button::new("comp-start-btn")
-                                    .cursor_pointer()
-                                    .custom(
-                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                            .color(blue)
-                                            .foreground(white())
-                                            .hover(blue.opacity(0.88))
-                                            .active(blue.opacity(0.76)),
-                                    )
-                                    .when(!self.is_compressing && !self.files.is_empty(), |b| {
-                                        b.bg(blue)
-                                    })
-                                    .with_size(Size::Medium)
-                                    .icon(LucideIcon::Minimize2)
-                                    .label(start_label)
-                                    .when(self.is_compressing || self.files.is_empty(), |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_compression(cx);
-                                    })),
-                            )
-                            .when(self.is_compressing, |row| {
-                                row.child(
-                                    Button::new("comp-cancel-btn")
-                                        .cursor_pointer()
-                                        .custom(
-                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                .color(red)
-                                                .foreground(white())
-                                                .hover(red.opacity(0.88))
-                                                .active(red.opacity(0.76)),
-                                        )
-                                        .bg(red)
-                                        .with_size(Size::Medium)
-                                        .label(cancel_label)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_compression(cx);
-                                        })),
-                                )
-                            }),
-                    )
-            )
+            .child(self.render_compression_card(&palette, cx))
             .when(!self.jobs.is_empty(), |page| {
-                page.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .max_w(px(980.))
-                        .mx_auto()
-                        .gap_2()
-                        .when_some(job_to_reveal, |list, index| {
-                            list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
-                        })
-                        .children(self.jobs.iter().enumerate().map(|(idx, job)| {
-                            let status_color = match &job.status {
-                                CompressStatus::Completed(_) => green,
-                                CompressStatus::Failed(_) | CompressStatus::Cancelled => red,
-                                _ => muted,
-                            };
-                            let done_path = match &job.status {
-                                CompressStatus::Completed(p) => Some(p.clone()),
-                                _ => None,
-                            };
-                            let failed_msg = match &job.status {
-                                CompressStatus::Failed(err) => Some(err.clone()),
-                                _ => None,
-                            };
-                            let status_line = failed_msg.as_deref().map_or_else(
-                                || job.status_text.clone(),
-                                |err| err.lines().next().unwrap_or(err).to_string(),
-                            );
-                            let card_border = if failed_msg.is_some() {
-                                red.opacity(0.65)
-                            } else {
-                                border
-                            };
-                            let copy_label = copy_label.clone();
-                            let copied_msg = copied_msg.clone();
-                            let show_details = job.show_error_details;
-                            v_flex()
-                                .id(("comp-job-card", idx))
-                                .test_support()
-                                .w_full()
-                                .p_3()
-                                .gap_2()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(card_border)
-                                .bg(box_main)
-                                .child(
-                                    h_flex_dir(cx)
-                                        .w_full()
-                                        .gap_3()
-                                        .items_center()
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .child(job.filename.clone()),
-                                                )
-                                                .child(
-                                                    ProgressBar::new(
-                                                        ("comp-job-prog", idx),
-                                                        job.percent,
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(status_color)
-                                                        .child(status_line),
-                                                ),
-                                        )
-                                        .when_some(done_path, |row, p| {
-                                            row.child(
-                                                Button::new(("comp-open-out", idx))
-                                                    .cursor_pointer()
-                                                    .outline()
-                                                    .with_size(Size::Small)
-                                                    .icon(IconName::FolderOpen)
-                                                    .label("Open")
-                                                    .on_click(move |_, _, _| {
-                                                        let _ = reveal_in_file_manager(&p);
-                                                    }),
-                                            )
-                                        })
-                                        .when_some(failed_msg.clone(), |row, err| {
-                                            row.child(
-                                                h_flex_dir(cx)
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        Button::new(("comp-toggle-err", idx))
-                                                            .cursor_pointer()
-                                                            .ghost()
-                                                            .with_size(Size::Small)
-                                                            .child(
-                                                                h_flex_dir(cx)
-                                                                    .items_center()
-                                                                    .gap_1()
-                                                                    .child("Details")
-                                                                    .child(
-                                                                        Icon::new(
-                                                                            if show_details {
-                                                                                IconName::ChevronDown
-                                                                            } else {
-                                                                                IconName::ChevronLeft
-                                                                            },
-                                                                        )
-                                                                        .size(px(12.)),
-                                                                    ),
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    if let Some(j) =
-                                                                        this.jobs.get_mut(idx)
-                                                                    {
-                                                                        j.show_error_details =
-                                                                            !j.show_error_details;
-                                                                        cx.notify();
-                                                                    }
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        Button::new(("comp-copy-err", idx))
-                                                            .cursor_pointer()
-                                                            .outline()
-                                                            .with_size(Size::Small)
-                                                            .icon(IconName::Copy)
-                                                            .label(copy_label)
-                                                            .on_click(move |_, window, cx| {
-                                                                cx.write_to_clipboard(
-                                                                    ClipboardItem::new_string(
-                                                                        err.clone(),
-                                                                    ),
-                                                                );
-                                                                window.push_notification(
-                                                                    Notification::success(
-                                                                        copied_msg.clone(),
-                                                                    )
-                                                                    .placement(Anchor::BottomLeft),
-                                                                    cx,
-                                                                );
-                                                            }),
-                                                    ),
-                                            )
-                                        }),
-                                )
-                                .when_some(failed_msg, |card, err| {
-                                    card.child(
-                                        Collapsible::new()
-                                            .motion_id(("comp-job-err-panel", idx))
-                                            .open(show_details)
-                                            .w_full()
-                                            .content(
-                                                div()
-                                                    .id(("comp-job-err-details", idx))
-                                                    .test_support()
-                                                    .min_w_0()
-                                                    .whitespace_normal()
-                                                    .text_xs()
-                                                    .text_color(fg.opacity(0.75))
-                                                    .child(err),
-                                            ),
-                                    )
-                                })
-                        })),
-                )
+                page.child(self.render_job_list(&palette, job_to_reveal, cx))
             })
     }
 }
@@ -1604,6 +1717,23 @@ fn select_field(label: &str, select: &Entity<SelectState<Vec<SelectOpt>>>) -> im
         .gap_1p5()
         .child(div().text_xs().font_semibold().child(label.to_string()))
         .child(Select::new(select).cursor_pointer())
+}
+
+fn target_input_controls(
+    label: String,
+    input: &Entity<InputState>,
+    palette: &ThemePalette,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex_dir(cx)
+        .w_full()
+        .p_3()
+        .gap_3()
+        .items_center()
+        .rounded(px(8.))
+        .bg(hsla(palette.box_toggle))
+        .child(div().text_xs().font_semibold().child(label))
+        .child(div().w(px(140.)).child(Input::new(input)))
 }
 
 #[cfg(test)]
