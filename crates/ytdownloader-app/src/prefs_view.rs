@@ -16,11 +16,12 @@ use gpui_kit::component::select::{
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, Theme,
+    WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, ElementId, Entity,
-    FocusHandle, FontWeight, Hsla, Task,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,
+    Entity, FocusHandle, FontWeight, Hsla, Task,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
@@ -1493,87 +1494,27 @@ impl PrefsView {
     }
 }
 
+/// Snapshot of the detected dependency binaries used by the Dependencies tab.
+struct DependencyInfo {
+    yt_path: String,
+    yt_ver: String,
+    ff_path: String,
+    ff_ver: String,
+    fp_ver: String,
+    js_runtime: Option<String>,
+    js_ver: String,
+    has_ytdlp: bool,
+}
+
 impl Render for PrefsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (
-            cfg,
-            detected_proxy,
-            yt_path,
-            yt_ver,
-            ff_path,
-            ff_ver,
-            fp_ver,
-            js_runtime,
-            js_ver,
-            has_ytdlp,
-            tr,
-        ) = {
+        let (cfg, detected_proxy, tr) = {
             let st = self.state.read(cx);
-            let tr = st.translations.clone();
-            let not_found = tr.t_or("notFound", "Not found").to_string();
-            let checking_lbl = tr.t_or("checking", "Checking...").to_string();
-            let yt_path = st
-                .binaries
-                .yt_dlp
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| not_found.clone());
-            let yt_ver = if st.probing_binaries {
-                checking_lbl.clone()
-            } else {
-                st.ytdlp_version.clone().unwrap_or_else(|| not_found.clone())
-            };
-            let ff_path = st
-                .binaries
-                .ffmpeg
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| not_found.clone());
-            let ff_ver = if st.probing_binaries {
-                checking_lbl.clone()
-            } else {
-                st.ffmpeg_version.clone().unwrap_or_else(|| not_found.clone())
-            };
-            let fp_ver = if st.probing_binaries {
-                checking_lbl.clone()
-            } else {
-                st.ffprobe_version
-                    .clone()
-                    .unwrap_or_else(|| not_found.clone())
-            };
-            let js_runtime = st.binaries.js_runtime.clone();
-            let js_ver = if st.probing_binaries {
-                checking_lbl
-            } else {
-                st.js_runtime_version.clone().unwrap_or(not_found)
-            };
-            (
-                st.config.clone(),
-                st.proxy_url(),
-                yt_path,
-                yt_ver,
-                ff_path,
-                ff_ver,
-                fp_ver,
-                js_runtime,
-                js_ver,
-                st.binaries.yt_dlp.is_some(),
-                tr,
-            )
+            (st.config.clone(), st.proxy_url(), st.translations.clone())
         };
-
         let searching = !self.search_query.is_empty();
         let animate_tab = !searching && self.tab_anim_epoch != 0;
-        let inactive_fg = theme.muted_foreground;
-        let active_fg = theme.primary;
-        let border = theme.border;
-
-        let tab_general = PrefsTab::General.label(&tr);
-        let tab_media = PrefsTab::Media.label(&tr);
-        let tab_advanced = PrefsTab::Advanced.label(&tr);
-        let tab_deps = PrefsTab::Dependencies.label(&tr);
-        let learn_more_lbl = tr.t_or("learnMore", "Learn more").to_string();
 
         v_flex()
             .size_full()
@@ -1583,72 +1524,7 @@ impl Render for PrefsView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_start(cx)
-            // ── Header: search + tabs ──
-            .child(
-                v_flex()
-                    .w_full()
-                    .p_4()
-                    .pb_0()
-                    .gap_3()
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(rems(20.))
-                                    .min_w_0()
-                                    .child(
-                                        Input::new(&self.search_input)
-                                            .rounded_full()
-                                            .bg(theme.secondary)
-                                            .cleanable(true)
-                                            .prefix(IconName::Search),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .gap_1()
-                            .flex_wrap()
-                            .border_b_1()
-                            .border_color(border)
-                            .children(PrefsTab::ALL.map(|tab| {
-                                let is_active = !searching && self.active_tab == tab;
-                                div()
-                                    .id(SharedString::from(format!("prefs-tab-{}", tab.id())))
-                                    .test_support()
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .border_b_2()
-                                    .border_color(border.opacity(0.))
-                                    .text_base()
-                                    .font_medium()
-                                    .when(is_active, |d| {
-                                        d.border_color(active_fg)
-                                            .text_color(active_fg)
-                                            .font_semibold()
-                                    })
-                                    .when(!is_active, |d| {
-                                        d.text_color(inactive_fg).hover(|s| s.bg(theme.secondary))
-                                    })
-                                    .when(searching, |d| d.opacity(0.5))
-                                    .child(tab.label(&tr))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.active_tab != tab {
-                                            this.active_tab = tab;
-                                            this.tab_anim_epoch = this.tab_anim_epoch.wrapping_add(1);
-                                            cx.notify();
-                                        }
-                                    }))
-                            })),
-                    ),
-            )
-            // ── Scrollable content ──
+            .child(self.render_header(&theme, searching, &tr, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -1662,1401 +1538,31 @@ impl Render for PrefsView {
                             .pt_8()
                             .items_center()
                             .gap_5()
-                            .smooth_y_scrollbar()
-                            // ═══════════ General tab ═══════════
                             .when(self.show_tab(PrefsTab::General), |root| {
-                                let mut rows = Vec::new();
-
-                                let dl_label = tr.t_or("downloadLocation", "Download location");
-                                let dl_cur = tr.t_or(
-                                    "currentDownloadLocation",
-                                    "Current download location",
-                                );
-                                let dl_btn = tr.t_or(
-                                    "selectDownloadLocation",
-                                    "Select Download Location",
-                                );
-                                if self.matches_search(
-                                    "download location folder browse path",
-                                    dl_label,
-                                ) {
-                                    rows.push(
-                                        section_card(dl_label, cx)
-                                            .child(div().w_full().border_t_1().border_color(border))
-                                            .child(
-                                                setting_row(
-                                                    dl_cur.trim(),
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(theme.muted_foreground)
-                                                        .font_family("JetBrains Mono")
-                                                        .whitespace_normal()
-                                                        .child(cfg.download_path.clone()),
-                                                    Button::new("pref-pick-dir")
-                                                        .cursor_pointer()
-                                                        .success()
-                                                        .icon(IconName::FolderOpen)
-                                                        .label(dl_btn.to_string())
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.pick_download_folder(cx);
-                                                        })),
-                                                    cx,
-                                                ),
-                                            ),
-                                    );
-                                }
-
-                                let config_label = tr.t_or("configLocation", "Config file location");
-                                let open_config_label = tr.t_or("openConfigFile", "Open Config File");
-                                if self.matches_search(
-                                    "open config file folder directory settings path userData ytdownloader.json",
-                                    config_label,
-                                ) {
-                                    let path = config_file_path();
-                                    rows.push(
-                                        setting_row(
-                                            config_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(path.display().to_string()),
-                                            div().id("pref-open-config-file").test_support().child(
-                                                Button::new("pref-open-config-file-btn")
-                                                    .cursor_pointer()
-                                                    .outline()
-                                                    .with_size(Size::Small)
-                                                    .label(open_config_label.to_string())
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        let state = this.state.read(cx);
-                                                        let config = state.config.clone();
-                                                        let error_label = state.translations.t_or(
-                                                            "openConfigFileError",
-                                                            "Could not open the config file",
-                                                        ).to_string();
-                                                        let path = path.clone();
-                                                        let task = cx.background_executor().spawn(async move {
-                                                            config.ensure_file_at(&path)?;
-                                                            if let Err(open_err) = open::that_detached(&path) {
-                                                                ytdownloader_core::ytdlp::reveal_in_file_manager(&path)
-                                                                    .map_err(|_| open_err)?;
-                                                            }
-                                                            Ok::<(), std::io::Error>(())
-                                                        });
-                                                        cx.spawn_in(window, async move |_, cx| {
-                                                            if let Err(err) = task.await {
-                                                                let _ = cx.update(|window, cx| {
-                                                                    window.push_notification(
-                                                                        Notification::new()
-                                                                            .with_type(NotificationType::Error)
-                                                                            .title(error_label)
-                                                                            .message(err.to_string()),
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }).detach();
-                                                    })),
-                                            ),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let lang_label = tr.t_or("selectLanguage", "Select Language");
-                                if self.matches_search("language locale translation ui", lang_label)
-                                {
-                                    rows.push(
-                                        setting_row(
-                                            lang_label,
-                                            div(),
-                                            div().w(px(220.)).child(
-                                                Select::new(&self.locale_select)
-                                                    .accessibility_label(lang_label.to_string())
-                                                    .menu_width(rems(17.5))
-                                                    .menu_max_h(rems(17.))
-                                                    .cursor_pointer(),
-                                            ),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let theme_label = tr.t_or("theme", "Theme");
-                                if self.matches_search(
-                                    "theme color appearance dark light frappe onedark matrix github latte solarized gruvbox",
-                                    theme_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            theme_label,
-                                            div(),
-                                            div().w(px(220.)).child(Select::new(&self.theme_select).cursor_pointer()),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let zoom_label = tr.t_or("zoomLevel", "UI Zoom");
-                                let zoom_sub = tr.t_or(
-                                    "zoomLevelSubtitle",
-                                    "Adjust the interface scale",
-                                );
-                                if self.matches_search(
-                                    "zoom scale interface ui size font",
-                                    &format!("{zoom_label} {zoom_sub}"),
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            zoom_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(zoom_sub.to_string()),
-                                            div()
-                                                .id("pref-zoom-select")
-                                                .test_support()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.zoom_select).cursor_pointer()),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let md_label = tr.t_or(
-                                    "maxActiveDownloads",
-                                    "Maximum number of active downloads",
-                                );
-                                if self.matches_search(
-                                    "max concurrent downloads parallel queue workers active",
-                                    md_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            md_label,
-                                            div(),
-                                            div()
-                                                .w(px(120.))
-                                                .child(Input::new(&self.max_downloads_input)),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let cf_label = tr.t_or(
-                                    "concurrentFragments",
-                                    "Concurrent fragments (download acceleration)",
-                                );
-                                let cf_desc = tr.t_or(
-                                    "concurrentFragmentsSubtitle",
-                                    "Number of simultaneous connection streams per video (default: 1)",
-                                );
-                                if self.matches_search(
-                                    "concurrent fragments parallel dash hls streams",
-                                    &format!("{cf_label} {cf_desc}"),
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            cf_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(cf_desc.to_string()),
-                                            div()
-                                                .w(px(120.))
-                                                .child(Input::new(&self.fragments_input)),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let tray_label =
-                                    tr.t_or("closeAppToTray", "Close app to system tray");
-                                if self.matches_search("close system tray minimize", tray_label) {
-                                    rows.push(
-                                        setting_row(
-                                            tray_label,
-                                            div(),
-                                            div().id("pref-close-tray").test_support().child(
-                                                Switch::new("pref-close-tray-sw")
-                                                    .cursor_pointer()
-                                                    .checked(cfg.close_to_tray)
-                                                    .on_click(cx.listener(
-                                                        |this, checked: &bool, _, cx| {
-                                                            this.state.update(cx, |st, cx| {
-                                                                st.config.close_to_tray = *checked;
-                                                                st.save();
-                                                                cx.emit(AppStateEvent::SyncTray);
-                                                            });
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            ),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let auto_scroll_label =
-                                    tr.t_or("autoScrollDownloads", "Auto-scroll downloads");
-                                let auto_scroll_desc = tr.t_or(
-                                    "autoScrollSubtitle",
-                                    "Automatically scroll to follow items currently downloading",
-                                );
-                                if self.matches_search(
-                                    "auto scroll downloads list follow",
-                                    &format!("{auto_scroll_label} {auto_scroll_desc}"),
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            auto_scroll_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(auto_scroll_desc.to_string()),
-                                            div().id("pref-auto-scroll").test_support().child(
-                                                Switch::new("pref-auto-scroll-sw")
-                                                    .cursor_pointer()
-                                                    .checked(cfg.auto_scroll_downloads)
-                                                    .on_click(cx.listener(
-                                                        |this, checked: &bool, _, cx| {
-                                                            this.state.update(cx, |st, _| {
-                                                                st.config.auto_scroll_downloads =
-                                                                    *checked;
-                                                                st.save();
-                                                            });
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            ),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                let hk_label =
-                                    tr.t_or("globalHotkeyEnabled", "Enable global hotkey");
-                                let hk_desc = tr.t_or(
-                                    "globalHotkeyDesc",
-                                    "Brings the app to focus and pastes your clipboard URL",
-                                );
-                                if self.matches_search(
-                                    "global hotkey shortcut keyboard paste focus",
-                                    &format!("{hk_label} {hk_desc}"),
-                                ) {
-                                    let shortcut_label = tr.t_or("customizeHotkey", "Shortcut");
-                                    let rec_text = if self.recording_hotkey {
-                                        tr.t_or("hotkeyRecording", "Press keys...").to_string()
-                                    } else if cfg.global_hotkey_accelerator.is_empty() {
-                                        tr.t_or("hotkeyClickToRecord", "Click to record")
-                                            .to_string()
-                                    } else {
-                                        cfg.global_hotkey_accelerator.clone()
-                                    };
-                                    let rec_border = if self.recording_hotkey {
-                                        theme.primary
-                                    } else {
-                                        theme.border
-                                    };
-                                    rows.push(
-                                        v_flex()
-                                            .w_full()
-                                            .rounded(theme.radius_lg)
-                                            .gap_4()
-                                            .child(
-                                                setting_row(
-                                                    hk_label,
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(theme.muted_foreground)
-                                                        .whitespace_normal()
-                                                        .child(hk_desc.to_string()),
-                                                    div()
-                                                        .id("pref-global-hotkey")
-                                                        .test_support()
-                                                        .child(
-                                                            Switch::new("pref-global-hotkey-sw")
-                                                                .cursor_pointer()
-                                                                .checked(cfg.global_hotkey_enabled)
-                                                                .on_click(cx.listener(
-                                                                    |this, checked: &bool, _, cx| {
-                                                                        this.state.update(
-                                                                            cx,
-                                                                            |st, cx| {
-                                                                                st.config
-                                                                                    .global_hotkey_enabled =
-                                                                                    *checked;
-                                                                                st.save();
-                                                                                cx.emit(
-                                                                                    AppStateEvent::SyncHotkey,
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                        cx.notify();
-                                                                    },
-                                                                )),
-                                                        ),
-                                                    cx,
-                                                )
-                                                .p_0(),
-                                            )
-                                            .child(
-                                                setting_row(
-                                                    shortcut_label,
-                                                    div(),
-                                                    div()
-                                                        .id("pref-hotkey-recorder")
-                                                        .test_support()
-                                                        .track_focus(&self.hotkey_focus)
-                                                        .cursor_pointer()
-                                                        .px_3()
-                                                        .py_1p5()
-                                                        .min_w(px(150.))
-                                                        .rounded(theme.radius)
-                                                        .border_1()
-                                                        .border_color(rec_border)
-                                                        .text_sm()
-                                                        .font_medium()
-                                                        .text_center()
-                                                        .child(rec_text)
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.recording_hotkey = true;
-                                                                this.hotkey_focus
-                                                                    .focus(window, cx);
-                                                                this.state.update(cx, |_, cx| {
-                                                                    cx.emit(
-                                                                        AppStateEvent::SetHotkeyPaused(
-                                                                            true,
-                                                                        ),
-                                                                    );
-                                                                });
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .on_key_down(cx.listener(
-                                                            |this, ev: &KeyDownEvent, _, cx| {
-                                                                this.handle_hotkey_key_down(ev, cx);
-                                                            },
-                                                        )),
-                                                    cx,
-                                                )
-                                                .p_0()
-                                                .pt_3()
-                                                .rounded_none()
-                                                .border_t_1()
-                                                .border_color(theme.border.opacity(0.4)),
-                                            ),
-                                    );
-                                }
-
-                                // Updates sub-card inside General
-                                let updates_hdr = tr.t_or("updates", "Updates");
-                                let auto_upd_label =
-                                    tr.t_or("disableAutoUpdates", "Disable auto updates");
-                                let auto_upd_sub = tr.t_or(
-                                    "updatesSubtitle",
-                                    "Automatically check for updates on startup",
-                                );
-                                let upd_ch_label = tr.t_or("updateChannel", "Update channel");
-                                let upd_ch_sub = tr.t_or(
-                                    "updateChannelSubtitle",
-                                    "Choose between tested stable releases or early beta builds",
-                                );
-                                let check_upd_label =
-                                    tr.t_or("checkForUpdates", "Check for updates");
-
-                                let mut update_rows = Vec::new();
-                                if self.matches_search(
-                                    "updates auto disable startup",
-                                    &format!("{updates_hdr} {auto_upd_label} {auto_upd_sub}"),
-                                ) {
-                                    update_rows.push(
-                                        setting_row(
-                                            auto_upd_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(auto_upd_sub.to_string()),
-                                            div()
-                                                .id("pref-auto-update-disabled")
-                                                .test_support()
-                                                .child(
-                                                    Switch::new("pref-auto-update-disabled-sw")
-                                                        .cursor_pointer()
-                                                        .checked(!cfg.auto_update)
-                                                        .on_click(cx.listener(
-                                                            |this, checked: &bool, _, cx| {
-                                                                this.state.update(cx, |st, _| {
-                                                                    st.config.auto_update =
-                                                                        !*checked;
-                                                                    st.save();
-                                                                });
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                ),
-                                            cx,
-                                        )
-                                        .into_any_element(),
-                                    );
-                                }
-                                if self.matches_search(
-                                    "updates channel stable beta prerelease",
-                                    &format!("{updates_hdr} {upd_ch_label} {upd_ch_sub}"),
-                                ) {
-                                    update_rows.push(
-                                        setting_row(
-                                            upd_ch_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .whitespace_normal()
-                                                .child(upd_ch_sub.to_string()),
-                                            div()
-                                                .id("pref-update-channel")
-                                                .test_support()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.update_channel_select).cursor_pointer()),
-                                            cx,
-                                        )
-                                        .into_any_element(),
-                                    );
-                                }
-                                if self.matches_search(
-                                    "updates check version release",
-                                    &format!("{updates_hdr} {check_upd_label}"),
-                                ) {
-                                    update_rows.push(self.app_update_row(&tr, cx).into_any_element());
-                                }
-
-                                let mut out = root;
-                                if !rows.is_empty() {
-                                    let title = if searching { tab_general.as_str() } else { "" };
-                                    out = out.child(setting_cards(title, rows, cx));
-                                }
-                                if !update_rows.is_empty() {
-                                    out = out.child(
-                                        section_card(updates_hdr, cx).children(update_rows),
-                                    );
-                                }
-                                out
+                                self.render_general_tab(root, &cfg, &tr, &theme, cx)
                             })
-                            // ═══════════ Media tab ═══════════
                             .when(self.show_tab(PrefsTab::Media), |root| {
-                                let mut rows = Vec::new();
-
-                                let vq_label = tr.t_or(
-                                    "preferredVideoQuality",
-                                    "Preferred video quality",
-                                );
-                                if self.matches_search(
-                                    "preferred video quality resolution 144 240 360 480 720 1080 1440 4k 8k",
-                                    vq_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            vq_label,
-                                            div(),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.quality_select).cursor_pointer()),
-                                            cx,
-                                        ),
-                                    );
-                                }
-                                let vc_label =
-                                    tr.t_or("preferredVideoCodec", "Preferred video codec");
-                                if self.matches_search(
-                                    "preferred video codec h264 vp9 av1 mpeg avc",
-                                    vc_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            vc_label,
-                                            div(),
-                                            div().w(px(220.)).child(Select::new(&self.codec_select).cursor_pointer()),
-                                            cx,
-                                        ),
-                                    );
-                                }
-                                let af_label =
-                                    tr.t_or("preferredAudioFormat", "Preferred audio format");
-                                if self.matches_search(
-                                    "preferred audio format mp3 aac m4a opus wav alac flac",
-                                    af_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            af_label,
-                                            div(),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.audio_format_select).cursor_pointer()),
-                                            cx,
-                                        ),
-                                    );
-                                }
-                                let smf_label = tr.t_or(
-                                    "showMoreFormatOptions",
-                                    "Show more format options",
-                                );
-                                if self.matches_search(
-                                    "show more formats webm vp9 av1 bitrates",
-                                    smf_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            smf_label,
-                                            div(),
-                                            Switch::new("pref-show-more")
-                                                .cursor_pointer()
-                                                .checked(cfg.show_more_formats)
-                                                .on_click(cx.listener(
-                                                    |this, checked: &bool, _, cx| {
-                                                        this.state.update(cx, |st, _| {
-                                                            st.config.show_more_formats = *checked;
-                                                            st.save();
-                                                        });
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            cx,
-                                        ),
-                                    );
-                                }
-                                let et_label = tr.t_or("embedThumbnail", "Embed thumbnail");
-                                if self.matches_search(
-                                    "embed thumbnail cover art audio",
-                                    et_label,
-                                ) {
-                                    rows.push(
-                                        setting_row(
-                                            et_label,
-                                            div(),
-                                            Switch::new("pref-embed-thumb")
-                                                .cursor_pointer()
-                                                .checked(cfg.embed_thumbnail)
-                                                .on_click(cx.listener(
-                                                    |this, checked: &bool, _, cx| {
-                                                        this.state.update(cx, |st, _| {
-                                                            st.config.embed_thumbnail = *checked;
-                                                            st.save();
-                                                        });
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            cx,
-                                        ),
-                                    );
-                                }
-
-                                if rows.is_empty() {
-                                    root
-                                } else {
-                                    let title = if searching { tab_media.as_str() } else { "" };
-                                    root.child(setting_cards(title, rows, cx))
-                                }
+                                self.render_media_tab(root, &cfg, &tr, cx)
                             })
-                            // ═══════════ Advanced tab ═══════════
                             .when(self.show_tab(PrefsTab::Advanced), |root| {
-                                let mut out = root;
-
-                                // 1. Output Templates section (with Learn more + quick tags + presets + reset buttons)
-                                let ot_hdr = tr.t_or("outputTemplates", "Output templates.");
-                                let af_tmpl_label = tr.t_or(
-                                    "audioFilenameTemplate",
-                                    "Audio filename template",
-                                );
-                                let vf_label = tr.t_or(
-                                    "videoFilenameTemplate",
-                                    "Video filename template",
-                                );
-                                let pf_label = tr.t_or(
-                                    "playlistFilenameFormat",
-                                    "Filename template for playlists",
-                                );
-                                let pdir_label = tr.t_or(
-                                    "playlistFolderNameFormat",
-                                    "Folder name template for playlists",
-                                );
-                                let reset_lbl = tr.t_or("resetToDefault", "Reset to default");
-
-                                let ot_header_match = self.matches_search(
-                                    "output templates filename format tags presets",
-                                    ot_hdr,
-                                );
-                                let show_audio_tpl = ot_header_match
-                                    || self.matches_search(
-                                        "audio filename template output",
-                                        af_tmpl_label,
-                                    );
-                                let show_video_tpl = ot_header_match
-                                    || self.matches_search(
-                                        "video filename template output",
-                                        vf_label,
-                                    );
-                                let show_pl_file_tpl = ot_header_match
-                                    || self.matches_search(
-                                        "playlist filename template format",
-                                        pf_label,
-                                    );
-                                let show_pl_dir_tpl = ot_header_match
-                                    || self.matches_search(
-                                        "playlist folder template format subfolder",
-                                        pdir_label,
-                                    );
-
-                                if show_audio_tpl
-                                    || show_video_tpl
-                                    || show_pl_file_tpl
-                                    || show_pl_dir_tpl
-                                {
-                                    let title = if searching {
-                                        format!("{tab_advanced} — {ot_hdr}")
-                                    } else {
-                                        ot_hdr.to_string()
-                                    };
-                                    let mut card = section_card("", cx).child(
-                                        h_flex_dir(cx)
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(theme.foreground)
-                                                    .child(title),
-                                            )
-                                            .child(learn_more_button(
-                                                "learn-more-output-templates",
-                                                &learn_more_lbl,
-                                                URL_LEARN_MORE_OUTPUT_TEMPLATES,
-                                            )),
-                                    );
-
-                                    // Quick Insert Tags + Presets
-                                    let tags_lbl =
-                                        tr.t_or("clickTagToInsert", "Quick insert tags:");
-                                    let presets_lbl =
-                                        tr.t_or("presetTemplates", "Preset templates:");
-                                    card = card.child(
-                                        v_flex()
-                                            .w_full()
-                                            .p_3()
-                                            .gap_2()
-                                            .rounded(theme.radius)
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .child(
-                                                v_flex()
-                                                    .w_full()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        div()
-                                                            .text_sm()
-                                                            .font_medium()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(tags_lbl.to_string()),
-                                                    )
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .flex_wrap()
-                                                            .gap_1p5()
-                                                            .children(TEMPLATE_TAGS.iter().map(
-                                                                |&(tag, _hint)| {
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "tpl-tag-{tag}"
-                                                                            ),
-                                                                        ))
-                                                                        .test_support()
-                                                                        .cursor_pointer()
-                                                                        .px_2()
-                                                                        .py_0p5()
-                                                                        .rounded(theme.radius)
-                                                                        .border_1()
-                                                                        .border_color(theme.border)
-                                                                        .hover(|s| {
-                                                                            s.bg(theme.accent)
-                                                                                .text_color(white())
-                                                                        })
-                                                                        .text_sm()
-                                                                        .font_family(
-                                                                            "JetBrains Mono",
-                                                                        )
-                                                                        .child(tag)
-                                                                        .on_click(cx.listener(
-                                                                            move |this,
-                                                                                  _,
-                                                                                  window,
-                                                                                  cx| {
-                                                                                this.insert_template_tag(
-                                                                                    tag, window, cx,
-                                                                                );
-                                                                            },
-                                                                        ))
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .w_full()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        div()
-                                                            .text_sm()
-                                                            .font_medium()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(presets_lbl.to_string()),
-                                                    )
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .flex_wrap()
-                                                            .gap_1p5()
-                                                            .children(TEMPLATE_PRESETS.iter().map(
-                                                                |&(name, preset)| {
-                                                                    Button::new(SharedString::from(
-                                                                        format!(
-                                                                            "tpl-preset-{name}"
-                                                                        ),
-                                                                    ))
-                                                                    .cursor_pointer()
-                                                                    .outline()
-                                                                    .with_size(Size::XSmall)
-                                                                    .label(name)
-                                                                    .on_click(cx.listener(
-                                                                        move |this,
-                                                                              _,
-                                                                              window,
-                                                                              cx| {
-                                                                            this.apply_template_preset(
-                                                                                preset, window, cx,
-                                                                            );
-                                                                        },
-                                                                    ))
-                                                                },
-                                                            )),
-                                                    ),
-                                            ),
-                                    );
-
-                                    if show_audio_tpl {
-                                        card = card.child(template_row(
-                                            "audio-tpl",
-                                            af_tmpl_label,
-                                            &self.audio_filename_input,
-                                            reset_lbl,
-                                            TemplateField::Audio,
-                                            cx,
-                                        ));
-                                    }
-                                    if show_video_tpl {
-                                        card = card.child(template_row(
-                                            "video-tpl",
-                                            vf_label,
-                                            &self.video_filename_input,
-                                            reset_lbl,
-                                            TemplateField::Video,
-                                            cx,
-                                        ));
-                                    }
-                                    if show_pl_file_tpl {
-                                        card = card.child(template_row(
-                                            "playlist-file-tpl",
-                                            pf_label,
-                                            &self.playlist_filename_input,
-                                            reset_lbl,
-                                            TemplateField::PlaylistFile,
-                                            cx,
-                                        ));
-                                    }
-                                    if show_pl_dir_tpl {
-                                        card = card.child(template_row(
-                                            "playlist-dir-tpl",
-                                            pdir_label,
-                                            &self.playlist_folder_input,
-                                            reset_lbl,
-                                            TemplateField::PlaylistFolder,
-                                            cx,
-                                        ));
-                                    }
-
-                                    out = out.child(card);
-                                }
-
-                                // 2. Cookies section (with Learn more + browser + multi-block Netscape)
-                                let cookie_label =
-                                    tr.t_or("selectCookieSource", "Select cookies source");
-                                let cookie_desc = tr.t_or(
-                                    "cookiesWarning",
-                                    "This option lets you download restricted content. You will get errors if cookies are not there",
-                                );
-                                let browser_label = tr.t_or(
-                                    "selectBrowserForCookies",
-                                    "Select browser to use cookies from",
-                                );
-                                let netscape_label = tr.t_or(
-                                    "netscapeCookiesLabel",
-                                    "Netscape Formatted Cookies",
-                                );
-                                let show_cookie_src = self.matches_search(
-                                    "cookie source authenticate age restricted private browser netscape",
-                                    &format!("{cookie_label} {cookie_desc}"),
-                                );
-                                let show_browser = cfg.cookie_source == "browser"
-                                    && (show_cookie_src
-                                        || self.matches_search(
-                                            "browser cookies profile chrome firefox edge brave safari chromium",
-                                            browser_label,
-                                        ));
-                                let show_netscape = (cfg.cookie_source == "netscape"
-                                    || cfg.cookie_source == "file")
-                                    && (show_cookie_src
-                                        || self.matches_search(
-                                            "netscape cookies txt file paste domain block",
-                                            netscape_label,
-                                        ));
-
-                                if show_cookie_src || show_browser || show_netscape {
-                                    let mut card = section_card("", cx);
-                                    if show_cookie_src {
-                                        card = card.child(setting_row(
-                                            cookie_label,
-                                            h_flex_dir(cx)
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap_x_2()
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .text_sm()
-                                                        .text_color(theme.muted_foreground)
-                                                        .whitespace_normal()
-                                                        .child(cookie_desc.to_string()),
-                                                )
-                                                .child(learn_more_button(
-                                                    "learn-more-cookies",
-                                                    &learn_more_lbl,
-                                                    URL_LEARN_MORE_COOKIES,
-                                                )),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.cookie_source_select).cursor_pointer()),
-                                            cx,
-                                        ));
-                                    }
-                                    if show_browser {
-                                        card = card.child(setting_row(
-                                            browser_label,
-                                            div(),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.browser_select).cursor_pointer()),
-                                            cx,
-                                        ));
-                                    }
-                                    if show_netscape {
-                                        let add_lbl =
-                                            tr.t_or("addCookieBlock", "+ Add Cookie Block");
-                                        let remove_lbl =
-                                            tr.t_or("remove", "Remove").to_string();
-                                        let no_dom_lbl = tr
-                                            .t_or("noDomainDetected", "No domain detected")
-                                            .to_string();
-                                        let blocks_ui = self.cookie_blocks.iter().enumerate().map(
-                                            |(idx, block)| {
-                                                let content = block.input.read(cx).value();
-                                                let domains = extract_domains_from_netscape(&content);
-                                                let badge = if domains.is_empty() {
-                                                    no_dom_lbl.clone()
-                                                } else {
-                                                    domains.join(", ")
-                                                };
-                                                v_flex()
-                                                    .w_full()
-                                                    .p_3()
-                                                    .gap_2()
-                                                    .rounded(theme.radius)
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .w_full()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .text_sm()
-                                                                    .font_medium()
-                                                                    .text_color(
-                                                                        if domains.is_empty() {
-                                                                            theme.muted_foreground
-                                                                        } else {
-                                                                            theme.foreground
-                                                                        },
-                                                                    )
-                                                                    .whitespace_normal()
-                                                                    .child(badge),
-                                                            )
-                                                            .child(
-                                                                Button::new(SharedString::from(
-                                                                    format!(
-                                                                        "pref-rm-cookie-{idx}"
-                                                                    ),
-                                                                ))
-                                                                .cursor_pointer()
-                                                                .danger()
-                                                                .with_size(Size::XSmall)
-                                                                .label(remove_lbl.clone())
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, window, cx| {
-                                                                        this.remove_cookie_block(
-                                                                            idx, window, cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(110.))
-                                                            .child(Textarea::new(&block.input)),
-                                                    )
-                                            },
-                                        );
-
-                                        card = card.child(
-                                            v_flex()
-                                                .w_full()
-                                                .pt_2()
-                                                .gap_2()
-                                                .border_t_1()
-                                                .border_color(theme.border)
-                                                .child(
-                                                    h_flex_dir(cx)
-                                                        .w_full()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_2()
-                                                        .child(
-                                                            div()
-                                                                .text_base()
-                                                                .font_semibold()
-                                                                .text_color(theme.foreground)
-                                                                .child(netscape_label.to_string()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id("pref-add-cookie-block")
-                                                                .test_support()
-                                                                .child(
-                                                                    Button::new(
-                                                                        "pref-add-cookie-block-btn",
-                                                                    )
-                                                                    .cursor_pointer()
-                                                                    .outline()
-                                                                    .with_size(Size::Small)
-                                                                    .label(add_lbl.to_string())
-                                                                    .on_click(cx.listener(
-                                                                        |this, _, window, cx| {
-                                                                            this.add_cookie_block(
-                                                                                window, cx,
-                                                                            );
-                                                                        },
-                                                                    )),
-                                                                ),
-                                                        ),
-                                                )
-                                                .children(blocks_ui),
-                                        );
-                                    }
-                                    out = out.child(card);
-                                }
-
-                                // 3. Network Proxy section (Type + System status or Host/Port/User/Pass)
-                                let proxy_label = tr.t_or("networkProxy", "Network Proxy");
-                                let proxy_desc =
-                                    tr.t_or("networkProxyDesc", "Route downloads through a proxy server");
-                                let proxy_type_label = tr.t_or("proxyType", "Proxy Type");
-                                let proxy_type_desc =
-                                    tr.t_or("proxyTypeDesc", "HTTP or SOCKS5 proxy");
-                                let sys_lbl = tr.t_or("systemProxy", "System Proxy");
-                                let none_lbl =
-                                    tr.t_or("noSystemProxyDetected", "None (Direct connection)");
-
-                                if self.matches_search(
-                                    "proxy mode network system custom route socks5 http https host port username password",
-                                    &format!("{proxy_label} {proxy_desc} {proxy_type_label}"),
-                                ) {
-                                    let mut card = section_card(proxy_label, cx)
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(proxy_desc.to_string()),
-                                        )
-                                        .child(setting_row(
-                                            proxy_type_label,
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(proxy_type_desc.to_string()),
-                                            div()
-                                                .w(px(220.))
-                                                .child(Select::new(&self.proxy_mode_select).cursor_pointer()),
-                                            cx,
-                                        ));
-
-                                    if cfg.proxy_mode == "system" {
-                                        card = card.child(setting_row(
-                                            sys_lbl,
-                                            div(),
-                                            div()
-                                                .text_sm()
-                                                .font_family("JetBrains Mono")
-                                                .text_color(theme.muted_foreground)
-                                                .child(
-                                                    detected_proxy
-                                                        .as_deref()
-                                                        .unwrap_or(none_lbl)
-                                                        .to_string(),
-                                                ),
-                                            cx,
-                                        ));
-                                    } else if is_custom_proxy_mode(&cfg.proxy_mode) {
-                                        let host_lbl = tr.t_or("proxyHost", "Host").to_string();
-                                        let port_lbl = tr.t_or("proxyPort", "Port").to_string();
-                                        let user_lbl = tr
-                                            .t_or("proxyUsername", "Username (optional)")
-                                            .to_string();
-                                        let pass_lbl = tr
-                                            .t_or("proxyPassword", "Password (optional)")
-                                            .to_string();
-                                        card = card.child(
-                                            v_flex()
-                                                .id("pref-custom-proxy-fields")
-                                                .test_support()
-                                                .w_full()
-                                                .p_3()
-                                                .gap_2()
-                                                .child(
-                                                    h_flex_dir(cx)
-                                                        .w_full()
-                                                        .gap_3()
-                                                        .child(labeled_input(
-                                                            host_lbl,
-                                                            Input::new(&self.proxy_host_input),
-                                                            cx,
-                                                        ))
-                                                        .child(
-                                                            v_flex()
-                                                                .w(px(130.))
-                                                                .gap_1()
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .text_color(
-                                                                            theme.muted_foreground,
-                                                                        )
-                                                                        .child(port_lbl),
-                                                                )
-                                                                .child(Input::new(
-                                                                    &self.proxy_port_input,
-                                                                )),
-                                                        ),
-                                                )
-                                                .child(
-                                                    h_flex_dir(cx)
-                                                        .w_full()
-                                                        .gap_3()
-                                                        .child(labeled_input(
-                                                            user_lbl,
-                                                            Input::new(&self.proxy_user_input),
-                                                            cx,
-                                                        ))
-                                                        .child(labeled_input(
-                                                            pass_lbl,
-                                                            Input::new(&self.proxy_pass_input)
-                                                                .mask_toggle(),
-                                                            cx,
-                                                        )),
-                                                ),
-                                        );
-                                    }
-                                    out = out.child(card);
-                                }
-
-                                // 4. Custom yt-dlp options (with Learn more)
-                                let ca_label =
-                                    tr.t_or("customArgsTxt", "Set custom yt-dlp options.");
-                                if self.matches_search(
-                                    "custom yt-dlp args arguments sponsorblock options",
-                                    ca_label,
-                                ) {
-                                    out = out.child(
-                                        section_card("", cx).child(
-                                            v_flex()
-                                                .p_3()
-                                                .gap_2()
-                                                .child(
-                                                    h_flex_dir(cx)
-                                                        .w_full()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_2()
-                                                        .child(
-                                                            div()
-                                                                .text_base()
-                                                                .font_semibold()
-                                                                .text_color(theme.foreground)
-                                                                .child(ca_label.to_string()),
-                                                        )
-                                                        .child(learn_more_button(
-                                                            "learn-more-ytdlp-args",
-                                                            &learn_more_lbl,
-                                                            URL_LEARN_MORE_YTDLP_ARGS,
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("pref-custom-ytdlp-args")
-                                                        .test_support()
-                                                        .w_full()
-                                                        .child(Textarea::new(&self.custom_args_input)),
-                                                ),
-                                        ),
-                                    );
-                                }
-
-                                out
+                                self.render_advanced_tab(
+                                    root,
+                                    &cfg,
+                                    &tr,
+                                    &theme,
+                                    detected_proxy.as_deref(),
+                                    cx,
+                                )
                             })
-                            // ═══════════ Dependencies tab ═══════════
                             .when(self.show_tab(PrefsTab::Dependencies), |root| {
-                                let mut out = root;
-                                let path_lbl = tr.t_or("path", "Path:");
-                                let active_lbl = tr.t_or("active", "Active");
-                                let ytdlp_sub =
-                                    tr.t_or("ytdlpSubtitle", "Video & audio download engine");
-                                if self.matches_search(
-                                    "yt-dlp source channel nightly stable master version binary bundled system path update install download",
-                                    ytdlp_sub,
-                                ) {
-                                    let update_lbl = if self.updating_ytdlp {
-                                        tr.t_or("checking", "Checking...")
-                                    } else if has_ytdlp {
-                                        tr.t_or("update", "Update")
-                                    } else {
-                                        tr.t_or("download", "Download")
-                                    };
-                                    let mut card = section_card(if searching { &tab_deps } else { "" }, cx)
-                                        .p_6()
-                                        .child(dep_card_header(
-                                            Some("images/yt-dlp.png"),
-                                            "yt-dlp",
-                                            Some(&yt_ver),
-                                            ytdlp_sub,
-                                            cx,
-                                        ))
-                                        .child(dep_binary_source(
-                                            "ytdlp",
-                                            &cfg.ytdlp_source,
-                                            |cfg| &mut cfg.ytdlp_source,
-                                            &tr,
-                                            cx,
-                                        ));
-                                    if cfg.ytdlp_source != "system" {
-                                        card = card.child(
-                                            v_flex()
-                                                .gap_2()
-                                                .child(dep_label(tr.t_or("ytDlpChannel", "Channel"), cx))
-                                                .children(YTDLP_CHANNELS.iter().map(
-                                                    |&(id, lbl_k, lbl_fb, desc_k, desc_fb)| {
-                                                        dep_choice(
-                                                            tr.t_or(lbl_k, lbl_fb),
-                                                            tr.t_or(desc_k, desc_fb),
-                                                            (cfg.ytdlp_channel == id)
-                                                                .then_some(active_lbl),
-                                                            cx,
-                                                        )
-                                                        .id(SharedString::from(format!(
-                                                            "pref-ytdlp-channel-{id}"
-                                                        )))
-                                                        .test_support()
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.border_color(theme.primary))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.switch_ytdlp_channel(id, cx);
-                                                        }))
-                                                    },
-                                                )),
-                                        );
-                                    }
-                                    let status = self.ytdlp_update_status.as_ref().map(|(msg, is_err)| {
-                                        div()
-                                            .text_sm()
-                                            .text_color(if *is_err { theme.danger } else { theme.success })
-                                            .whitespace_normal()
-                                            .child(msg.clone())
-                                    });
-                                    out = out.child(
-                                        card.child(
-                                            h_flex_dir(cx)
-                                                .gap_2()
-                                                .flex_wrap()
-                                                .child(
-                                                    Button::new("pref-pick-ytdlp")
-                                                        .cursor_pointer()
-                                                        .outline()
-                                                        .with_size(Size::Small)
-                                                        .label(tr.t_or("locateBinary", "Browse for yt-dlp...").to_string())
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.pick_ytdlp_binary(cx);
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("pref-update-ytdlp")
-                                                        .cursor_pointer()
-                                                        .primary()
-                                                        .with_size(Size::Small)
-                                                        .label(update_lbl.to_string())
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.run_ytdlp_update(cx);
-                                                        })),
-                                                ),
-                                        )
-                                        .children(status)
-                                        .child(dep_footer(path_lbl, &yt_path, Some((
-                                            "pref-link-ytdlp-github", "yt-dlp/yt-dlp", URL_YTDLP_GITHUB,
-                                        )), cx)),
-                                    );
-                                }
-
-                                let ffmpeg_sub = tr.t_or(
-                                    "ffmpegSubtitle",
-                                    "Media converter, multiplexer & stream prober",
-                                );
-                                if self.matches_search(
-                                    "ffmpeg ffprobe source binary bundled system path media converter version",
-                                    ffmpeg_sub,
-                                ) {
-                                    out = out.child(
-                                        section_card("", cx)
-                                            .p_6()
-                                            .child(dep_card_header(
-                                                Some("images/ffmpeg.png"),
-                                                "ffmpeg & ffprobe",
-                                                None,
-                                                ffmpeg_sub,
-                                                cx,
-                                            ))
-                                            .child(dep_binary_source(
-                                                "ffmpeg",
-                                                &cfg.ffmpeg_source,
-                                                |cfg| &mut cfg.ffmpeg_source,
-                                                &tr,
-                                                cx,
-                                            ))
-                                            .child(
-                                                v_flex()
-                                                    .rounded(theme.radius_lg)
-                                                    .bg(theme.muted)
-                                                    .p_4()
-                                                    .gap_2()
-                                                    .children([
-                                                        (tr.t_or("ffmpegVersionLabel", "ffmpeg version"), &ff_ver),
-                                                        (tr.t_or("ffprobeVersionLabel", "ffprobe version"), &fp_ver),
-                                                    ].map(|(label, version)| {
-                                                        h_flex_dir(cx)
-                                                            .justify_between()
-                                                            .flex_wrap()
-                                                            .gap_x_4()
-                                                            .child(div().text_sm()
-                                                                .text_color(theme.muted_foreground)
-                                                                .child(label.to_string()))
-                                                            .child(div().min_w_0().text_sm()
-                                                                .font_family("JetBrains Mono")
-                                                                .font_semibold()
-                                                                .whitespace_normal()
-                                                                .child(version.clone()))
-                                                    })),
-                                            )
-                                            .child(dep_footer(path_lbl, &ff_path, Some((
-                                                "pref-link-ffmpeg-web", "ffmpeg.org", URL_FFMPEG_WEBSITE,
-                                            )), cx)),
-                                    );
-                                }
-
-                                let js_hdr = tr.t_or("jsRuntime", "JS Runtime");
-                                let js_sub = tr.t_or(
-                                    "jsRuntimeSubtitle",
-                                    "JavaScript execution environment for extractors",
-                                );
-                                if self.matches_search(
-                                    "js runtime node deno javascript extractor",
-                                    &format!("{js_hdr} {js_sub}"),
-                                ) {
-                                    let deno = js_runtime.as_deref().is_some_and(|s| s.starts_with("deno:"));
-                                    let runtime = if deno { "Deno" } else { "Node.js" };
-                                    let source = if js_runtime.is_none() {
-                                        tr.t_or("notFound", "Not found")
-                                    } else if deno {
-                                        runtime
-                                    } else {
-                                        tr.t_or("appBundledNode", "App bundled (Node.js)")
-                                    };
-                                    out = out.child(
-                                        section_card("", cx)
-                                            .p_6()
-                                            .id("pref-js-runtime-card")
-                                            .test_support()
-                                            .child(dep_card_header(None, js_hdr, Some(&js_ver), js_sub, cx))
-                                            .child(
-                                                v_flex()
-                                                    .gap_1()
-                                                    .child(dep_label(tr.t_or("dependencySource", "Source"), cx))
-                                                    .child(
-                                                        h_flex_dir(cx)
-                                                            .p_1()
-                                                            .bg(theme.muted)
-                                                            .rounded(theme.radius_lg)
-                                                            .child(
-                                                                div().w_full().py_2().text_center()
-                                                                    .rounded(theme.radius)
-                                                                    .border_1().border_color(theme.primary.opacity(0.65))
-                                                                    .bg(theme.primary.opacity(0.16))
-                                                                    .text_color(theme.foreground)
-                                                                    .font_semibold()
-                                                                    .child(source.to_string()),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(dep_choice(
-                                                runtime,
-                                                tr.t_or("builtinRuntimeDesc", "Built-in runtime environment"),
-                                                js_runtime.as_ref().map(|_| active_lbl),
-                                                cx,
-                                            ))
-                                            .children(js_runtime.as_deref().map(|path| {
-                                                dep_footer(path_lbl, path, None, cx)
-                                            })),
-                                    );
-                                }
-                                out
+                                self.render_dependencies_tab(root, &cfg, &tr, &theme, cx)
                             })
+                            .smooth_y_scrollbar()
                             .with_animation(
-                                ElementId::NamedInteger("prefs-tab-fade".into(), self.tab_anim_epoch),
+                                ElementId::NamedInteger(
+                                    "prefs-tab-fade".into(),
+                                    self.tab_anim_epoch,
+                                ),
                                 Animation::new(Duration::from_millis(180))
                                     .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                                 move |content, t| {
@@ -3065,6 +1571,1648 @@ impl Render for PrefsView {
                             ),
                     ),
             )
+    }
+}
+
+impl PrefsView {
+    // ── Header ──────────────────────────────────────────────────────────────
+
+    fn render_header(
+        &self,
+        theme: &Theme,
+        searching: bool,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let inactive_fg = theme.muted_foreground;
+        let active_fg = theme.primary;
+        let border = theme.border;
+
+        v_flex()
+            .w_full()
+            .p_4()
+            .pb_0()
+            .gap_3()
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(rems(20.))
+                            .min_w_0()
+                            .child(
+                                Input::new(&self.search_input)
+                                    .rounded_full()
+                                    .bg(theme.secondary)
+                                    .cleanable(true)
+                                    .prefix(IconName::Search),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex_dir(cx)
+                    .w_full()
+                    .gap_1()
+                    .flex_wrap()
+                    .border_b_1()
+                    .border_color(border)
+                    .children(PrefsTab::ALL.map(|tab| {
+                        let is_active = !searching && self.active_tab == tab;
+                        div()
+                            .id(SharedString::from(format!("prefs-tab-{}", tab.id())))
+                            .test_support()
+                            .cursor_pointer()
+                            .px_3()
+                            .py_2()
+                            .border_b_2()
+                            .border_color(border.opacity(0.))
+                            .text_base()
+                            .font_medium()
+                            .when(is_active, |d| {
+                                d.border_color(active_fg)
+                                    .text_color(active_fg)
+                                    .font_semibold()
+                            })
+                            .when(!is_active, |d| {
+                                d.text_color(inactive_fg).hover(|s| s.bg(theme.secondary))
+                            })
+                            .when(searching, |d| d.opacity(0.5))
+                            .child(tab.label(tr))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.active_tab != tab {
+                                    this.active_tab = tab;
+                                    this.tab_anim_epoch = this.tab_anim_epoch.wrapping_add(1);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+    }
+
+    // ── General tab ─────────────────────────────────────────────────────────
+
+    fn render_general_tab(
+        &self,
+        root: Div,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let searching = !self.search_query.is_empty();
+        let mut rows: Vec<Div> = Vec::new();
+
+        if let Some(row) = self.general_download_location_row(cfg, tr, theme, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_config_file_row(tr, theme, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_language_row(tr, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_theme_row(tr, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_zoom_row(tr, theme, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_max_downloads_row(tr, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_fragments_row(tr, theme, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_tray_row(cfg, tr, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_auto_scroll_row(cfg, tr, theme, cx) {
+            rows.push(row);
+        }
+        if let Some(row) = self.general_hotkey_row(cfg, tr, theme, cx) {
+            rows.push(row);
+        }
+
+        let mut out = root;
+        if !rows.is_empty() {
+            let title = if searching {
+                PrefsTab::General.label(tr)
+            } else {
+                String::new()
+            };
+            out = out.child(setting_cards(&title, rows, cx));
+        }
+        if let Some(card) = self.render_updates_card(cfg, tr, theme, cx) {
+            out = out.child(card);
+        }
+        out
+    }
+
+    fn general_download_location_row(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("downloadLocation", "Download location");
+        if !self.matches_search("download location folder browse path", label) {
+            return None;
+        }
+        let current = tr.t_or("currentDownloadLocation", "Current download location");
+        let button = tr.t_or("selectDownloadLocation", "Select Download Location");
+        Some(
+            section_card(label, cx)
+                .child(div().w_full().border_t_1().border_color(theme.border))
+                .child(setting_row(
+                    current.trim(),
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .font_family("JetBrains Mono")
+                        .whitespace_normal()
+                        .child(cfg.download_path.clone()),
+                    Button::new("pref-pick-dir")
+                        .cursor_pointer()
+                        .success()
+                        .icon(IconName::FolderOpen)
+                        .label(button.to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_download_folder(cx);
+                        })),
+                    cx,
+                )),
+        )
+    }
+
+    fn general_config_file_row(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("configLocation", "Config file location");
+        if !self.matches_search(
+            "open config file folder directory settings path userData ytdownloader.json",
+            label,
+        ) {
+            return None;
+        }
+        let open_label = tr.t_or("openConfigFile", "Open Config File");
+        let path = config_file_path();
+        let path_display = path.display().to_string();
+        Some(setting_row(
+            label,
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .whitespace_normal()
+                .child(path_display),
+            div().id("pref-open-config-file").test_support().child(
+                Button::new("pref-open-config-file-btn")
+                    .cursor_pointer()
+                    .outline()
+                    .with_size(Size::Small)
+                    .label(open_label.to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let state = this.state.read(cx);
+                        let config = state.config.clone();
+                        let error_label = state
+                            .translations
+                            .t_or("openConfigFileError", "Could not open the config file")
+                            .to_string();
+                        let path = path.clone();
+                        let task = cx.background_executor().spawn(async move {
+                            config.ensure_file_at(&path)?;
+                            if let Err(open_err) = open::that_detached(&path) {
+                                ytdownloader_core::ytdlp::reveal_in_file_manager(&path)
+                                    .map_err(|_| open_err)?;
+                            }
+                            Ok::<(), std::io::Error>(())
+                        });
+                        cx.spawn_in(window, async move |_, cx| {
+                            if let Err(err) = task.await {
+                                let _ = cx.update(|window, cx| {
+                                    window.push_notification(
+                                        Notification::new()
+                                            .with_type(NotificationType::Error)
+                                            .title(error_label)
+                                            .message(err.to_string()),
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .detach();
+                    })),
+            ),
+            cx,
+        ))
+    }
+
+    fn general_language_row(
+        &self,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("selectLanguage", "Select Language");
+        if !self.matches_search("language locale translation ui", label) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div(),
+            div().w(px(220.)).child(
+                Select::new(&self.locale_select)
+                    .accessibility_label(label.to_string())
+                    .menu_width(rems(17.5))
+                    .menu_max_h(rems(17.))
+                    .cursor_pointer(),
+            ),
+            cx,
+        ))
+    }
+
+    fn general_theme_row(
+        &self,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("theme", "Theme");
+        if !self.matches_search(
+            "theme color appearance dark light frappe onedark matrix github latte solarized gruvbox",
+            label,
+        ) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div(),
+            div()
+                .w(px(220.))
+                .child(Select::new(&self.theme_select).cursor_pointer()),
+            cx,
+        ))
+    }
+
+    fn general_zoom_row(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("zoomLevel", "UI Zoom");
+        let subtitle = tr.t_or("zoomLevelSubtitle", "Adjust the interface scale");
+        if !self.matches_search(
+            "zoom scale interface ui size font",
+            &format!("{label} {subtitle}"),
+        ) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(subtitle.to_string()),
+            div()
+                .id("pref-zoom-select")
+                .test_support()
+                .w(px(220.))
+                .child(Select::new(&self.zoom_select).cursor_pointer()),
+            cx,
+        ))
+    }
+
+    fn general_max_downloads_row(
+        &self,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or(
+            "maxActiveDownloads",
+            "Maximum number of active downloads",
+        );
+        if !self.matches_search(
+            "max concurrent downloads parallel queue workers active",
+            label,
+        ) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div(),
+            div()
+                .w(px(120.))
+                .child(Input::new(&self.max_downloads_input)),
+            cx,
+        ))
+    }
+
+    fn general_fragments_row(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or(
+            "concurrentFragments",
+            "Concurrent fragments (download acceleration)",
+        );
+        let subtitle = tr.t_or(
+            "concurrentFragmentsSubtitle",
+            "Number of simultaneous connection streams per video (default: 1)",
+        );
+        if !self.matches_search(
+            "concurrent fragments parallel dash hls streams",
+            &format!("{label} {subtitle}"),
+        ) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .whitespace_normal()
+                .child(subtitle.to_string()),
+            div()
+                .w(px(120.))
+                .child(Input::new(&self.fragments_input)),
+            cx,
+        ))
+    }
+
+    fn general_tray_row(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("closeAppToTray", "Close app to system tray");
+        if !self.matches_search("close system tray minimize", label) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div(),
+            div().id("pref-close-tray").test_support().child(
+                Switch::new("pref-close-tray-sw")
+                    .cursor_pointer()
+                    .checked(cfg.close_to_tray)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.state.update(cx, |st, cx| {
+                            st.config.close_to_tray = *checked;
+                            st.save();
+                            cx.emit(AppStateEvent::SyncTray);
+                        });
+                        cx.notify();
+                    })),
+            ),
+            cx,
+        ))
+    }
+
+    fn general_auto_scroll_row(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("autoScrollDownloads", "Auto-scroll downloads");
+        let subtitle = tr.t_or(
+            "autoScrollSubtitle",
+            "Automatically scroll to follow items currently downloading",
+        );
+        if !self.matches_search(
+            "auto scroll downloads list follow",
+            &format!("{label} {subtitle}"),
+        ) {
+            return None;
+        }
+        Some(setting_row(
+            label,
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .whitespace_normal()
+                .child(subtitle.to_string()),
+            div().id("pref-auto-scroll").test_support().child(
+                Switch::new("pref-auto-scroll-sw")
+                    .cursor_pointer()
+                    .checked(cfg.auto_scroll_downloads)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.state.update(cx, |st, _| {
+                            st.config.auto_scroll_downloads = *checked;
+                            st.save();
+                        });
+                        cx.notify();
+                    })),
+            ),
+            cx,
+        ))
+    }
+
+    fn general_hotkey_row(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("globalHotkeyEnabled", "Enable global hotkey");
+        let subtitle = tr.t_or(
+            "globalHotkeyDesc",
+            "Brings the app to focus and pastes your clipboard URL",
+        );
+        if !self.matches_search(
+            "global hotkey shortcut keyboard paste focus",
+            &format!("{label} {subtitle}"),
+        ) {
+            return None;
+        }
+        let shortcut_label = tr.t_or("customizeHotkey", "Shortcut");
+        let rec_text = if self.recording_hotkey {
+            tr.t_or("hotkeyRecording", "Press keys...").to_string()
+        } else if cfg.global_hotkey_accelerator.is_empty() {
+            tr.t_or("hotkeyClickToRecord", "Click to record")
+                .to_string()
+        } else {
+            cfg.global_hotkey_accelerator.clone()
+        };
+        let rec_border = if self.recording_hotkey {
+            theme.primary
+        } else {
+            theme.border
+        };
+        Some(
+            v_flex()
+                .w_full()
+                .rounded(theme.radius_lg)
+                .gap_4()
+                .child(
+                    setting_row(
+                        label,
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(subtitle.to_string()),
+                        div().id("pref-global-hotkey").test_support().child(
+                            Switch::new("pref-global-hotkey-sw")
+                                .cursor_pointer()
+                                .checked(cfg.global_hotkey_enabled)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.state.update(cx, |st, cx| {
+                                        st.config.global_hotkey_enabled = *checked;
+                                        st.save();
+                                        cx.emit(AppStateEvent::SyncHotkey);
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                        cx,
+                    )
+                    .p_0(),
+                )
+                .child(
+                    setting_row(
+                        shortcut_label,
+                        div(),
+                        div()
+                            .id("pref-hotkey-recorder")
+                            .test_support()
+                            .track_focus(&self.hotkey_focus)
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1p5()
+                            .min_w(px(150.))
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(rec_border)
+                            .text_sm()
+                            .font_medium()
+                            .text_center()
+                            .child(rec_text)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.recording_hotkey = true;
+                                this.hotkey_focus.focus(window, cx);
+                                this.state.update(cx, |_, cx| {
+                                    cx.emit(AppStateEvent::SetHotkeyPaused(true));
+                                });
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(
+                                |this, ev: &KeyDownEvent, _, cx| {
+                                    this.handle_hotkey_key_down(ev, cx);
+                                },
+                            )),
+                        cx,
+                    )
+                    .p_0()
+                    .pt_3()
+                    .rounded_none()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.4)),
+                ),
+        )
+    }
+
+    fn render_updates_card(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let header = tr.t_or("updates", "Updates");
+        let auto_update_label = tr.t_or("disableAutoUpdates", "Disable auto updates");
+        let auto_update_sub = tr.t_or(
+            "updatesSubtitle",
+            "Automatically check for updates on startup",
+        );
+        let channel_label = tr.t_or("updateChannel", "Update channel");
+        let channel_sub = tr.t_or(
+            "updateChannelSubtitle",
+            "Choose between tested stable releases or early beta builds",
+        );
+        let check_label = tr.t_or("checkForUpdates", "Check for updates");
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if self.matches_search(
+            "updates auto disable startup",
+            &format!("{header} {auto_update_label} {auto_update_sub}"),
+        ) {
+            rows.push(
+                setting_row(
+                    auto_update_label,
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(auto_update_sub.to_string()),
+                    div()
+                        .id("pref-auto-update-disabled")
+                        .test_support()
+                        .child(
+                            Switch::new("pref-auto-update-disabled-sw")
+                                .cursor_pointer()
+                                .checked(!cfg.auto_update)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.state.update(cx, |st, _| {
+                                        st.config.auto_update = !*checked;
+                                        st.save();
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if self.matches_search(
+            "updates channel stable beta prerelease",
+            &format!("{header} {channel_label} {channel_sub}"),
+        ) {
+            rows.push(
+                setting_row(
+                    channel_label,
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_normal()
+                        .child(channel_sub.to_string()),
+                    div()
+                        .id("pref-update-channel")
+                        .test_support()
+                        .w(px(220.))
+                        .child(Select::new(&self.update_channel_select).cursor_pointer()),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if self.matches_search(
+            "updates check version release",
+            &format!("{header} {check_label}"),
+        ) {
+            rows.push(self.app_update_row(tr, cx).into_any_element());
+        }
+
+        if rows.is_empty() {
+            None
+        } else {
+            Some(section_card(header, cx).children(rows))
+        }
+    }
+
+    // ── Media tab ───────────────────────────────────────────────────────────
+
+    fn render_media_tab(
+        &self,
+        root: Div,
+        cfg: &AppConfig,
+        tr: &Translations,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let searching = !self.search_query.is_empty();
+        let mut rows: Vec<Div> = Vec::new();
+
+        let quality_label = tr.t_or("preferredVideoQuality", "Preferred video quality");
+        if self.matches_search(
+            "preferred video quality resolution 144 240 360 480 720 1080 1440 4k 8k",
+            quality_label,
+        ) {
+            rows.push(setting_row(
+                quality_label,
+                div(),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.quality_select).cursor_pointer()),
+                cx,
+            ));
+        }
+
+        let codec_label = tr.t_or("preferredVideoCodec", "Preferred video codec");
+        if self.matches_search("preferred video codec h264 vp9 av1 mpeg avc", codec_label) {
+            rows.push(setting_row(
+                codec_label,
+                div(),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.codec_select).cursor_pointer()),
+                cx,
+            ));
+        }
+
+        let audio_label = tr.t_or("preferredAudioFormat", "Preferred audio format");
+        if self.matches_search(
+            "preferred audio format mp3 aac m4a opus wav alac flac",
+            audio_label,
+        ) {
+            rows.push(setting_row(
+                audio_label,
+                div(),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.audio_format_select).cursor_pointer()),
+                cx,
+            ));
+        }
+
+        let more_label = tr.t_or("showMoreFormatOptions", "Show more format options");
+        if self.matches_search("show more formats webm vp9 av1 bitrates", more_label) {
+            rows.push(setting_row(
+                more_label,
+                div(),
+                Switch::new("pref-show-more")
+                    .cursor_pointer()
+                    .checked(cfg.show_more_formats)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.state.update(cx, |st, _| {
+                            st.config.show_more_formats = *checked;
+                            st.save();
+                        });
+                        cx.notify();
+                    })),
+                cx,
+            ));
+        }
+
+        let thumb_label = tr.t_or("embedThumbnail", "Embed thumbnail");
+        if self.matches_search("embed thumbnail cover art audio", thumb_label) {
+            rows.push(setting_row(
+                thumb_label,
+                div(),
+                Switch::new("pref-embed-thumb")
+                    .cursor_pointer()
+                    .checked(cfg.embed_thumbnail)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.state.update(cx, |st, _| {
+                            st.config.embed_thumbnail = *checked;
+                            st.save();
+                        });
+                        cx.notify();
+                    })),
+                cx,
+            ));
+        }
+
+        if rows.is_empty() {
+            root
+        } else {
+            let title = if searching {
+                PrefsTab::Media.label(tr)
+            } else {
+                String::new()
+            };
+            root.child(setting_cards(&title, rows, cx))
+        }
+    }
+
+    // ── Advanced tab ────────────────────────────────────────────────────────
+
+    fn render_advanced_tab(
+        &self,
+        root: Div,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        detected_proxy: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut out = root;
+        if let Some(card) = self.render_output_templates_card(tr, theme, cx) {
+            out = out.child(card);
+        }
+        if let Some(card) = self.render_cookies_card(cfg, tr, theme, cx) {
+            out = out.child(card);
+        }
+        if let Some(card) = self.render_proxy_card(cfg, tr, theme, detected_proxy, cx) {
+            out = out.child(card);
+        }
+        if let Some(card) = self.render_custom_args_card(tr, theme, cx) {
+            out = out.child(card);
+        }
+        out
+    }
+
+    fn render_output_templates_card(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let searching = !self.search_query.is_empty();
+        let header = tr.t_or("outputTemplates", "Output templates.");
+        let audio_label = tr.t_or("audioFilenameTemplate", "Audio filename template");
+        let video_label = tr.t_or("videoFilenameTemplate", "Video filename template");
+        let playlist_file_label = tr.t_or(
+            "playlistFilenameFormat",
+            "Filename template for playlists",
+        );
+        let playlist_folder_label = tr.t_or(
+            "playlistFolderNameFormat",
+            "Folder name template for playlists",
+        );
+        let reset_label = tr.t_or("resetToDefault", "Reset to default");
+        let learn_more_label = tr.t_or("learnMore", "Learn more");
+
+        let header_match = self.matches_search(
+            "output templates filename format tags presets",
+            header,
+        );
+        let show_audio = header_match
+            || self.matches_search("audio filename template output", audio_label);
+        let show_video = header_match
+            || self.matches_search("video filename template output", video_label);
+        let show_playlist_file = header_match
+            || self.matches_search("playlist filename template format", playlist_file_label);
+        let show_playlist_folder = header_match
+            || self.matches_search(
+                "playlist folder template format subfolder",
+                playlist_folder_label,
+            );
+        if !(show_audio || show_video || show_playlist_file || show_playlist_folder) {
+            return None;
+        }
+
+        let title = if searching {
+            format!("{} — {header}", PrefsTab::Advanced.label(tr))
+        } else {
+            header.to_string()
+        };
+        let mut card = section_card("", cx).child(
+            h_flex_dir(cx)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(title),
+                )
+                .child(learn_more_button(
+                    "learn-more-output-templates",
+                    learn_more_label,
+                    URL_LEARN_MORE_OUTPUT_TEMPLATES,
+                )),
+        );
+
+        let tags_label = tr.t_or("clickTagToInsert", "Quick insert tags:");
+        let presets_label = tr.t_or("presetTemplates", "Preset templates:");
+        card = card.child(
+            v_flex()
+                .w_full()
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(theme.muted_foreground)
+                                .child(tags_label.to_string()),
+                        )
+                        .child(
+                            h_flex_dir(cx)
+                                .flex_wrap()
+                                .gap_1p5()
+                                .children(TEMPLATE_TAGS.iter().map(|&(tag, _hint)| {
+                                    div()
+                                        .id(SharedString::from(format!("tpl-tag-{tag}")))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(theme.radius)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .hover(|s| s.bg(theme.accent).text_color(white()))
+                                        .text_sm()
+                                        .font_family("JetBrains Mono")
+                                        .child(tag)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.insert_template_tag(tag, window, cx);
+                                        }))
+                                })),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(theme.muted_foreground)
+                                .child(presets_label.to_string()),
+                        )
+                        .child(
+                            h_flex_dir(cx)
+                                .flex_wrap()
+                                .gap_1p5()
+                                .children(TEMPLATE_PRESETS.iter().map(|&(name, preset)| {
+                                    Button::new(SharedString::from(format!("tpl-preset-{name}")))
+                                        .cursor_pointer()
+                                        .outline()
+                                        .with_size(Size::XSmall)
+                                        .label(name)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_template_preset(preset, window, cx);
+                                        }))
+                                })),
+                        ),
+                ),
+        );
+
+        if show_audio {
+            card = card.child(template_row(
+                "audio-tpl",
+                audio_label,
+                &self.audio_filename_input,
+                reset_label,
+                TemplateField::Audio,
+                cx,
+            ));
+        }
+        if show_video {
+            card = card.child(template_row(
+                "video-tpl",
+                video_label,
+                &self.video_filename_input,
+                reset_label,
+                TemplateField::Video,
+                cx,
+            ));
+        }
+        if show_playlist_file {
+            card = card.child(template_row(
+                "playlist-file-tpl",
+                playlist_file_label,
+                &self.playlist_filename_input,
+                reset_label,
+                TemplateField::PlaylistFile,
+                cx,
+            ));
+        }
+        if show_playlist_folder {
+            card = card.child(template_row(
+                "playlist-dir-tpl",
+                playlist_folder_label,
+                &self.playlist_folder_input,
+                reset_label,
+                TemplateField::PlaylistFolder,
+                cx,
+            ));
+        }
+
+        Some(card)
+    }
+
+    fn render_cookies_card(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let learn_more_label = tr.t_or("learnMore", "Learn more");
+        let cookie_label = tr.t_or("selectCookieSource", "Select cookies source");
+        let cookie_desc = tr.t_or(
+            "cookiesWarning",
+            "This option lets you download restricted content. You will get errors if cookies are not there",
+        );
+        let browser_label = tr.t_or(
+            "selectBrowserForCookies",
+            "Select browser to use cookies from",
+        );
+        let netscape_label = tr.t_or(
+            "netscapeCookiesLabel",
+            "Netscape Formatted Cookies",
+        );
+        let show_source = self.matches_search(
+            "cookie source authenticate age restricted private browser netscape",
+            &format!("{cookie_label} {cookie_desc}"),
+        );
+        let show_browser = cfg.cookie_source == "browser"
+            && (show_source
+                || self.matches_search(
+                    "browser cookies profile chrome firefox edge brave safari chromium",
+                    browser_label,
+                ));
+        let show_netscape = (cfg.cookie_source == "netscape" || cfg.cookie_source == "file")
+            && (show_source
+                || self.matches_search(
+                    "netscape cookies txt file paste domain block",
+                    netscape_label,
+                ));
+        if !(show_source || show_browser || show_netscape) {
+            return None;
+        }
+
+        let mut card = section_card("", cx);
+        if show_source {
+            card = card.child(setting_row(
+                cookie_label,
+                h_flex_dir(cx)
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(cookie_desc.to_string()),
+                    )
+                    .child(learn_more_button(
+                        "learn-more-cookies",
+                        learn_more_label,
+                        URL_LEARN_MORE_COOKIES,
+                    )),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.cookie_source_select).cursor_pointer()),
+                cx,
+            ));
+        }
+        if show_browser {
+            card = card.child(setting_row(
+                browser_label,
+                div(),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.browser_select).cursor_pointer()),
+                cx,
+            ));
+        }
+        if show_netscape {
+            let add_label = tr.t_or("addCookieBlock", "+ Add Cookie Block");
+            let remove_label = tr.t_or("remove", "Remove").to_string();
+            let no_domain_label = tr
+                .t_or("noDomainDetected", "No domain detected")
+                .to_string();
+            let blocks: Vec<Div> = self
+                .cookie_blocks
+                .iter()
+                .enumerate()
+                .map(|(index, block)| {
+                    let content = block.input.read(cx).value();
+                    let domains = extract_domains_from_netscape(&content);
+                    let badge = if domains.is_empty() {
+                        no_domain_label.clone()
+                    } else {
+                        domains.join(", ")
+                    };
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex_dir(cx)
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(if domains.is_empty() {
+                                            theme.muted_foreground
+                                        } else {
+                                            theme.foreground
+                                        })
+                                        .whitespace_normal()
+                                        .child(badge),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "pref-rm-cookie-{index}"
+                                    )))
+                                    .cursor_pointer()
+                                    .danger()
+                                    .with_size(Size::XSmall)
+                                    .label(remove_label.clone())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.remove_cookie_block(index, window, cx);
+                                    })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(110.))
+                                .child(Textarea::new(&block.input)),
+                        )
+                })
+                .collect();
+
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .pt_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(netscape_label.to_string()),
+                            )
+                            .child(
+                                div().id("pref-add-cookie-block").test_support().child(
+                                    Button::new("pref-add-cookie-block-btn")
+                                        .cursor_pointer()
+                                        .outline()
+                                        .with_size(Size::Small)
+                                        .label(add_label.to_string())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_cookie_block(window, cx);
+                                        })),
+                                ),
+                            ),
+                    )
+                    .children(blocks),
+            );
+        }
+        Some(card)
+    }
+
+    fn render_proxy_card(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        detected_proxy: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("networkProxy", "Network Proxy");
+        let desc = tr.t_or("networkProxyDesc", "Route downloads through a proxy server");
+        let type_label = tr.t_or("proxyType", "Proxy Type");
+        let type_desc = tr.t_or("proxyTypeDesc", "HTTP or SOCKS5 proxy");
+        let system_label = tr.t_or("systemProxy", "System Proxy");
+        let none_label = tr.t_or("noSystemProxyDetected", "None (Direct connection)");
+
+        if !self.matches_search(
+            "proxy mode network system custom route socks5 http https host port username password",
+            &format!("{label} {desc} {type_label}"),
+        ) {
+            return None;
+        }
+
+        let mut card = section_card(label, cx)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(desc.to_string()),
+            )
+            .child(setting_row(
+                type_label,
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(type_desc.to_string()),
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.proxy_mode_select).cursor_pointer()),
+                cx,
+            ));
+
+        if cfg.proxy_mode == "system" {
+            card = card.child(setting_row(
+                system_label,
+                div(),
+                div()
+                    .text_sm()
+                    .font_family("JetBrains Mono")
+                    .text_color(theme.muted_foreground)
+                    .child(detected_proxy.unwrap_or(none_label).to_string()),
+                cx,
+            ));
+        } else if is_custom_proxy_mode(&cfg.proxy_mode) {
+            let host_label = tr.t_or("proxyHost", "Host").to_string();
+            let port_label = tr.t_or("proxyPort", "Port").to_string();
+            let user_label = tr
+                .t_or("proxyUsername", "Username (optional)")
+                .to_string();
+            let pass_label = tr
+                .t_or("proxyPassword", "Password (optional)")
+                .to_string();
+            card = card.child(
+                v_flex()
+                    .id("pref-custom-proxy-fields")
+                    .test_support()
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .gap_3()
+                            .child(labeled_input(
+                                host_label,
+                                Input::new(&self.proxy_host_input),
+                                cx,
+                            ))
+                            .child(
+                                v_flex()
+                                    .w(px(130.))
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(port_label),
+                                    )
+                                    .child(Input::new(&self.proxy_port_input)),
+                            ),
+                    )
+                    .child(
+                        h_flex_dir(cx)
+                            .w_full()
+                            .gap_3()
+                            .child(labeled_input(
+                                user_label,
+                                Input::new(&self.proxy_user_input),
+                                cx,
+                            ))
+                            .child(labeled_input(
+                                pass_label,
+                                Input::new(&self.proxy_pass_input).mask_toggle(),
+                                cx,
+                            )),
+                    ),
+            );
+        }
+        Some(card)
+    }
+
+    fn render_custom_args_card(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let label = tr.t_or("customArgsTxt", "Set custom yt-dlp options.");
+        if !self.matches_search(
+            "custom yt-dlp args arguments sponsorblock options",
+            label,
+        ) {
+            return None;
+        }
+        let learn_more_label = tr.t_or("learnMore", "Learn more");
+        Some(section_card("", cx).child(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .child(
+                    h_flex_dir(cx)
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(label.to_string()),
+                        )
+                        .child(learn_more_button(
+                            "learn-more-ytdlp-args",
+                            learn_more_label,
+                            URL_LEARN_MORE_YTDLP_ARGS,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("pref-custom-ytdlp-args")
+                        .test_support()
+                        .w_full()
+                        .child(Textarea::new(&self.custom_args_input)),
+                ),
+        ))
+    }
+
+    // ── Dependencies tab ────────────────────────────────────────────────────
+
+    fn render_dependencies_tab(
+        &self,
+        root: Div,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let deps = self.dependency_info(cx);
+        let mut out = root;
+        if let Some(card) = self.render_ytdlp_card(cfg, tr, theme, &deps, cx) {
+            out = out.child(card);
+        }
+        if let Some(card) = self.render_ffmpeg_card(cfg, tr, theme, &deps, cx) {
+            out = out.child(card);
+        }
+        if let Some(card) = self.render_js_runtime_card(tr, theme, &deps, cx) {
+            out = out.child(card);
+        }
+        out
+    }
+
+    fn dependency_info(&self, cx: &App) -> DependencyInfo {
+        let st = self.state.read(cx);
+        let tr = &st.translations;
+        let not_found = tr.t_or("notFound", "Not found").to_string();
+        let checking = tr.t_or("checking", "Checking...").to_string();
+        let yt_path = st
+            .binaries
+            .yt_dlp
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| not_found.clone());
+        let yt_ver = if st.probing_binaries {
+            checking.clone()
+        } else {
+            st.ytdlp_version.clone().unwrap_or_else(|| not_found.clone())
+        };
+        let ff_path = st
+            .binaries
+            .ffmpeg
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| not_found.clone());
+        let ff_ver = if st.probing_binaries {
+            checking.clone()
+        } else {
+            st.ffmpeg_version.clone().unwrap_or_else(|| not_found.clone())
+        };
+        let fp_ver = if st.probing_binaries {
+            checking.clone()
+        } else {
+            st.ffprobe_version.clone().unwrap_or_else(|| not_found.clone())
+        };
+        let js_runtime = st.binaries.js_runtime.clone();
+        let js_ver = if st.probing_binaries {
+            checking
+        } else {
+            st.js_runtime_version.clone().unwrap_or(not_found)
+        };
+        DependencyInfo {
+            yt_path,
+            yt_ver,
+            ff_path,
+            ff_ver,
+            fp_ver,
+            js_runtime,
+            js_ver,
+            has_ytdlp: st.binaries.yt_dlp.is_some(),
+        }
+    }
+
+    fn render_ytdlp_card(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        deps: &DependencyInfo,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let searching = !self.search_query.is_empty();
+        let path_label = tr.t_or("path", "Path:");
+        let active_label = tr.t_or("active", "Active");
+        let subtitle = tr.t_or("ytdlpSubtitle", "Video & audio download engine");
+        if !self.matches_search(
+            "yt-dlp source channel nightly stable master version binary bundled system path update install download",
+            subtitle,
+        ) {
+            return None;
+        }
+        let update_label = if self.updating_ytdlp {
+            tr.t_or("checking", "Checking...")
+        } else if deps.has_ytdlp {
+            tr.t_or("update", "Update")
+        } else {
+            tr.t_or("download", "Download")
+        };
+        let title = if searching {
+            PrefsTab::Dependencies.label(tr)
+        } else {
+            String::new()
+        };
+        let mut card = section_card(&title, cx)
+            .p_6()
+            .child(dep_card_header(
+                Some("images/yt-dlp.png"),
+                "yt-dlp",
+                Some(&deps.yt_ver),
+                subtitle,
+                cx,
+            ))
+            .child(dep_binary_source(
+                "ytdlp",
+                &cfg.ytdlp_source,
+                |cfg| &mut cfg.ytdlp_source,
+                tr,
+                cx,
+            ));
+        if cfg.ytdlp_source != "system" {
+            card = card.child(
+                v_flex()
+                    .gap_2()
+                    .child(dep_label(tr.t_or("ytDlpChannel", "Channel"), cx))
+                    .children(YTDLP_CHANNELS.iter().map(
+                        |&(id, label_key, label_fallback, desc_key, desc_fallback)| {
+                            dep_choice(
+                                tr.t_or(label_key, label_fallback),
+                                tr.t_or(desc_key, desc_fallback),
+                                (cfg.ytdlp_channel == id).then_some(active_label),
+                                cx,
+                            )
+                            .id(SharedString::from(format!("pref-ytdlp-channel-{id}")))
+                            .test_support()
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(theme.primary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_ytdlp_channel(id, cx);
+                            }))
+                        },
+                    )),
+            );
+        }
+        let status = self.ytdlp_update_status.as_ref().map(|(msg, is_err)| {
+            div()
+                .text_sm()
+                .text_color(if *is_err { theme.danger } else { theme.success })
+                .whitespace_normal()
+                .child(msg.clone())
+        });
+        Some(
+            card.child(
+                h_flex_dir(cx)
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("pref-pick-ytdlp")
+                            .cursor_pointer()
+                            .outline()
+                            .with_size(Size::Small)
+                            .label(tr.t_or("locateBinary", "Browse for yt-dlp...").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_ytdlp_binary(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("pref-update-ytdlp")
+                            .cursor_pointer()
+                            .primary()
+                            .with_size(Size::Small)
+                            .label(update_label.to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_ytdlp_update(cx);
+                            })),
+                    ),
+            )
+            .children(status)
+            .child(dep_footer(
+                path_label,
+                &deps.yt_path,
+                Some(("pref-link-ytdlp-github", "yt-dlp/yt-dlp", URL_YTDLP_GITHUB)),
+                cx,
+            )),
+        )
+    }
+
+    fn render_ffmpeg_card(
+        &self,
+        cfg: &AppConfig,
+        tr: &Translations,
+        theme: &Theme,
+        deps: &DependencyInfo,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let path_label = tr.t_or("path", "Path:");
+        let subtitle = tr.t_or(
+            "ffmpegSubtitle",
+            "Media converter, multiplexer & stream prober",
+        );
+        if !self.matches_search(
+            "ffmpeg ffprobe source binary bundled system path media converter version",
+            subtitle,
+        ) {
+            return None;
+        }
+        Some(
+            section_card("", cx)
+                .p_6()
+                .child(dep_card_header(
+                    Some("images/ffmpeg.png"),
+                    "ffmpeg & ffprobe",
+                    None,
+                    subtitle,
+                    cx,
+                ))
+                .child(dep_binary_source(
+                    "ffmpeg",
+                    &cfg.ffmpeg_source,
+                    |cfg| &mut cfg.ffmpeg_source,
+                    tr,
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.muted)
+                        .p_4()
+                        .gap_2()
+                        .children(
+                            [
+                                (tr.t_or("ffmpegVersionLabel", "ffmpeg version"), &deps.ff_ver),
+                                (tr.t_or("ffprobeVersionLabel", "ffprobe version"), &deps.fp_ver),
+                            ]
+                            .map(|(label, version)| {
+                                h_flex_dir(cx)
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap_x_4()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(label.to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .font_family("JetBrains Mono")
+                                            .font_semibold()
+                                            .whitespace_normal()
+                                            .child(version.clone()),
+                                    )
+                            }),
+                        ),
+                )
+                .child(dep_footer(
+                    path_label,
+                    &deps.ff_path,
+                    Some(("pref-link-ffmpeg-web", "ffmpeg.org", URL_FFMPEG_WEBSITE)),
+                    cx,
+                )),
+        )
+    }
+
+    fn render_js_runtime_card(
+        &self,
+        tr: &Translations,
+        theme: &Theme,
+        deps: &DependencyInfo,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let header = tr.t_or("jsRuntime", "JS Runtime");
+        let subtitle = tr.t_or(
+            "jsRuntimeSubtitle",
+            "JavaScript execution environment for extractors",
+        );
+        if !self.matches_search(
+            "js runtime node deno javascript extractor",
+            &format!("{header} {subtitle}"),
+        ) {
+            return None;
+        }
+        let path_label = tr.t_or("path", "Path:");
+        let active_label = tr.t_or("active", "Active");
+        let deno = deps
+            .js_runtime
+            .as_deref()
+            .is_some_and(|s| s.starts_with("deno:"));
+        let runtime = if deno { "Deno" } else { "Node.js" };
+        let source = if deps.js_runtime.is_none() {
+            tr.t_or("notFound", "Not found")
+        } else if deno {
+            runtime
+        } else {
+            tr.t_or("appBundledNode", "App bundled (Node.js)")
+        };
+        Some(
+            section_card("", cx)
+                .p_6()
+                .id("pref-js-runtime-card")
+                .test_support()
+                .child(dep_card_header(
+                    None,
+                    header,
+                    Some(&deps.js_ver),
+                    subtitle,
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(dep_label(tr.t_or("dependencySource", "Source"), cx))
+                        .child(
+                            h_flex_dir(cx)
+                                .p_1()
+                                .bg(theme.muted)
+                                .rounded(theme.radius_lg)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .py_2()
+                                        .text_center()
+                                        .rounded(theme.radius)
+                                        .border_1()
+                                        .border_color(theme.primary.opacity(0.65))
+                                        .bg(theme.primary.opacity(0.16))
+                                        .text_color(theme.foreground)
+                                        .font_semibold()
+                                        .child(source.to_string()),
+                                ),
+                        ),
+                )
+                .child(dep_choice(
+                    runtime,
+                    tr.t_or("builtinRuntimeDesc", "Built-in runtime environment"),
+                    deps.js_runtime.as_ref().map(|_| active_label),
+                    cx,
+                ))
+                .children(
+                    deps.js_runtime
+                        .as_deref()
+                        .map(|path| dep_footer(path_label, path, None, cx)),
+                )
+                .into_any_element(),
+        )
     }
 }
 
