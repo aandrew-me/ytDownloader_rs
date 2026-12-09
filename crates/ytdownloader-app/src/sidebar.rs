@@ -6,13 +6,14 @@ use gpui_kit::{
 
 const COLLAPSED_WIDTH: f32 = 68.0;
 const EXPANDED_WIDTH: f32 = 280.0;
+const MATERIAL_EXPANDED_WIDTH: f32 = 240.0;
 const SECTION_PADDING: f32 = 12.0;
 const BORDER_WIDTH: f32 = 1.0;
-const FOOTER_WIDTH: f32 = EXPANDED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
 pub const COLLAPSED_INNER_WIDTH: f32 = COLLAPSED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
 
 pub fn app_sidebar(
     collapsed: bool,
+    material: bool,
     background: Hsla,
     border: Hsla,
     header: impl IntoElement,
@@ -22,6 +23,7 @@ pub fn app_sidebar(
     let expanded = if collapsed { 0.0 } else { 1.0 };
     Sidebar {
         expanded,
+        material,
         background,
         border,
         header: header.into_any_element(),
@@ -44,6 +46,7 @@ pub fn app_sidebar(
 #[derive(IntoElement)]
 struct Sidebar {
     expanded: f32,
+    material: bool,
     background: Hsla,
     border: Hsla,
     header: AnyElement,
@@ -54,14 +57,20 @@ struct Sidebar {
 
 impl RenderOnce for Sidebar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let width = COLLAPSED_WIDTH + (EXPANDED_WIDTH - COLLAPSED_WIDTH) * self.expanded;
+        let expanded_width = if self.material {
+            MATERIAL_EXPANDED_WIDTH
+        } else {
+            EXPANDED_WIDTH
+        };
+        let width = COLLAPSED_WIDTH + (expanded_width - COLLAPSED_WIDTH) * self.expanded;
+        let footer_width = expanded_width - 2.0 * SECTION_PADDING - BORDER_WIDTH;
         let footer = if self.expanded == 0.0 {
             self.theme_button
         } else {
             div()
-                .w(px(FOOTER_WIDTH * self.expanded))
+                .w(px(footer_width * self.expanded))
                 .overflow_hidden()
-                .child(div().w(px(FOOTER_WIDTH)).child(self.theme_picker))
+                .child(div().w(px(footer_width)).child(self.theme_picker))
                 .into_any_element()
         };
 
@@ -82,7 +91,7 @@ impl RenderOnce for Sidebar {
                     .w_full()
                     .px(px(SECTION_PADDING))
                     .pt(px(12.0))
-                    .pb(px(30.0))
+                    .pb(px(if self.material { 14.0 } else { 30.0 }))
                     .child(self.header),
             )
             .child(

@@ -2203,7 +2203,12 @@ impl HomeView {
         let auto_label = tr_or(&self.state.read(cx).translations, "auto", "Auto");
         let (auto_hover, on_auto_hover) = Self::top_bar_hover("auto-mode-btn", window, cx);
         let fg = hsla(palette.text);
-        let blue = hsla(palette.blue_btn);
+        let material = palette.backdrop.is_enabled();
+        let blue = if material {
+            cx.theme().ring
+        } else {
+            hsla(palette.blue_btn)
+        };
         let box_main = hsla(palette.box_main);
         let box_toggle = hsla(palette.box_toggle);
 
@@ -2212,7 +2217,7 @@ impl HomeView {
             .cursor_pointer()
             .px(px(14.))
             .py(px(7.))
-            .rounded(px(10.))
+            .rounded(if material { cx.theme().radius } else { px(10.) })
             .border_1()
             .border_color(if auto_on {
                 blue
@@ -2255,7 +2260,12 @@ impl HomeView {
     ) -> impl IntoElement {
         let dir_label = truncate_middle(&self.state.read(cx).download_dir().to_string_lossy(), 34);
         let fg = hsla(palette.text);
-        let blue = hsla(palette.blue_btn);
+        let material = palette.backdrop.is_enabled();
+        let blue = if material {
+            cx.theme().ring
+        } else {
+            hsla(palette.blue_btn)
+        };
         let border = hsla(palette.box_separation);
 
         div()
@@ -2263,7 +2273,7 @@ impl HomeView {
             .cursor_pointer()
             .px(px(16.))
             .py(px(7.))
-            .rounded(px(20.))
+            .rounded(if material { cx.theme().radius } else { px(20.) })
             .border_1()
             .border_color(border)
             .bg(hsla(palette.box_main))
@@ -2285,13 +2295,14 @@ impl HomeView {
     fn render_paste_button(
         &self,
         label: String,
+        material: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let disabled = self.is_fetching;
         let pressed = self.paste_mouse_down || self.paste_key_until.is_some();
         let hovered = self.paste_hovered && !disabled;
-        let lift = if hovered && !pressed { -2. } else { 0. };
+        let lift = if !material && hovered && !pressed { -2. } else { 0. };
         let motion = transition(
             "paste-url-motion",
             MotionTransform {
@@ -2337,6 +2348,15 @@ impl HomeView {
             }
         };
 
+        let theme = cx.theme();
+        let focus = theme.ring;
+        let accent = if pressed {
+            theme.button_primary_active
+        } else if hovered {
+            theme.button_primary_hover
+        } else {
+            theme.button_primary
+        };
         // Move the face inside the hit area so the lift cannot toggle its own hover.
         let face = h_flex()
             .id("paste-url-face")
@@ -2346,24 +2366,38 @@ impl HomeView {
             .opacity(motion.opacity)
             .px_6()
             .py_2()
-            .rounded(px(16.))
-            .when(shadow_strength > 0., |face| face.shadow(vec![shadow]))
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(hsla(green_top), 0.),
-                linear_color_stop(hsla(0x059669), 1.),
-            ))
-            .font_family("Ubuntu")
+            .rounded(if material { theme.radius } else { px(16.) })
+            .when(material, |face| face.bg(accent))
+            .when(!material, |face| {
+                face.when(shadow_strength > 0., |face| face.shadow(vec![shadow]))
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(hsla(green_top), 0.),
+                        linear_color_stop(hsla(0x059669), 1.),
+                    ))
+                    .font_family("Ubuntu")
+            })
             .justify_center()
             .gap_3()
             .text_base()
             .font_semibold()
             .text_color(hsla(0xffffff))
             .child(label.clone())
-            .child(h_flex().gap_1().child(keycap("Ctrl")).child(keycap("V")));
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(keycap("Ctrl", material))
+                    .child(keycap("V", material)),
+            );
 
         BaseButton::new("paste-url-hero")
             .accessibility_label(label)
+            .when(material, |button| {
+                button.rounded(theme.radius)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(move |style| style.border_color(focus))
+            })
             .line_height(window.text_style().line_height)
             .disabled(disabled)
             .when(!disabled, |button| button.cursor_pointer())
@@ -2405,7 +2439,7 @@ impl HomeView {
         let paste_button = (self.mode == HomeMode::Single).then(|| {
             let tr = &self.state.read(cx).translations;
             let label = tr_or(tr, "pasteText", "Click to paste video link from clipboard");
-            self.render_paste_button(label, window, cx)
+            self.render_paste_button(label, palette.backdrop.is_enabled(), window, cx)
         });
         let show_preset_bar =
             self.mode == HomeMode::Multiple || self.state.read(cx).config.auto_download_on_paste;
@@ -2463,14 +2497,18 @@ impl HomeView {
         } else {
             Button::new("start-batch-btn")
                 .cursor_pointer()
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(green)
-                        .foreground(gpui_kit::white())
-                        .hover(green.opacity(0.9))
-                        .active(green_bottom),
-                )
-                .bg(green)
+                .when(palette.backdrop.is_enabled(), |button| button.primary())
+                .when(!palette.backdrop.is_enabled(), |button| {
+                    button
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(green)
+                                .foreground(gpui_kit::white())
+                                .hover(green.opacity(0.9))
+                                .active(green_bottom),
+                        )
+                        .bg(green)
+                })
                 .icon(IconName::ArrowDown)
                 .label(tr_or(tr, "download", "Download"))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3876,7 +3914,8 @@ impl HomeView {
         let tr = &self.state.read(cx).translations;
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
+        let material = palette.backdrop.is_enabled();
+        let icon = if material { muted } else { hsla(palette.blue_btn) };
 
         v_flex()
             .id("home-empty-state")
@@ -3885,11 +3924,13 @@ impl HomeView {
             .justify_center()
             .gap_3()
             .text_center()
-            .opacity(0.45)
+            .when(!material, |empty| empty.opacity(0.45))
             .child(
                 div()
-                    .text_color(blue)
-                    .child(Icon::new(AppIcon::DownloadCloud).size(px(48.))),
+                    .text_color(icon)
+                    .child(
+                        Icon::new(AppIcon::DownloadCloud).size(px(if material { 32. } else { 48. })),
+                    ),
             )
             .child(div().text_lg().font_semibold().text_color(fg).child(tr_or(
                 tr,
@@ -4510,7 +4551,6 @@ impl Render for HomeView {
         div()
             .id("home-root")
             .size_full()
-            .bg(hsla(palette.background))
             .text_color(hsla(palette.text))
             .smooth_y_scrollbar()
             .with_auto_scroll(&self.scroll_handle, auto_scroll)
@@ -4868,15 +4908,20 @@ where
         )
 }
 
-fn keycap(label: &str) -> impl IntoElement {
+fn keycap(label: &str, material: bool) -> impl IntoElement {
     div()
         .px_2()
         .py_0p5()
-        .rounded(px(12.))
-        .bg(hsla(0xffffff).opacity(0.22))
-        .border_b_4()
-        .border_color(hsla(0x047652))
-        .text_base()
+        .when(material, |key| {
+            key.rounded(px(4.)).bg(hsla(0xffffff).opacity(0.16)).text_xs()
+        })
+        .when(!material, |key| {
+            key.rounded(px(12.))
+                .bg(hsla(0xffffff).opacity(0.22))
+                .border_b_4()
+                .border_color(hsla(0x047652))
+                .text_base()
+        })
         .font_semibold()
         .child(label.to_string())
 }

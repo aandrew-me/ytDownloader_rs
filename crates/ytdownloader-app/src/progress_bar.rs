@@ -37,6 +37,7 @@ impl ProgressBar {
 
 impl RenderOnce for ProgressBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let material = crate::themes::material_style(cx);
         let theme = cx.theme();
         let track = theme.border;
         let blue = theme.progress_bar;
@@ -53,13 +54,18 @@ impl RenderOnce for ProgressBar {
         } else {
             90.
         };
-        let radius = self.height / 2.;
+        let height = if material {
+            self.height.min(px(4.))
+        } else {
+            self.height
+        };
+        let radius = height / 2.;
 
         Progress::new(self.id)
             .value(self.percent)
             .when_some(self.label, |bar, label| bar.accessibility_label(label))
             .w_full()
-            .h(self.height)
+            .h(height)
             .relative()
             .rounded(radius)
             .overflow_hidden()
@@ -72,11 +78,14 @@ impl RenderOnce for ProgressBar {
                     .h_full()
                     .w(relative((value / 100.).clamp(0., 1.)))
                     .rounded(radius)
-                    .bg(linear_gradient(
-                        angle,
-                        linear_color_stop(blue, 0.),
-                        linear_color_stop(rgb(0x38bdf8), 1.),
-                    )),
+                    .when(material, |fill| fill.bg(blue))
+                    .when(!material, |fill| {
+                        fill.bg(linear_gradient(
+                            angle,
+                            linear_color_stop(blue, 0.),
+                            linear_color_stop(rgb(0x38bdf8), 1.),
+                        ))
+                    }),
             )
     }
 }

@@ -1691,7 +1691,6 @@ impl Render for CompressorView {
             .take()
             .filter(|_| self.is_compressing);
         let palette = active_palette_or(&self.state.read(cx).config.theme, cx);
-        let bg = hsla(palette.background);
         let fg = hsla(palette.text);
 
         v_flex()
@@ -1700,7 +1699,6 @@ impl Render for CompressorView {
             .with_auto_scroll(&self.scroll_handle, true)
             .p_5()
             .gap_4()
-            .bg(bg)
             .text_color(fg)
             .min_w_0()
             .child(self.render_compression_card(&palette, cx))

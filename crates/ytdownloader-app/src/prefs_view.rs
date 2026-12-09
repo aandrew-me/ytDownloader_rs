@@ -35,7 +35,7 @@ use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, reso
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
-use crate::themes::{AVAILABLE_THEMES, apply_zoom, transition_theme};
+use crate::themes::{AVAILABLE_THEMES, apply_zoom, material_style, transition_theme};
 use crate::updater::{self, Status as AppUpdateStatus};
 
 const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
@@ -1521,7 +1521,6 @@ impl Render for PrefsView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme.background)
             .text_color(theme.foreground)
             .text_start(cx)
             .child(self.render_header(&theme, searching, &tr, cx))
@@ -1585,7 +1584,8 @@ impl PrefsView {
         cx: &mut Context<Self>,
     ) -> Div {
         let inactive_fg = theme.muted_foreground;
-        let active_fg = theme.primary;
+        let material = material_style(cx);
+        let active_fg = if material { theme.ring } else { theme.primary };
         let border = theme.border;
 
         v_flex()
@@ -1605,7 +1605,7 @@ impl PrefsView {
                             .min_w_0()
                             .child(
                                 Input::new(&self.search_input)
-                                    .rounded_full()
+                                    .when(!material, |input| input.rounded_full())
                                     .bg(theme.secondary)
                                     .cleanable(true)
                                     .prefix(IconName::Search),
@@ -1737,7 +1737,7 @@ impl PrefsView {
                         .child(cfg.download_path.clone()),
                     Button::new("pref-pick-dir")
                         .cursor_pointer()
-                        .success()
+                        .when(!material_style(cx), |button| button.success())
                         .icon(IconName::FolderOpen)
                         .label(button.to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3264,7 +3264,7 @@ fn setting_cards(title: &str, rows: Vec<gpui_kit::Div>, cx: &gpui_kit::App) -> g
     section_card(title, cx)
         .p_0()
         .border_0()
-        .bg(theme.background)
+        .bg(gpui_kit::transparent_black())
         .gap_5()
         .children(rows.into_iter().map(|row| row.bg(theme.secondary).p_5()))
 }

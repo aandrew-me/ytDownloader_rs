@@ -62,7 +62,6 @@ impl Render for LogsView {
             .overflow_hidden()
             .p_5()
             .gap_4()
-            .bg(theme.background)
             .text_color(theme.foreground)
             .child(
                 h_flex_dir(cx)

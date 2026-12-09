@@ -692,7 +692,6 @@ impl Render for HistoryView {
         let total_size = self.stats.total_size;
         let has_any_history = total_count > 0;
 
-        let bg = hsla(palette.background);
         let box_main = hsla(palette.box_main);
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
@@ -722,7 +721,6 @@ impl Render for HistoryView {
             .overflow_hidden()
             .p_5()
             .gap_4()
-            .bg(bg)
             .text_color(fg)
             .child(
                 v_flex()

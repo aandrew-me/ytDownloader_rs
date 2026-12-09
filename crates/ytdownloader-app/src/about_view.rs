@@ -93,7 +93,6 @@ impl Render for AboutView {
         let (tagline, license_lbl, platform_lbl, built_lbl, dl_lbl, github_lbl, made_by_lbl) =
             strings;
 
-        let bg = hsla(palette.background);
         let box_toggle = hsla(palette.box_toggle);
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
@@ -104,7 +103,6 @@ impl Render for AboutView {
             .size_full()
             .p_6()
             .items_center()
-            .bg(bg)
             .text_color(fg)
             .child(
                 v_flex()
@@ -114,7 +112,6 @@ impl Render for AboutView {
                     .gap_5()
                     .items_start()
                     .rounded(px(14.))
-                    .bg(bg)
                     .child(
                         h_flex_dir(cx)
                             .w_full()

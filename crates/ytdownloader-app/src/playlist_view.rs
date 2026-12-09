@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -15,8 +16,8 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
-    VirtualListScrollHandle, WindowExt as _, h_flex, v_flex, v_virtual_list,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    Theme, VirtualListScrollHandle, WindowExt as _, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, App, AppContext as _, Bounds, BoxShadow, ClipboardItem,
@@ -242,6 +243,20 @@ fn white() -> Hsla {
     rgb(0xffffff).into()
 }
 
+fn style_primary_playlist_action(button: BaseButton, theme: &Theme) -> BaseButton {
+    let hover = theme.button_primary_hover;
+    let pressed = theme.button_primary_active;
+    let focus = theme.ring;
+    button
+        .rounded(theme.radius)
+        .bg(theme.button_primary)
+        .border_1()
+        .border_color(theme.transparent)
+        .focus_visible(move |style| style.border_color(focus))
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+}
+
 fn copy_error_button(
     id: impl Into<ElementId>,
     error_text: String,
@@ -315,6 +330,7 @@ fn mix_hex(a: u32, b: u32, weight_a: f32) -> Hsla {
 /// Palette values shared by the playlist header and sections.
 #[derive(Clone, Copy)]
 struct PaletteColors {
+    material: bool,
     bg: Hsla,
     box_main: Hsla,
     box_toggle: Hsla,
@@ -337,6 +353,7 @@ impl PaletteColors {
     fn from_palette(palette: ThemePalette) -> Self {
         let fg = hsla(palette.text);
         Self {
+            material: palette.backdrop.is_enabled(),
             bg: hsla(palette.background),
             box_main: hsla(palette.box_main),
             box_toggle: hsla(palette.box_toggle),
@@ -1263,6 +1280,7 @@ impl PlaylistView {
     fn render_paste_banner(
         &self,
         disabled: bool,
+        material: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tr = &self.state.read(cx).translations;
@@ -1276,43 +1294,48 @@ impl PlaylistView {
         let bottom = hsla(0x059669);
         let hover_top = hsla(0x10b981);
         let keycap_border = hsla(0x026b48).opacity(0.6);
+        let theme = cx.theme();
 
-        h_flex()
-            .id("playlist-paste-btn")
-            .test_support()
+        BaseButton::new("playlist-paste-btn")
+            .accessibility_label(label.clone())
+            .disabled(disabled)
             .mx_auto()
             .px_6()
             .py_2p5()
             .gap_3()
             .items_center()
-            .rounded(px(14.))
-            .font_family("Ubuntu")
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(top, 0.),
-                linear_color_stop(bottom, 1.),
-            ))
-            .shadow(vec![BoxShadow {
-                color: bottom.opacity(0.35),
-                offset: point(px(0.), px(6.)),
-                blur_radius: px(16.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .text_color(white())
-            .font_bold()
-            .text_base()
-            .when(disabled, |el| el.opacity(0.55))
-            .when(!disabled, |el| {
-                el.cursor_pointer().hover(move |s| {
-                    s.bg(linear_gradient(
+            .line_height(gpui_kit::relative(1.25))
+            .when(material, |button| style_primary_playlist_action(button, theme))
+            .when(!material, |button| {
+                button.rounded(px(14.))
+                    .font_family("Ubuntu")
+                    .bg(linear_gradient(
                         135.,
-                        linear_color_stop(hover_top, 0.),
+                        linear_color_stop(top, 0.),
                         linear_color_stop(bottom, 1.),
                     ))
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.paste_from_clipboard(cx)))
+                    .shadow(vec![BoxShadow {
+                        color: bottom.opacity(0.35),
+                        offset: point(px(0.), px(6.)),
+                        blur_radius: px(16.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .hover(move |style| {
+                        style.bg(linear_gradient(
+                            135.,
+                            linear_color_stop(hover_top, 0.),
+                            linear_color_stop(bottom, 1.),
+                        ))
+                    })
             })
+            .text_color(white())
+            .when(material, |el| el.font_semibold())
+            .when(!material, |el| el.font_bold())
+            .text_base()
+            .when(disabled, |el| el.opacity(0.55))
+            .when(!disabled, |el| el.cursor_pointer())
+            .on_click(cx.listener(|this, _, _, cx| this.paste_from_clipboard(cx)))
             .child(label)
             .child(
                 h_flex()
@@ -1324,9 +1347,9 @@ impl PlaylistView {
                             .py_0p5()
                             .rounded(px(6.))
                             .bg(white().opacity(0.16))
-                            .border_b_2()
-                            .border_color(keycap_border)
-                            .font_family("Inter")
+                            .when(!material, |key| {
+                                key.border_b_2().border_color(keycap_border).font_family("Inter")
+                            })
                             .text_xs()
                             .font_semibold()
                             .child("Ctrl"),
@@ -1337,9 +1360,9 @@ impl PlaylistView {
                             .py_0p5()
                             .rounded(px(6.))
                             .bg(white().opacity(0.16))
-                            .border_b_2()
-                            .border_color(keycap_border)
-                            .font_family("Inter")
+                            .when(!material, |key| {
+                                key.border_b_2().border_color(keycap_border).font_family("Inter")
+                            })
                             .text_xs()
                             .font_semibold()
                             .child("V"),
@@ -1351,6 +1374,7 @@ impl PlaylistView {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
+        let material = palette.backdrop.is_enabled();
 
         v_flex()
             .flex_1()
@@ -1359,18 +1383,19 @@ impl PlaylistView {
             .items_center()
             .justify_center()
             .gap_3()
-            .opacity(0.45)
+            .when(!material, |empty| empty.opacity(0.45))
             .child(
                 div()
-                    .w(px(72.))
-                    .h(px(72.))
-                    .rounded_full()
-                    .bg(blue.opacity(0.1))
+                    .when(!material, |icon| {
+                        icon.size(px(72.)).rounded_full().bg(blue.opacity(0.1))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(blue)
-                    .child(Icon::new(AppIcon::DownloadCloud).size(px(38.))),
+                    .text_color(if material { muted } else { blue })
+                    .child(
+                        Icon::new(AppIcon::DownloadCloud).size(px(if material { 32. } else { 38. })),
+                    ),
             )
             .child(div().text_lg().font_semibold().text_color(fg).child(title))
             .child(div().text_sm().text_color(muted).child(hint))
@@ -1402,7 +1427,11 @@ impl PlaylistView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = PaletteColors::from_palette(palette);
-        let paste_banner = self.render_paste_banner(self.batch_is_downloading, cx);
+        let paste_banner = self.render_paste_banner(
+            self.batch_is_downloading,
+            palette.backdrop.is_enabled(),
+            cx,
+        );
         let tr = &self.state.read(cx).translations;
         let copy_label = tr_or(tr, "copy", "Copy").to_owned();
         let copied_msg = tr_or(tr, "copiedText", "Copied!").to_owned();
@@ -1848,28 +1877,32 @@ impl PlaylistView {
         colors: PaletteColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let material = colors.material;
+        let theme = cx.theme();
         h_flex().w_full().justify_center().child(
-            div()
-                .id("pl-batch-download")
-                .test_support()
+            BaseButton::new("pl-batch-download")
+                .accessibility_label(label.clone())
                 .w_full()
                 .max_w(px(320.))
                 .h(px(48.))
-                .rounded(px(14.))
                 .cursor_pointer()
-                .bg(linear_gradient(
-                    135.,
-                    linear_color_stop(colors.green, 0.),
-                    linear_color_stop(colors.green_bottom, 1.),
-                ))
-                .shadow(vec![BoxShadow {
-                    color: colors.green.opacity(0.35),
-                    offset: point(px(0.), px(4.)),
-                    blur_radius: px(16.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .hover(|s| s.opacity(0.92))
+                .when(material, |button| style_primary_playlist_action(button, theme))
+                .when(!material, |button| {
+                    button.rounded(px(14.))
+                        .bg(linear_gradient(
+                            135.,
+                            linear_color_stop(colors.green, 0.),
+                            linear_color_stop(colors.green_bottom, 1.),
+                        ))
+                        .shadow(vec![BoxShadow {
+                            color: colors.green.opacity(0.35),
+                            offset: point(px(0.), px(4.)),
+                            blur_radius: px(16.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .hover(|style| style.opacity(0.92))
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     let kind = match this.batch_media {
                         MediaKind::Video => BatchPlaylistKind::Video,
@@ -1884,7 +1917,8 @@ impl PlaylistView {
                         .justify_center()
                         .gap_2()
                         .text_base()
-                        .font_bold()
+                        .when(material, |el| el.font_semibold())
+                        .when(!material, |el| el.font_bold())
                         .text_color(white())
                         .child(Icon::new(AppIcon::DownloadCloud).size(px(18.)))
                         .child(label),
@@ -2675,6 +2709,7 @@ impl PlaylistView {
         let colors = PaletteColors::from_palette(palette);
         let paste_banner = self.render_paste_banner(
             self.selective_is_fetching || self.selective_is_downloading,
+            palette.backdrop.is_enabled(),
             cx,
         );
         let tr = &self.state.read(cx).translations;
@@ -3204,7 +3239,11 @@ impl PlaylistView {
             mode_buttons,
             hsla(palette.box_main),
             hsla(palette.box_toggle),
-            hsla(palette.blue_btn),
+            hsla(if palette.backdrop.is_enabled() {
+                palette.box_toggle_on
+            } else {
+                palette.blue_btn
+            }),
         )
     }
 
@@ -3226,7 +3265,8 @@ impl PlaylistView {
             .py_2()
             .gap_2()
             .items_center()
-            .rounded_full()
+            .when(palette.backdrop.is_enabled(), |path| path.rounded(cx.theme().radius))
+            .when(!palette.backdrop.is_enabled(), |path| path.rounded_full())
             .border_1()
             .border_color(hsla(palette.box_toggle))
             .bg(hsla(palette.box_main))
@@ -3287,7 +3327,6 @@ impl Render for PlaylistView {
         let root = div()
             .id("playlist-root")
             .size_full()
-            .bg(hsla(palette.background))
             .text_color(hsla(palette.text))
             .on_key_down(
                 cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {

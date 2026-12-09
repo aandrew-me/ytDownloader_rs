@@ -10,6 +10,7 @@ pub struct ModeToggle {
     highlight_id: &'static str,
     pub progress: f32,
     rtl: bool,
+    material: bool,
 }
 
 impl ModeToggle {
@@ -29,6 +30,7 @@ impl ModeToggle {
                 cx,
             ),
             rtl: LayoutDirection::global(cx).is_rtl(),
+            material: crate::themes::material_style(cx),
         }
     }
 
@@ -48,7 +50,7 @@ impl ModeToggle {
         div()
             .px_0p5()
             .py_1()
-            .rounded(px(10.))
+            .rounded(px(if self.material { 6. } else { 10. }))
             .border_1()
             .border_color(border)
             .bg(background)
@@ -65,7 +67,7 @@ impl ModeToggle {
                             .left(relative(0.5 * progress))
                             .right(relative(0.5 * (1. - progress)))
                             .mx_0p5()
-                            .rounded(px(8.))
+                            .rounded(px(if self.material { 4. } else { 8. }))
                             .bg(highlight),
                     )
                     .child(div().grid().grid_cols(2).children(

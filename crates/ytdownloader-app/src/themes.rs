@@ -3,9 +3,87 @@
 use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, px, rgb};
+use gpui_kit::{App, Global, Hsla, WindowBackgroundAppearance, px, rgb};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The window material painted behind a theme's translucent surfaces.
+///
+/// Windows 11 renders real Mica/Mica Alt materials. Other platforms (and
+/// older Windows builds) fall back to blur so the same theme still reads as
+/// translucent instead of turning into a solid pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backdrop {
+    #[default]
+    None,
+    Mica,
+    MicaAlt,
+    Acrylic,
+}
+
+impl Backdrop {
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Backdrop::None)
+    }
+
+    /// Resolves this material to the window background appearance understood
+    /// by GPUI.
+    pub fn appearance(self) -> WindowBackgroundAppearance {
+        match self {
+            Backdrop::None => WindowBackgroundAppearance::Opaque,
+            Backdrop::Acrylic => {
+                #[cfg(target_os = "windows")]
+                if windows_build_number().unwrap_or(0) < 17763 {
+                    return WindowBackgroundAppearance::Opaque;
+                }
+                WindowBackgroundAppearance::Blurred
+            }
+            Backdrop::Mica | Backdrop::MicaAlt => {
+                #[cfg(target_os = "windows")]
+                {
+                    // DWMWA_SYSTEMBACKDROP_TYPE (Mica) needs Windows 11 22H2.
+                    // Older builds fall back to Win10's Acrylic blur, and
+                    // anything below 1809 stays opaque.
+                    let build = windows_build_number().unwrap_or(0);
+                    if build >= 22621 {
+                        if matches!(self, Backdrop::MicaAlt) {
+                            WindowBackgroundAppearance::MicaAltBackdrop
+                        } else {
+                            WindowBackgroundAppearance::MicaBackdrop
+                        }
+                    } else if build >= 17763 {
+                        WindowBackgroundAppearance::Blurred
+                    } else {
+                        WindowBackgroundAppearance::Opaque
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    // macOS vibrancy and Wayland background effects provide
+                    // the closest equivalent to Mica.
+                    WindowBackgroundAppearance::Blurred
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_build_number() -> Option<u32> {
+    use std::sync::OnceLock;
+
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+    *BUILD.get_or_init(|| unsafe {
+        let mut info = std::mem::zeroed::<OSVERSIONINFOW>();
+        info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        RtlGetVersion(&mut info)
+            .is_ok()
+            .then_some(info.dwBuildNumber)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemePalette {
     pub id: &'static str,
     pub label: &'static str,
@@ -24,6 +102,12 @@ pub struct ThemePalette {
     pub red_btn_bottom: u32,
     pub blue_btn: u32,
     pub blue_btn_bottom: u32,
+    /// Window material behind translucent surfaces; `None` paints opaque.
+    pub backdrop: Backdrop,
+    /// Alpha of the window root color over the backdrop (`1.0` = opaque).
+    pub window_tint: f32,
+    /// Alpha of the sidebar surface over the backdrop (`1.0` = opaque).
+    pub sidebar_tint: f32,
 }
 
 pub const AVAILABLE_THEMES: &[ThemePalette] = &[
@@ -45,6 +129,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x854243,
         blue_btn: 0x5080e6,
         blue_btn_bottom: 0x2c4eb4,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "dark",
@@ -64,6 +151,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x803334,
         blue_btn: 0x508ce6,
         blue_btn_bottom: 0x2c4eb4,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "light",
@@ -83,6 +173,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x854243,
         blue_btn: 0x3b82f6,
         blue_btn_bottom: 0x2c4eb4,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "onedark",
@@ -102,6 +195,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x791a22,
         blue_btn: 0x5080e6,
         blue_btn_bottom: 0x2c4eb4,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "matrix",
@@ -121,6 +217,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x10701c,
         blue_btn: 0x19b42b,
         blue_btn_bottom: 0x10701c,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "github",
@@ -140,6 +239,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x9b2733,
         blue_btn: 0x005cc5,
         blue_btn_bottom: 0x00428e,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "latte",
@@ -159,6 +261,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0x9c0c2b,
         blue_btn: 0x1e66f5,
         blue_btn_bottom: 0x033165,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "solarized-dark",
@@ -178,6 +283,9 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0xaf2523,
         blue_btn: 0x268bd2,
         blue_btn_bottom: 0x2074b1,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
     },
     ThemePalette {
         id: "gruvbox",
@@ -197,6 +305,75 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         red_btn_bottom: 0xcc241d,
         blue_btn: 0x7fa2ac,
         blue_btn_bottom: 0x458588,
+        backdrop: Backdrop::None,
+        window_tint: 1.0,
+        sidebar_tint: 1.0,
+    },
+    ThemePalette {
+        id: "mica",
+        label: "Mica",
+        is_dark: true,
+        background: 0x1b1b1b,
+        text: 0xeaeaea,
+        box_main: 0x272727,
+        box_toggle: 0x202020,
+        box_separation: 0x424242,
+        box_toggle_on: 0x373737,
+        item_bg: 0x333333,
+        select: 0x262626,
+        green_btn: 0x247538,
+        green_btn_bottom: 0x1e7030,
+        red_btn: 0xd13438,
+        red_btn_bottom: 0x8e2226,
+        blue_btn: 0x1265a0,
+        blue_btn_bottom: 0x104f7e,
+        backdrop: Backdrop::Mica,
+        window_tint: 0.55,
+        sidebar_tint: 0.16,
+    },
+    ThemePalette {
+        id: "mica-alt",
+        label: "Mica Alt",
+        is_dark: true,
+        background: 0x161616,
+        text: 0xf0f0f0,
+        box_main: 0x202020,
+        box_toggle: 0x1a1a1a,
+        box_separation: 0x3d3d3d,
+        box_toggle_on: 0x303030,
+        item_bg: 0x2c2c2c,
+        select: 0x1f1f1f,
+        green_btn: 0x247538,
+        green_btn_bottom: 0x1e7030,
+        red_btn: 0xd13438,
+        red_btn_bottom: 0x8e2226,
+        blue_btn: 0x1265a0,
+        blue_btn_bottom: 0x104f7e,
+        backdrop: Backdrop::MicaAlt,
+        window_tint: 0.60,
+        sidebar_tint: 0.20,
+    },
+    ThemePalette {
+        id: "acrylic",
+        label: "Acrylic",
+        is_dark: true,
+        background: 0x1d1d1d,
+        text: 0xebebeb,
+        box_main: 0x2a2a2a,
+        box_toggle: 0x222222,
+        box_separation: 0x464646,
+        box_toggle_on: 0x3a3a3a,
+        item_bg: 0x353535,
+        select: 0x282828,
+        green_btn: 0x247538,
+        green_btn_bottom: 0x1f7434,
+        red_btn: 0xd93a3d,
+        red_btn_bottom: 0x93272a,
+        blue_btn: 0x1265a0,
+        blue_btn_bottom: 0x104f7e,
+        backdrop: Backdrop::Acrylic,
+        window_tint: 0.62,
+        sidebar_tint: 0.16,
     },
 ];
 
@@ -244,6 +421,15 @@ impl ThemePalette {
             red_btn_bottom: lerp_rgb(from.red_btn_bottom, to.red_btn_bottom, t),
             blue_btn: lerp_rgb(from.blue_btn, to.blue_btn, t),
             blue_btn_bottom: lerp_rgb(from.blue_btn_bottom, to.blue_btn_bottom, t),
+            // Keep a backdrop material for the whole transition so the window
+            // material does not pop halfway; tint alpha interpolates smoothly.
+            backdrop: if to.backdrop.is_enabled() {
+                to.backdrop
+            } else {
+                from.backdrop
+            },
+            window_tint: from.window_tint + (to.window_tint - from.window_tint) * t,
+            sidebar_tint: from.sidebar_tint + (to.sidebar_tint - from.sidebar_tint) * t,
         }
     }
 }
@@ -260,6 +446,33 @@ pub fn active_palette_or(id: &str, cx: &App) -> ThemePalette {
     cx.try_global::<ThemeTransitionState>()
         .map(|s| s.active)
         .unwrap_or_else(|| *palette_for(id))
+}
+
+pub(crate) fn material_style(cx: &App) -> bool {
+    cx.try_global::<ThemeTransitionState>()
+        .is_some_and(|state| state.active.backdrop.is_enabled())
+}
+
+/// Root background for a palette. Opaque themes return their solid color;
+/// backdrop themes return the same color at `window_tint` alpha so the window
+/// material shows through.
+pub fn window_background(p: &ThemePalette) -> Hsla {
+    let tint = if p.backdrop.appearance() == WindowBackgroundAppearance::Opaque {
+        1.0
+    } else {
+        p.window_tint
+    };
+    hsla(p.background).alpha(tint)
+}
+
+/// Sidebar surface for a palette, translucent over active backdrops.
+pub fn sidebar_background(p: &ThemePalette) -> Hsla {
+    let tint = if p.backdrop.appearance() == WindowBackgroundAppearance::Opaque {
+        1.0
+    } else {
+        p.sidebar_tint
+    };
+    hsla(p.box_main).alpha(tint)
 }
 
 pub fn hsla(hex: u32) -> Hsla {
@@ -297,9 +510,21 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
     let blue_active = hsla(p.blue_btn_bottom);
     let white: Hsla = rgb(0xffffff).into();
     let muted_fg = fg.opacity(0.68);
+    let material = p.backdrop.is_enabled();
+    let focus_color = if material { hsla(0x75bafb) } else { blue };
+    let primary_hover = if material {
+        blue.blend(white.opacity(0.07))
+    } else {
+        blue.opacity(0.9)
+    };
 
     Theme::update(cx, |theme| {
-        theme.font_family = "Inter".into();
+        theme.font_family = if material && cfg!(target_os = "windows") {
+            "Segoe UI"
+        } else {
+            "Inter"
+        }
+        .into();
         theme.mono_font_family = "JetBrains Mono".into();
         theme.font_size = prev_font_size;
         theme.mono_font_size = prev_mono_font_size;
@@ -317,11 +542,11 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
         theme.colors.accent_foreground = fg;
         theme.colors.primary = blue;
         theme.colors.primary_foreground = white;
-        theme.colors.primary_hover = blue.opacity(0.9);
+        theme.colors.primary_hover = primary_hover;
         theme.colors.primary_active = blue_active;
         theme.colors.button_primary = blue;
         theme.colors.button_primary_foreground = white;
-        theme.colors.button_primary_hover = blue.opacity(0.9);
+        theme.colors.button_primary_hover = primary_hover;
         theme.colors.button_primary_active = blue_active;
         theme.colors.success = green;
         theme.colors.success_foreground = white;
@@ -342,9 +567,9 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
         theme.colors.sidebar_border = border;
         theme.colors.sidebar_accent = toggle_on;
         theme.colors.sidebar_accent_foreground = fg;
-        theme.colors.sidebar_primary = blue;
+        theme.colors.sidebar_primary = focus_color;
         theme.colors.sidebar_primary_foreground = white;
-        theme.colors.progress_bar = blue;
+        theme.colors.progress_bar = focus_color;
         theme.colors.slider_bar = blue;
         theme.colors.slider_thumb = white;
         theme.colors.switch = box_toggle;
@@ -354,7 +579,7 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
         theme.colors.tab_active = toggle_on;
         theme.colors.tab_active_foreground = fg;
         theme.colors.tab_foreground = muted_fg;
-        theme.colors.ring = blue;
+        theme.colors.ring = focus_color;
         theme.colors.caret = fg;
     });
 }
@@ -362,6 +587,90 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
 fn next_generation(cx: &App) -> u64 {
     cx.try_global::<ThemeTransitionState>()
         .map_or(1, |s| s.generation.wrapping_add(1))
+}
+
+fn apply_window_theme(palette: ThemePalette, cx: &mut App) {
+    // Theme controls can call this while GPUI has their window checked out.
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            _ = handle.update(cx, |_, window, _| set_window_theme(window, &palette));
+        }
+    });
+}
+
+pub(crate) fn set_window_theme(window: &gpui_kit::Window, palette: &ThemePalette) {
+    let appearance = palette.backdrop.appearance();
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
+        };
+
+        if let Some(build) = windows_build_number().filter(|build| *build >= 22000)
+            && let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(raw) = handle.as_raw()
+        {
+            let hwnd = HWND(raw.hwnd.get() as *mut _);
+            let (caption, text) = if appearance == WindowBackgroundAppearance::Opaque {
+                (caption_color(palette.box_main), caption_color(palette.text))
+            } else {
+                (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+            };
+            set_dwm_attribute(hwnd, DWMWA_CAPTION_COLOR, caption);
+            set_dwm_attribute(hwnd, DWMWA_TEXT_COLOR, text);
+
+            if build >= 22621 {
+                match appearance {
+                    WindowBackgroundAppearance::MicaBackdrop
+                    | WindowBackgroundAppearance::MicaAltBackdrop => {
+                        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                    }
+                    WindowBackgroundAppearance::Blurred => {
+                        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                        // GPUI's Mica path enables alpha rendering without a legacy accent policy.
+                        // Replace its DWM backdrop with Desktop Acrylic for the whole window.
+                        window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+                        if set_dwm_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW) {
+                            return;
+                        }
+                        set_dwm_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO);
+                    }
+                    _ => {
+                        set_dwm_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO);
+                    }
+                }
+            }
+        }
+    }
+    window.set_background_appearance(appearance);
+}
+
+#[cfg(target_os = "windows")]
+fn caption_color(rgb: u32) -> u32 {
+    // Win32 COLORREF stores red in the low byte.
+    rgb.swap_bytes() >> 8
+}
+
+#[cfg(target_os = "windows")]
+fn set_dwm_attribute<T>(
+    hwnd: windows::Win32::Foundation::HWND,
+    attribute: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
+    value: T,
+) -> bool {
+    use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            std::ptr::from_ref(&value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        )
+        .is_ok()
+    }
 }
 
 pub fn apply_theme(id: &str, cx: &mut App) {
@@ -378,6 +687,7 @@ pub fn apply_theme(id: &str, cx: &mut App) {
     };
     Theme::change(mode, None, cx);
     apply_palette_to_theme(&p, cx);
+    apply_window_theme(p, cx);
     cx.refresh_windows();
 }
 
@@ -395,6 +705,11 @@ pub fn transition_theme(id: &str, cx: &mut App) {
         active: from,
         generation,
     });
+    // Enable a new material before the fade. Keep the existing frame until
+    // the fade finishes when the destination uses solid caption colors.
+    if target.backdrop.is_enabled() {
+        apply_window_theme(target, cx);
+    }
     if from.is_dark != target.is_dark {
         let mode = if target.is_dark {
             ThemeMode::Dark
@@ -430,6 +745,9 @@ pub fn transition_theme(id: &str, cx: &mut App) {
                     generation,
                 });
                 apply_palette_to_theme(&palette, cx);
+                if raw_t >= 1.0 && !target.backdrop.is_enabled() {
+                    apply_window_theme(target, cx);
+                }
                 cx.refresh_windows();
                 true
             });
@@ -456,6 +774,44 @@ mod tests {
         assert_ne!(mid.background, dark.background);
         assert_ne!(mid.background, light.background);
         assert_eq!(lerp_rgb(0x000000, 0xffffff, 0.5), 0x808080);
+    }
+
+    #[test]
+    fn backdrop_themes_are_translucent() {
+        let dark = palette_for("dark");
+        assert!(!dark.backdrop.is_enabled());
+        assert_eq!(window_background(dark).a, 1.0);
+        assert_eq!(sidebar_background(dark).a, 1.0);
+
+        for id in ["mica", "mica-alt", "acrylic"] {
+            let palette = palette_for(id);
+            assert_eq!(palette.id, id);
+            assert!(palette.backdrop.is_enabled(), "{id} needs a backdrop");
+            assert!(
+                palette.window_tint < 1.0,
+                "{id} window tint must be translucent"
+            );
+            assert!(
+                (0.0..1.0).contains(&palette.sidebar_tint),
+                "{id} sidebar tint should let the window material through"
+            );
+        }
+    }
+
+    #[test]
+    fn lerp_keeps_backdrop_material_while_fading() {
+        let dark = palette_for("dark");
+        let mica = palette_for("mica");
+
+        // Entering a backdrop theme: the material is active for the whole fade.
+        let early = ThemePalette::lerp(dark, mica, 0.1);
+        assert_eq!(early.backdrop, Backdrop::Mica);
+        assert!(early.window_tint > mica.window_tint && early.window_tint < 1.0);
+
+        // Leaving one: the old material stays until the background is opaque.
+        let late = ThemePalette::lerp(mica, dark, 0.9);
+        assert_eq!(late.backdrop, Backdrop::Mica);
+        assert!(late.window_tint > mica.window_tint);
     }
 
     #[gpui_kit::test]

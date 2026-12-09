@@ -37,7 +37,7 @@ use std::time::Duration;
 use about_view::AboutView;
 use app_state::{AppState, AppStateEvent, h_flex_dir};
 use assets::{AppAssets, AppIcon, register_app_fonts};
-use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::base::{Button as BaseButton, LayoutDirection, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
@@ -48,7 +48,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use ytdownloader_core::binaries::{
@@ -67,7 +67,10 @@ use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
 use search_view::{SearchEvent, SearchView};
 use sidebar::app_sidebar;
-use themes::{AVAILABLE_THEMES, ThemePalette, apply_theme, apply_zoom, transition_theme};
+use themes::{
+    AVAILABLE_THEMES, ThemePalette, apply_theme, apply_zoom, sidebar_background,
+    transition_theme, window_background,
+};
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
 const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
@@ -533,12 +536,14 @@ impl MainShell {
         labels: &ShellLabels,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let material = palette.backdrop.is_enabled();
         app_sidebar(
             collapsed,
-            theme.sidebar,
-            theme.sidebar_border,
-            self.render_sidebar_brand(theme, palette, collapsed, cx),
-            self.render_sidebar_menu(theme, labels, cx),
+            material,
+            sidebar_background(palette),
+            theme.sidebar_border.opacity(if material { 0.55 } else { 1.0 }),
+            self.render_sidebar_brand(theme, collapsed, cx),
+            self.render_sidebar_menu(theme, labels, material, cx),
             (
                 self.render_theme_picker(theme, labels),
                 self.render_theme_cycle_button(cx),
@@ -549,7 +554,6 @@ impl MainShell {
     fn render_sidebar_brand(
         &self,
         theme: &Theme,
-        palette: &ThemePalette,
         collapsed: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -559,7 +563,7 @@ impl MainShell {
             .text_base()
             .font_bold()
             .whitespace_nowrap()
-            .child(div().text_color(themes::hsla(palette.blue_btn)).child("yt"))
+            .child(div().text_color(theme.sidebar_primary).child("yt"))
             .child(div().text_color(theme.foreground).child("Downloader"));
 
         h_flex_dir(cx)
@@ -616,14 +620,15 @@ impl MainShell {
         &self,
         theme: &Theme,
         labels: &ShellLabels,
+        material: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        v_flex().w_full().gap(px(6.)).children(
-            labels
-                .nav_items
-                .iter()
-                .map(|(label, icon, page)| self.render_nav_item(theme, label, *icon, *page, cx)),
-        )
+        v_flex()
+            .w_full()
+            .gap(px(if material { 2. } else { 6. }))
+            .children(labels.nav_items.iter().map(|(label, icon, page)| {
+                self.render_nav_item(theme, label, *icon, *page, material, cx)
+            }))
     }
 
     fn render_nav_item(
@@ -632,35 +637,56 @@ impl MainShell {
         label: &str,
         icon: AppIcon,
         page: NavPage,
+        material: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let active = self.active_page == page;
 
-        h_flex_dir(cx)
-            .id(format!("sidebar-{page:?}"))
+        let rtl = LayoutDirection::global(cx).is_rtl();
+        let indicator = div()
+            .absolute()
+            .when(rtl, |bar| bar.right(px(2.)))
+            .when(!rtl, |bar| bar.left(px(2.)))
+            .top(gpui_kit::relative(0.5))
+            .mt(px(-8.))
+            .w(px(3.))
+            .h(px(16.))
+            .rounded_full()
+            .bg(theme.sidebar_primary);
+        let foreground = theme.sidebar_foreground;
+        let hover = if material {
+            foreground.opacity(0.06)
+        } else {
+            theme.sidebar_accent.opacity(0.2)
+        };
+        let focus = theme.ring;
+
+        BaseButton::new(format!("sidebar-{page:?}"))
+            .accessibility_label(label.to_string())
+            .line_height(gpui_kit::relative(1.25))
+            .flex_row_dir(cx)
+            .relative()
             .w_full()
-            .min_h(px(44.))
+            .min_h(px(if material { 36. } else { 44. }))
             .px(px(12.))
-            .gap(px(12.))
+            .gap(px(if material { 10. } else { 12. }))
             .items_center()
-            .rounded(px(10.))
+            .justify_start()
+            .rounded(px(if material { 6. } else { 10. }))
+            .border_1()
+            .border_color(theme.transparent)
+            .focus_visible(move |style| style.border_color(focus))
             .cursor_pointer()
-            .when(active, |item| {
-                item.bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_foreground)
-            })
+            .when(active, |item| item.bg(theme.sidebar_accent).text_color(foreground))
             .when(!active, |item| {
-                item.text_color(theme.sidebar_foreground.opacity(0.65))
-                    .hover(|style| {
-                        style
-                            .bg(theme.sidebar_accent.opacity(0.2))
-                            .text_color(theme.sidebar_foreground)
-                    })
+                item.text_color(foreground.opacity(if material { 0.82 } else { 0.65 }))
+                    .hover(move |style| style.bg(hover).text_color(foreground))
             })
+            .when(active && material, |item| item.child(indicator))
             .child(
                 div()
                     .flex_none()
-                    .child(Icon::new(icon).with_size(Size::Size(px(20.)))),
+                    .child(Icon::new(icon).size(px(if material { 16. } else { 20. }))),
             )
             .child(
                 div()
@@ -726,6 +752,7 @@ impl MainShell {
         active_view: AnyElement,
         labels: &ShellLabels,
         show_update_banner: bool,
+        material: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let slide_page_in = self.active_page != NavPage::Home;
@@ -737,6 +764,14 @@ impl MainShell {
             .min_w_0()
             .h_full()
             .overflow_hidden()
+            .when(material, |pane| {
+                let theme = cx.theme();
+                pane.bg(theme.secondary.opacity(0.38))
+                    .rounded_tl(theme.radius_lg)
+                    .rounded_tr(theme.radius_lg)
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.55))
+            })
             .when_some(
                 labels.app_update.clone().filter(|_| show_update_banner),
                 |col, label| col.child(self.render_app_update_banner(label, cx)),
@@ -984,9 +1019,15 @@ impl Render for MainShell {
             .child(
                 h_flex_dir(cx)
                     .size_full()
-                    .bg(theme.background)
+                    .bg(window_background(&palette))
                     .child(self.render_sidebar(&theme, &palette, collapsed, &labels, cx))
-                    .child(self.render_shell_content(active_view, &labels, show_update_banner, cx)),
+                    .child(self.render_shell_content(
+                        active_view,
+                        &labels,
+                        show_update_banner,
+                        palette.backdrop.is_enabled(),
+                        cx,
+                    )),
             )
             .when_some(downloading, |el, progress| {
                 el.child(Self::render_ytdlp_download_overlay(
@@ -1033,6 +1074,7 @@ struct TrayAppRuntime {
 
 fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let window_bounds = initial_window_bounds(&runtime.state.read(cx).config, cx);
+    let palette = themes::palette_for(&runtime.state.read(cx).config.theme);
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(680.), px(500.))),
@@ -1048,6 +1090,7 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let state_for_build = runtime.state.clone();
     let mut native_out = None;
     let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+        themes::set_window_theme(window, palette);
         let native = NativeWindow::from_window(window);
         native_out = native;
         let shell = cx.new(|cx| {
@@ -1112,6 +1155,14 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
         shell
     })
     .expect("failed to open YTDownloader RS window");
+
+    _ = handle.update(cx, |_, window, cx| {
+        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+            // The shell paints the canvas. A solid fill on the Kit root masks the native backdrop.
+            root.style().background = Some(gpui_kit::transparent_black().into());
+            cx.notify();
+        });
+    });
 
     *runtime.active_window.borrow_mut() = Some(ActiveWindow {
         handle,

@@ -149,6 +149,7 @@ impl SearchView {
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
         let green = hsla(palette.green_btn);
+        let material = palette.backdrop.is_enabled();
 
         let (open_label, copy_label) = {
             let tr = &self.state.read(cx).translations;
@@ -243,14 +244,18 @@ impl SearchView {
                     .child(
                         Button::new(("search-open", row_idx))
                             .cursor_pointer()
-                            .custom(
-                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                    .color(green)
-                                    .foreground(white())
-                                    .hover(green.opacity(0.88))
-                                    .active(green.opacity(0.76)),
-                            )
-                            .bg(green)
+                            .when(material, |button| button.primary())
+                            .when(!material, |button| {
+                                button
+                                    .custom(
+                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                            .color(green)
+                                            .foreground(white())
+                                            .hover(green.opacity(0.88))
+                                            .active(green.opacity(0.76)),
+                                    )
+                                    .bg(green)
+                            })
                             .with_size(Size::Small)
                             .icon(LucideIcon::Download)
                             .label(open_label)
@@ -304,7 +309,6 @@ impl Render for SearchView {
             )
         };
 
-        let bg = hsla(palette.background);
         let box_main = hsla(palette.box_main);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
@@ -317,6 +321,7 @@ impl Render for SearchView {
         let query = self.query_input.read(cx);
         let focused = query.focus_handle(cx).is_focused(window);
         let empty = query.value().is_empty();
+        let material = palette.backdrop.is_enabled();
 
         let mut cards = Vec::with_capacity(self.results.len());
         for (idx, item) in self.results.iter().enumerate() {
@@ -328,10 +333,9 @@ impl Render for SearchView {
             .min_h_0()
             .overflow_hidden()
             .px_5()
-            .pt(px(64.))
+            .pt(px(if material { 24. } else { 64. }))
             .pb_5()
-            .gap(px(40.))
-            .bg(bg)
+            .gap(px(if material { 20. } else { 40. }))
             .text_color(fg)
             .child(
                 v_flex()
@@ -340,7 +344,28 @@ impl Render for SearchView {
                     .px_3()
                     .mx_auto()
                     .flex_shrink_0()
-                    .child(
+                    .when(material, |toolbar| {
+                        toolbar.child(
+                            h_flex_dir(cx)
+                                .w_full()
+                                .max_w(px(580.))
+                                .mx_auto()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().min_w_0().child(Input::new(&self.query_input)),
+                                )
+                                .child(
+                                    Button::new("yt-search-submit")
+                                        .primary()
+                                        .icon(IconName::Search)
+                                        .accessibility_label(search_label.clone())
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| this.run_search(cx))),
+                                ),
+                        )
+                    })
+                    .when(!material, |toolbar| toolbar.child(
                         v_flex().w(relative(0.8)).max_w(px(650.)).mx_auto().child(
                             h_flex_dir(cx)
                                 // The original's 80% width excludes its 2 px border.
@@ -426,7 +451,7 @@ impl Render for SearchView {
                                     ),
                                 ),
                         ),
-                    ),
+                    )),
             )
             .child(
                 v_flex()
