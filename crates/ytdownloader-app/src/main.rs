@@ -42,12 +42,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, Theme,
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, Bounds, Context, ElementId, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
@@ -67,7 +67,7 @@ use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
 use search_view::{SearchEvent, SearchView};
 use sidebar::app_sidebar;
-use themes::{AVAILABLE_THEMES, apply_theme, apply_zoom, transition_theme};
+use themes::{AVAILABLE_THEMES, ThemePalette, apply_theme, apply_zoom, transition_theme};
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
 const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
@@ -404,398 +404,601 @@ impl MainShell {
     }
 }
 
-impl Render for MainShell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_view = match self.active_page {
+/// Translated strings and navigation entries shared by the shell chrome and startup overlays.
+struct ShellLabels {
+    theme_header: String,
+    nav_items: [(String, AppIcon, NavPage); 8],
+    app_update: Option<String>,
+    downloading_title: String,
+    downloading_wait: String,
+    ytdlp_error_title: String,
+    ytdlp_error_hint: String,
+    retry: String,
+    browse: String,
+    use_system: String,
+    github: String,
+    quit: String,
+}
+
+impl ShellLabels {
+    fn from_state(st: &AppState) -> Self {
+        let tr = &st.translations;
+        let (ytdlp_error_title, ytdlp_error_hint) = if cfg!(target_os = "freebsd") {
+            (
+                "yt-dlp is required".to_string(),
+                "After installing the package, select Try again, then Use System yt-dlp.".to_string(),
+            )
+        } else {
+            (
+                tr.t_or(
+                    "errorFailedFileDownload",
+                    "Failed to download necessary files. Please check your network and try again",
+                )
+                .to_string(),
+                tr.t_or(
+                    "downloadFailedHint",
+                    "Could not download yt-dlp automatically. You can retry, select an existing binary, or download manually.",
+                )
+                .to_string(),
+            )
+        };
+
+        Self {
+            theme_header: tr.t_or("theme", "THEME").to_uppercase(),
+            nav_items: [
+                (tr.t("homepage").to_string(), AppIcon::NavHome, NavPage::Home),
+                (tr.t("youtubeSearch").to_string(), AppIcon::NavSearch, NavPage::Search),
+                (
+                    tr.t("downloadPlaylistButton").to_string(),
+                    AppIcon::NavPlaylist,
+                    NavPage::Playlist,
+                ),
+                (
+                    tr.t("compressor").to_string(),
+                    AppIcon::NavCompressor,
+                    NavPage::Compressor,
+                ),
+                (tr.t("history").to_string(), AppIcon::NavHistory, NavPage::History),
+                (
+                    tr.t("preferences").to_string(),
+                    AppIcon::NavPreferences,
+                    NavPage::Preferences,
+                ),
+                (tr.t("logs").to_string(), AppIcon::NavLogs, NavPage::Logs),
+                (tr.t("about").to_string(), AppIcon::NavAbout, NavPage::About),
+            ],
+            app_update: st.app_update.offer().map(|offer| {
+                format!(
+                    "{} · v{}",
+                    tr.t_or("updateAvailable", "Update available"),
+                    offer.release.version,
+                )
+            }),
+            downloading_title: tr
+                .t_or("downloadingNecessaryFiles", "Downloading yt-dlp")
+                .to_string(),
+            downloading_wait: tr
+                .t_or(
+                    "downloadingNecessaryFilesWait",
+                    "Preparing the bundled downloader…",
+                )
+                .to_string(),
+            ytdlp_error_title,
+            ytdlp_error_hint,
+            retry: tr.t_or("tryAgain", "Try again").to_string(),
+            browse: tr.t_or("locateBinary", "Browse for yt-dlp...").to_string(),
+            use_system: tr.t_or("useSystemBinary", "Use System yt-dlp").to_string(),
+            github: tr
+                .t_or("openGithubReleases", "Download from GitHub")
+                .to_string(),
+            quit: tr.t_or("quitApp", "Quit").to_string(),
+        }
+    }
+}
+
+impl MainShell {
+    /// Materializes the view for the active page, creating lazily built views on first visit.
+    fn render_active_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.active_page {
             NavPage::Home => self.home.clone().into_any_element(),
             NavPage::Search => self.search_view.clone().into_any_element(),
             NavPage::Playlist => self.playlist_view.clone().into_any_element(),
             NavPage::Compressor => self
                 .compressor_view
-                .get_or_insert_with(|| cx.new(|cx| CompressorView::new(self.state.clone(), window, cx)))
+                .get_or_insert_with(|| {
+                    cx.new(|cx| CompressorView::new(self.state.clone(), window, cx))
+                })
                 .clone()
                 .into_any_element(),
             NavPage::History => self
                 .history_view
-                .get_or_insert_with(|| cx.new(|cx| HistoryView::new(self.state.clone(), window, cx)))
+                .get_or_insert_with(|| {
+                    cx.new(|cx| HistoryView::new(self.state.clone(), window, cx))
+                })
                 .clone()
                 .into_any_element(),
             NavPage::Preferences => self.preferences(window, cx).clone().into_any_element(),
             NavPage::Logs => self.logs_view.clone().into_any_element(),
             NavPage::About => self.about_view.clone().into_any_element(),
-        };
-        let theme = cx.theme();
-        let st = self.state.read(cx);
-        let collapsed = st.config.sidebar_collapsed;
-        let palette = themes::active_palette_or(&st.config.theme, cx);
-        let theme_hdr = st.translations.t_or("theme", "THEME").to_uppercase();
-        let dl_ytdlp_title = st
-            .translations
-            .t_or("downloadingNecessaryFiles", "Downloading yt-dlp")
-            .to_string();
-        let dl_ytdlp_wait = st
-            .translations
-            .t_or(
-                "downloadingNecessaryFilesWait",
-                "Preparing the bundled downloader…",
-            )
-            .to_string();
-        let (dl_err_title, dl_err_hint) = if cfg!(target_os = "freebsd") {
-            (
-                "yt-dlp is required",
-                "After installing the package, select Try again, then Use System yt-dlp.",
-            )
-        } else {
-            (
-                st.translations.t_or(
-                    "errorFailedFileDownload",
-                    "Failed to download necessary files. Please check your network and try again",
-                ),
-                st.translations.t_or(
-                    "downloadFailedHint",
-                    "Could not download yt-dlp automatically. You can retry, select an existing binary, or download manually.",
-                ),
-            )
-        };
-        let dl_err_title = dl_err_title.to_string();
-        let dl_err_hint = dl_err_hint.to_string();
-        let retry_lbl = st.translations.t_or("tryAgain", "Try again").to_string();
-        let browse_lbl = st
-            .translations
-            .t_or("locateBinary", "Browse for yt-dlp...")
-            .to_string();
-        let system_lbl = st
-            .translations
-            .t_or("useSystemBinary", "Use System yt-dlp")
-            .to_string();
-        let github_lbl = st
-            .translations
-            .t_or("openGithubReleases", "Download from GitHub")
-            .to_string();
-        let quit_lbl = st.translations.t_or("quitApp", "Quit").to_string();
-        let home_label = st.translations.t("homepage").to_string();
-        let search_label = st.translations.t("youtubeSearch").to_string();
-        let playlist_label = st.translations.t("downloadPlaylistButton").to_string();
-        let compressor_label = st.translations.t("compressor").to_string();
-        let history_label = st.translations.t("history").to_string();
-        let logs_label = st.translations.t("logs").to_string();
-        let prefs_label = st.translations.t("preferences").to_string();
-        let about_label = st.translations.t("about").to_string();
-        let app_update_label = st.app_update.offer().map(|offer| {
-            format!(
-                "{} · v{}",
-                st.translations.t_or("updateAvailable", "Update available"),
-                offer.release.version,
-            )
-        });
-        let nav_items = [
-            (home_label, AppIcon::NavHome, NavPage::Home),
-            (search_label, AppIcon::NavSearch, NavPage::Search),
-            (playlist_label, AppIcon::NavPlaylist, NavPage::Playlist),
-            (compressor_label, AppIcon::NavCompressor, NavPage::Compressor),
-            (history_label, AppIcon::NavHistory, NavPage::History),
-            (prefs_label, AppIcon::NavPreferences, NavPage::Preferences),
-            (logs_label, AppIcon::NavLogs, NavPage::Logs),
-            (about_label, AppIcon::NavAbout, NavPage::About),
-        ];
-        let mut menu = v_flex().w_full().gap(px(6.));
-        for (label, icon, page) in nav_items {
-            let active = self.active_page == page;
-            let item = h_flex_dir(cx)
-                .id(format!("sidebar-{page:?}"))
-                .w_full()
-                .min_h(px(44.))
-                .px(px(12.))
-                .gap(px(12.))
-                .items_center()
-                .rounded(px(10.))
-                .cursor_pointer()
-                .when(active, |item| item.bg(theme.sidebar_accent).text_color(theme.sidebar_foreground))
-                .when(!active, |item| {
-                    item.text_color(theme.sidebar_foreground.opacity(0.65))
-                        .hover(|style| {
-                            style
-                                .bg(theme.sidebar_accent.opacity(0.2))
-                                .text_color(theme.sidebar_foreground)
-                        })
-                })
-                .child(div().flex_none().child(Icon::new(icon).with_size(Size::Size(px(20.)))))
-                .child(
-                    div()
-                        .id(format!("sidebar-label-{page:?}"))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_sm()
-                        .font_medium()
-                        .whitespace_nowrap()
-                        .child(label),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
-            menu = menu.child(item);
         }
-        let sidebar = app_sidebar(
+    }
+
+    // ── Sidebar ─────────────────────────────────────────────────────────────
+
+    fn render_sidebar(
+        &self,
+        theme: &Theme,
+        palette: &ThemePalette,
+        collapsed: bool,
+        labels: &ShellLabels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        app_sidebar(
             collapsed,
             theme.sidebar,
             theme.sidebar_border,
-            h_flex_dir(cx)
-                .w_full()
-                .mt_2()
-                .items_center()
-                .child(
-                    div().flex_1().min_w_0().overflow_hidden().child(
-                        h_flex_dir(cx)
-                            .items_center()
-                            .gap_2()
-                            .child(img("images/icon.png").flex_none().size(px(32.)).rounded(px(8.)))
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .text_base()
-                                    .font_bold()
-                                    .whitespace_nowrap()
-                                    .child(div().text_color(themes::hsla(palette.blue_btn)).child("yt"))
-                                    .child(div().text_color(theme.foreground).child("Downloader")),
-                            ),
-                    ),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .w(px(sidebar::COLLAPSED_INNER_WIDTH))
-                        .justify_center()
-                        .child(
-                            Button::new("sidebar-collapse-btn")
-                                .ghost()
-                                .with_size(Size::Size(px(32.)))
-                                .cursor_pointer()
-                                .icon(
-                                    Icon::new(if collapsed {
-                                        AppIcon::SidebarOpen
-                                    } else {
-                                        AppIcon::SidebarClose
-                                    })
-                                    .size_5()
-                                    .text_color(theme.sidebar_foreground.opacity(0.7)),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |st, _| {
-                                        st.config.sidebar_collapsed = !st.config.sidebar_collapsed;
-                                        st.save();
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-            menu,
+            self.render_sidebar_brand(theme, palette, collapsed, cx),
+            self.render_sidebar_menu(theme, labels, cx),
             (
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .text_size(px(12.))
-                            .font_semibold()
-                            .child(theme_hdr),
-                    )
-                    .child(Select::new(&self.theme_select).with_size(Size::Small).cursor_pointer()),
-                Button::new("sidebar-cycle-theme")
-                    .cursor_pointer()
-                    .ghost()
-                    .with_size(Size::XSmall)
-                    .icon(IconName::Palette)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next_id = {
-                            let cur = &this.state.read(cx).config.theme;
-                            let pos = AVAILABLE_THEMES
-                                .iter()
-                                .position(|t| t.id.eq_ignore_ascii_case(cur))
-                                .unwrap_or(0);
-                            AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
-                        };
-                        transition_theme(next_id, cx);
-                        this.state.update(cx, |st, _| {
-                            st.config.theme = next_id.to_string();
-                            st.save();
-                        });
-                        cx.notify();
-                    })),
+                self.render_theme_picker(theme, labels),
+                self.render_theme_cycle_button(cx),
             ),
-        );
+        )
+    }
 
-        let downloading = st.ytdlp_download_progress;
-        let download_err = st.ytdlp_download_error.clone();
-        let has_system_ytdlp = self.system_ytdlp.is_some();
-        let slide_page_in = self.active_page != NavPage::Home;
-        div().relative().size_full().text_start(cx).child(h_flex_dir(cx)
-            .size_full()
-            .bg(theme.background)
-            .child(sidebar)
+    fn render_sidebar_brand(
+        &self,
+        theme: &Theme,
+        palette: &ThemePalette,
+        collapsed: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let brand = h_flex()
+            .flex_none()
+            .items_center()
+            .text_base()
+            .font_bold()
+            .whitespace_nowrap()
+            .child(div().text_color(themes::hsla(palette.blue_btn)).child("yt"))
+            .child(div().text_color(theme.foreground).child("Downloader"));
+
+        h_flex_dir(cx)
+            .w_full()
+            .mt_2()
+            .items_center()
             .child(
-                v_flex()
-                    .id("shell-content")
+                div().flex_1().min_w_0().overflow_hidden().child(
+                    h_flex_dir(cx)
+                        .items_center()
+                        .gap_2()
+                        .child(img("images/icon.png").flex_none().size(px(32.)).rounded(px(8.)))
+                        .child(brand),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(px(sidebar::COLLAPSED_INNER_WIDTH))
+                    .justify_center()
+                    .child(self.render_sidebar_collapse_button(theme, collapsed, cx)),
+            )
+    }
+
+    fn render_sidebar_collapse_button(
+        &self,
+        theme: &Theme,
+        collapsed: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        Button::new("sidebar-collapse-btn")
+            .ghost()
+            .with_size(Size::Size(px(32.)))
+            .cursor_pointer()
+            .icon(
+                Icon::new(if collapsed {
+                    AppIcon::SidebarOpen
+                } else {
+                    AppIcon::SidebarClose
+                })
+                .size_5()
+                .text_color(theme.sidebar_foreground.opacity(0.7)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |st, _| {
+                    st.config.sidebar_collapsed = !st.config.sidebar_collapsed;
+                    st.save();
+                });
+                cx.notify();
+            }))
+    }
+
+    fn render_sidebar_menu(
+        &self,
+        theme: &Theme,
+        labels: &ShellLabels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        v_flex().w_full().gap(px(6.)).children(
+            labels
+                .nav_items
+                .iter()
+                .map(|(label, icon, page)| self.render_nav_item(theme, label, *icon, *page, cx)),
+        )
+    }
+
+    fn render_nav_item(
+        &self,
+        theme: &Theme,
+        label: &str,
+        icon: AppIcon,
+        page: NavPage,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.active_page == page;
+
+        h_flex_dir(cx)
+            .id(format!("sidebar-{page:?}"))
+            .w_full()
+            .min_h(px(44.))
+            .px(px(12.))
+            .gap(px(12.))
+            .items_center()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(active, |item| {
+                item.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_foreground)
+            })
+            .when(!active, |item| {
+                item.text_color(theme.sidebar_foreground.opacity(0.65))
+                    .hover(|style| {
+                        style
+                            .bg(theme.sidebar_accent.opacity(0.2))
+                            .text_color(theme.sidebar_foreground)
+                    })
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .child(Icon::new(icon).with_size(Size::Size(px(20.)))),
+            )
+            .child(
+                div()
+                    .id(format!("sidebar-label-{page:?}"))
                     .test_support()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
                     .overflow_hidden()
-                    .when_some(app_update_label.filter(|_| !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences), |col, label| {
-                        col.child(
-                            div().px_3().pt_2().child(
-                                Button::new("shell-app-update").cursor_pointer().link().with_size(Size::Small).label(label)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        updater::show_dialog(&this.state, window, cx);
-                                    })),
-                            ),
-                        )
-                    })
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(active_view))
-                    .with_animation(
-                        ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
-                        Animation::new(PAGE_SLIDE_DURATION)
-                            .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                        move |el, delta| {
-                            el.opacity(0.2 + 0.8 * delta)
-                                .when(slide_page_in, |el| el.pt(px(8. * (1.0 - delta))))
-                        },
-                    ),
+                    .text_sm()
+                    .font_medium()
+                    .whitespace_nowrap()
+                    .child(label.to_string()),
             )
-        ).when(downloading.is_some(), |el| {
-            let pct = downloading.unwrap_or(0.0).clamp(0.0, 1.0);
-            el.child(div().absolute().inset_0().bg(gpui_kit::black().opacity(0.55)).flex().items_center().justify_center()
-                .child(v_flex().w(px(360.)).gap_3().rounded_lg().p_6().bg(theme.background).shadow_lg()
-                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(dl_ytdlp_title))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(dl_ytdlp_wait))
-                    .child(div().w_full().h(px(8.)).rounded_full().bg(theme.muted).overflow_hidden()
-                        .child(div().h_full().w(px((320. * pct).max(24.))).rounded_full().bg(theme.primary)))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{}%", (pct * 100.0).round() as u32)))))
-        }).when_some(download_err, |el, err_detail| {
-            el.child(
+            .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)))
+    }
+
+    fn render_theme_picker(&self, theme: &Theme, labels: &ShellLabels) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
                 div()
-                    .id("ytdlp-error-modal")
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::black().opacity(0.55))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .text_color(theme.muted_foreground)
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .child(labels.theme_header.clone()),
+            )
+            .child(
+                Select::new(&self.theme_select)
+                    .with_size(Size::Small)
+                    .cursor_pointer(),
+            )
+    }
+
+    fn render_theme_cycle_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        Button::new("sidebar-cycle-theme")
+            .cursor_pointer()
+            .ghost()
+            .with_size(Size::XSmall)
+            .icon(IconName::Palette)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let next_id = {
+                    let cur = &this.state.read(cx).config.theme;
+                    let pos = AVAILABLE_THEMES
+                        .iter()
+                        .position(|t| t.id.eq_ignore_ascii_case(cur))
+                        .unwrap_or(0);
+                    AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
+                };
+                transition_theme(next_id, cx);
+                this.state.update(cx, |st, _| {
+                    st.config.theme = next_id.to_string();
+                    st.save();
+                });
+                cx.notify();
+            }))
+    }
+
+    // ── Content & overlays ──────────────────────────────────────────────────
+
+    fn render_shell_content(
+        &self,
+        active_view: AnyElement,
+        labels: &ShellLabels,
+        show_update_banner: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let slide_page_in = self.active_page != NavPage::Home;
+
+        v_flex()
+            .id("shell-content")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .when_some(
+                labels.app_update.clone().filter(|_| show_update_banner),
+                |col, label| col.child(self.render_app_update_banner(label, cx)),
+            )
+            .child(div().flex_1().min_h_0().overflow_hidden().child(active_view))
+            .with_animation(
+                ElementId::NamedInteger("page-fade".into(), self.nav_anim_epoch),
+                Animation::new(PAGE_SLIDE_DURATION).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                move |el, delta| {
+                    el.opacity(0.2 + 0.8 * delta)
+                        .when(slide_page_in, |el| el.pt(px(8. * (1.0 - delta))))
+                },
+            )
+    }
+
+    fn render_app_update_banner(&self, label: String, cx: &Context<Self>) -> impl IntoElement {
+        div().px_3().pt_2().child(
+            Button::new("shell-app-update")
+                .cursor_pointer()
+                .link()
+                .with_size(Size::Small)
+                .label(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    updater::show_dialog(&this.state, window, cx);
+                })),
+        )
+    }
+
+    fn render_ytdlp_download_overlay(theme: &Theme, labels: &ShellLabels, progress: f32) -> Div {
+        let pct = progress.clamp(0.0, 1.0);
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w(px(360.))
+                    .gap_3()
+                    .rounded_lg()
+                    .p_6()
+                    .bg(theme.background)
+                    .shadow_lg()
                     .child(
-                        v_flex()
-                            .w(px(440.))
-                            .gap_3()
-                            .rounded_lg()
-                            .p_6()
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.border)
-                            .shadow_lg()
+                        div()
+                            .text_lg()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(labels.downloading_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(labels.downloading_wait.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .whitespace_normal()
-                                    .child(dl_err_title),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_normal()
-                                    .child(dl_err_hint),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(theme.secondary)
-                                    .text_xs()
-                                    .text_color(theme.danger)
-                                    .whitespace_normal()
-                                    .child(err_detail),
-                            )
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(
-                                        div().id("ytdlp-retry-btn").test_support().w_full().child(
-                                            Button::new("ytdlp-retry-action")
-                                                .cursor_pointer()
-                                                .primary()
-                                                .w_full()
-                                                .icon(IconName::RefreshCw)
-                                                .label(retry_lbl)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.start_ytdlp_download(cx);
-                                                })),
-                                        ),
-                                    )
-                                    .child(
-                                        div().id("ytdlp-browse-btn").test_support().w_full().child(
-                                            Button::new("ytdlp-browse-action")
-                                                .cursor_pointer()
-                                                .outline()
-                                                .w_full()
-                                                .icon(IconName::FolderOpen)
-                                                .label(browse_lbl)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.browse_ytdlp_fallback(cx);
-                                                })),
-                                        ),
-                                    )
-                                    .when(has_system_ytdlp, |col| {
-                                        col.child(
-                                            div().id("ytdlp-system-btn").test_support().w_full().child(
-                                                Button::new("ytdlp-system-action")
-                                                    .cursor_pointer()
-                                                    .outline()
-                                                    .w_full()
-                                                    .label(system_lbl)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.use_system_ytdlp_fallback(cx);
-                                                    })),
-                                            ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                h_flex_dir(cx)
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .pt_1()
-                                    .when(!cfg!(target_os = "freebsd"), |row| {
-                                        row.child(Button::new("ytdlp-github-btn")
-                                            .cursor_pointer()
-                                            .link()
-                                            .with_size(Size::Small)
-                                            .icon(IconName::ExternalLink)
-                                            .label(github_lbl)
-                                            .on_click(|_, _, cx| {
-                                                cx.open_url("https://github.com/yt-dlp/yt-dlp/releases");
-                                            }))
-                                    })
-                                    .child(
-                                        Button::new("ytdlp-quit-btn")
-                                            .cursor_pointer()
-                                            .link()
-                                            .with_size(Size::Small)
-                                            .label(quit_lbl)
-                                            .on_click(|_, _, cx| {
-                                                cx.quit();
-                                            }),
-                                    ),
+                                    .h_full()
+                                    .w(px((320. * pct).max(24.)))
+                                    .rounded_full()
+                                    .bg(theme.primary),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}%", (pct * 100.0).round() as u32)),
                     ),
             )
-        })
+    }
+
+    fn render_ytdlp_error_overlay(
+        &self,
+        theme: &Theme,
+        labels: &ShellLabels,
+        has_system_ytdlp: bool,
+        error: String,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("ytdlp-error-modal")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w(px(440.))
+                    .gap_3()
+                    .rounded_lg()
+                    .p_6()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .whitespace_normal()
+                            .child(labels.ytdlp_error_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(labels.ytdlp_error_hint.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p_2()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .whitespace_normal()
+                            .child(error),
+                    )
+                    .child(self.render_ytdlp_recovery_actions(labels, has_system_ytdlp, cx))
+                    .child(self.render_ytdlp_error_footer(labels, cx)),
+            )
+    }
+
+    fn render_ytdlp_recovery_actions(
+        &self,
+        labels: &ShellLabels,
+        has_system_ytdlp: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(overlay_action_slot(
+                "ytdlp-retry-btn",
+                Button::new("ytdlp-retry-action")
+                    .cursor_pointer()
+                    .primary()
+                    .w_full()
+                    .icon(IconName::RefreshCw)
+                    .label(labels.retry.clone())
+                    .on_click(cx.listener(|this, _, _, cx| this.start_ytdlp_download(cx))),
+            ))
+            .child(overlay_action_slot(
+                "ytdlp-browse-btn",
+                Button::new("ytdlp-browse-action")
+                    .cursor_pointer()
+                    .outline()
+                    .w_full()
+                    .icon(IconName::FolderOpen)
+                    .label(labels.browse.clone())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_ytdlp_fallback(cx))),
+            ))
+            .when(has_system_ytdlp, |col| {
+                col.child(overlay_action_slot(
+                    "ytdlp-system-btn",
+                    Button::new("ytdlp-system-action")
+                        .cursor_pointer()
+                        .outline()
+                        .w_full()
+                        .label(labels.use_system.clone())
+                        .on_click(cx.listener(|this, _, _, cx| this.use_system_ytdlp_fallback(cx))),
+                ))
+            })
+    }
+
+    fn render_ytdlp_error_footer(
+        &self,
+        labels: &ShellLabels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .justify_between()
+            .pt_1()
+            .when(!cfg!(target_os = "freebsd"), |row| {
+                row.child(
+                    Button::new("ytdlp-github-btn")
+                        .cursor_pointer()
+                        .link()
+                        .with_size(Size::Small)
+                        .icon(IconName::ExternalLink)
+                        .label(labels.github.clone())
+                        .on_click(|_, _, cx| {
+                            cx.open_url("https://github.com/yt-dlp/yt-dlp/releases");
+                        }),
+                )
+            })
+            .child(
+                Button::new("ytdlp-quit-btn")
+                    .cursor_pointer()
+                    .link()
+                    .with_size(Size::Small)
+                    .label(labels.quit.clone())
+                    .on_click(|_, _, cx| {
+                        cx.quit();
+                    }),
+            )
     }
 }
+
+/// Wraps a startup-overlay action in a testable, full-width slot.
+fn overlay_action_slot(id: &'static str, button: impl IntoElement) -> impl IntoElement {
+    div().id(id).test_support().w_full().child(button)
+}
+
+impl Render for MainShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_view = self.render_active_page(window, cx);
+        let labels = ShellLabels::from_state(self.state.read(cx));
+        let (collapsed, palette, downloading, download_error) = {
+            let st = self.state.read(cx);
+            (
+                st.config.sidebar_collapsed,
+                themes::active_palette_or(&st.config.theme, cx),
+                st.ytdlp_download_progress,
+                st.ytdlp_download_error.clone(),
+            )
+        };
+        let show_update_banner =
+            !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences;
+        let has_system_ytdlp = self.system_ytdlp.is_some();
+        let theme = cx.theme().clone();
+
+        div()
+            .relative()
+            .size_full()
+            .text_start(cx)
+            .child(
+                h_flex_dir(cx)
+                    .size_full()
+                    .bg(theme.background)
+                    .child(self.render_sidebar(&theme, &palette, collapsed, &labels, cx))
+                    .child(self.render_shell_content(active_view, &labels, show_update_banner, cx)),
+            )
+            .when_some(downloading, |el, progress| {
+                el.child(Self::render_ytdlp_download_overlay(
+                    &theme, &labels, progress,
+                ))
+            })
+            .when_some(download_error, |el, error| {
+                el.child(self.render_ytdlp_error_overlay(&theme, &labels, has_system_ytdlp, error, cx))
+            })
+    }
+}
+
 
 fn initial_window_bounds(cfg: &ytdownloader_core::config::AppConfig, cx: &gpui_kit::App) -> WindowBounds {
     let bounds = cfg
