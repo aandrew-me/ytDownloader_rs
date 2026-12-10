@@ -9303,9 +9303,7 @@ dependencies = [
 name = "ytdownloader-core"
 version = "0.5.0"
 dependencies = [
- "base64 0.22.1",
  "fastcdc",
- "minisign-verify",
  "reqwest 0.13.5",
  "semver",
  "serde",

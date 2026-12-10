@@ -6,8 +6,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use minisign_verify::{PublicKey, Signature};
 use reqwest::StatusCode;
 use reqwest::blocking::Response;
 use reqwest::header::{CONTENT_RANGE, HeaderMap, RANGE, USER_AGENT};
@@ -38,7 +36,6 @@ pub const RELEASES: &str = "https://github.com/aandrew-me/ytdownloader_rs/releas
 const RELEASE_API: &str =
     "https://api.github.com/repos/aandrew-me/ytdownloader_rs/releases?per_page=50";
 const MANIFEST: &str = "updater.json";
-const SIGNATURE: &str = "updater.json.sig";
 const PAYLOAD: &str = "payload";
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
 const MAX_PAYLOAD: u64 = 512 * 1024 * 1024;
@@ -119,7 +116,7 @@ impl AssetFile {
 
     fn verify(&self, size: u64, hash: &str) -> Result<(), String> {
         if size != self.size || !hash.eq_ignore_ascii_case(&self.sha256) {
-            return Err("Update did not match the signed size or checksum".into());
+            return Err("Update did not match the expected size or checksum".into());
         }
         Ok(())
     }
@@ -134,7 +131,6 @@ pub struct Offer {
 #[derive(Clone, Debug)]
 struct Package {
     manifest: Vec<u8>,
-    signature: Vec<u8>,
     asset: Asset,
 }
 
@@ -150,7 +146,6 @@ pub fn check(
     current: &str,
     beta: bool,
     target: Option<&str>,
-    public_key: Option<&str>,
     proxy: &ProxyPolicy,
 ) -> Result<Option<Offer>, String> {
     let current = Version::parse(current).map_err(|e| e.to_string())?;
@@ -160,19 +155,14 @@ pub fn check(
     let Some(release) = newest_release(releases, &current, beta) else {
         return Ok(None);
     };
-    let package = match (target, public_key, release.manifest_available) {
-        (Some(target), Some(key), true) => {
+    let package = match (target, release.manifest_available) {
+        (Some(target), true) => {
             let manifest = fetch(&release.asset_url(MANIFEST), proxy, MAX_METADATA)?;
-            let signature = fetch(&release.asset_url(SIGNATURE), proxy, MAX_METADATA)?;
-            let (version, asset) = verified_manifest(&manifest, &signature, key, target)?;
+            let (version, asset) = parse_manifest(&manifest, target)?;
             if version != release.version {
                 return Err("Update manifest does not match the release version".into());
             }
-            Some(Package {
-                manifest,
-                signature,
-                asset,
-            })
+            Some(Package { manifest, asset })
         }
         _ => None,
     };
@@ -190,9 +180,7 @@ fn newest_release(releases: Vec<GitHubRelease>, current: &Version, beta: bool) -
             {
                 return None;
             }
-            let manifest_available = [MANIFEST, SIGNATURE]
-                .iter()
-                .all(|name| release.assets.iter().any(|asset| asset.name == *name));
+            let manifest_available = release.assets.iter().any(|asset| asset.name == MANIFEST);
             Some(Release {
                 version,
                 notes: release.body,
@@ -202,21 +190,7 @@ fn newest_release(releases: Vec<GitHubRelease>, current: &Version, beta: bool) -
         .max_by(|a, b| a.version.cmp_precedence(&b.version))
 }
 
-fn verified_manifest(
-    manifest: &[u8],
-    signature: &[u8],
-    public_key: &str,
-    target: &str,
-) -> Result<(Version, Asset), String> {
-    let decode = |bytes: &[u8]| -> Result<String, String> {
-        let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-        let decoded = STANDARD.decode(text.trim()).map_err(|e| e.to_string())?;
-        String::from_utf8(decoded).map_err(|e| e.to_string())
-    };
-    let key = PublicKey::decode(&decode(public_key.as_bytes())?).map_err(|e| e.to_string())?;
-    let signature = Signature::decode(&decode(signature)?).map_err(|e| e.to_string())?;
-    key.verify(manifest, &signature, false)
-        .map_err(|e| format!("Invalid update manifest signature: {e}"))?;
+fn parse_manifest(manifest: &[u8], target: &str) -> Result<(Version, Asset), String> {
     let mut manifest: Manifest = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
     let version = Version::parse(&manifest.version).map_err(|e| e.to_string())?;
     let asset = manifest
@@ -281,7 +255,6 @@ pub fn download(
         |file, progress| transfer(&url, proxy, asset.size, file, progress),
     )?;
     std::fs::write(path.join(MANIFEST), &package.manifest).map_err(|e| e.to_string())?;
-    std::fs::write(path.join(SIGNATURE), &package.signature).map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
@@ -329,13 +302,8 @@ fn stage_payload(
     Ok(())
 }
 
-/// Rechecks the signed version, target and bytes in the installer process before use.
-pub fn load_staged(
-    dir: &Path,
-    current: &str,
-    target: &str,
-    public_key: &str,
-) -> Result<Vec<u8>, String> {
+/// Rechecks the version, target and bytes in the installer process before use.
+pub fn load_staged(dir: &Path, current: &str, target: &str) -> Result<Vec<u8>, String> {
     fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
@@ -348,8 +316,7 @@ pub fn load_staged(
         Ok(bytes)
     }
     let manifest = read(&dir.join(MANIFEST), MAX_METADATA)?;
-    let signature = read(&dir.join(SIGNATURE), MAX_METADATA)?;
-    let (version, asset) = verified_manifest(&manifest, &signature, public_key, target)?;
+    let (version, asset) = parse_manifest(&manifest, target)?;
     let current = Version::parse(current).map_err(|e| e.to_string())?;
     if !version.cmp_precedence(&current).is_gt() {
         return Err("The update must be newer than the running version".into());
@@ -418,7 +385,7 @@ fn transfer(
         }
         transferred += count as u64;
         if transferred > size {
-            return Err("Update exceeded the signed size".into());
+            return Err("Update exceeded the expected size".into());
         }
         let chunk = &buffer[..count];
         hasher.update(chunk);
@@ -430,7 +397,7 @@ fn transfer(
         }
     }
     if transferred != size {
-        return Err("Update did not match the signed size".into());
+        return Err("Update did not match the expected size".into());
     }
     Ok(hex_digest(hasher.finalize()))
 }
@@ -563,12 +530,17 @@ mod tests {
             {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[]},
             {"tag_name":"v2.0.0-beta.2","draft":false,"prerelease":true,"assets":[]},
             {"tag_name":"v2.0.0-beta.10","draft":false,"prerelease":true,"assets":[]},
-            {"tag_name":"v1.2.0","draft":false,"prerelease":false,"assets":[]}
+            {"tag_name":"v1.2.0","draft":false,"prerelease":false,"assets":[{"name":"updater.json"}]}
         ]"#,
             )
             .expect("fixture")
         };
         let current = Version::new(1, 0, 0);
+        assert!(
+            newest_release(releases(), &current, false)
+                .unwrap()
+                .manifest_available
+        );
         assert_eq!(
             newest_release(releases(), &current, false)
                 .unwrap()
@@ -587,31 +559,20 @@ mod tests {
     }
 
     #[test]
-    fn staged_update_requires_the_signed_version_target_and_payload() {
-        // Generated with cargo packager signer. The disposable private key is absent.
-        const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDZEMEYwNjFGMUJBNUQKUldSZHV2Rmg4TkFHQ0xXdWFpK2ZPQWQ3NTVmZ0VGYmo5MHk3Ukg2YWVUWnliL1pDYXlxUXBYMm8K";
-        const SIG: &str = concat!(
-            "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGNhcmdvLXBhY2thZ2VyIHNlY3JldCBrZXkK",
-            "UlVSZHV2Rmg4TkFHQ0VOcG5aMW1Id0J1dkt0Q0pGU1ovTU5xemJOMHdUb3ZKczljVG1yL2VNRGZCUzUy",
-            "WFFYM01pMk1Pa1B6alV0dXcybm0rZ2ppdlVacHdsVVVJeVRKZUFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRp",
-            "bWVzdGFtcDoxNzk2MjEzMjU4CWZpbGU6dXBkYXRlci5qc29uCktHcEFaU2UxbDg3VTdUN0t6SkkvTk1l",
-            "SDY3eXQ5UmR2cTA5aGF4NVR2K1FSdVVWWFBwRHFDcEliOUJuN3d0WXlyZ0czQ3dWWXA4RXp3OCs4dmoy",
-            "eUNBPT0K",
-        );
+    fn staged_update_checks_version_target_and_payload_without_a_signature() {
         const DATA: &str = r#"{"version":"2.0.0","platforms":{"windows-x86_64":{"name":"example-setup.exe","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}}"#;
         const TARGET: &str = "windows-x86_64";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         std::fs::write(path.join(MANIFEST), DATA).unwrap();
-        std::fs::write(path.join(SIGNATURE), SIG).unwrap();
         std::fs::write(path.join(PAYLOAD), b"abc").unwrap();
-        assert_eq!(load_staged(path, "1.0.0", TARGET, KEY).unwrap(), b"abc");
-        assert!(load_staged(path, "2.0.0", TARGET, KEY).is_err());
-        assert!(load_staged(path, "1.0.0", "linux-x86_64", KEY).is_err());
+        assert_eq!(load_staged(path, "1.0.0", TARGET).unwrap(), b"abc");
+        assert!(load_staged(path, "2.0.0", TARGET).is_err());
+        assert!(load_staged(path, "1.0.0", "linux-x86_64").is_err());
         std::fs::write(path.join(PAYLOAD), b"def").unwrap();
-        assert!(load_staged(path, "1.0.0", TARGET, KEY).is_err());
+        assert!(load_staged(path, "1.0.0", TARGET).is_err());
         std::fs::write(path.join(PAYLOAD), b"abc").unwrap();
         std::fs::write(path.join(MANIFEST), DATA.replace("2.0.0", "3.0.0")).unwrap();
-        assert!(load_staged(path, "1.0.0", TARGET, KEY).is_err());
+        assert_eq!(load_staged(path, "1.0.0", TARGET).unwrap(), b"abc");
     }
 }

@@ -20,9 +20,6 @@ use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::SmoothScrollElement as _;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-fn public_key() -> Option<&'static str> {
-    option_env!("YTDL_UPDATE_PUBLIC_KEY").filter(|key| !key.trim().is_empty())
-}
 pub const APPLY_ARG: &str = "--apply-app-update";
 pub const ERROR_ARG: &str = "--app-update-error";
 
@@ -73,13 +70,7 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
         let target = package
             .as_ref()
             .and_then(|_| cargo_packager_updater::target());
-        updater::check(
-            VERSION,
-            beta,
-            target.as_deref(),
-            public_key(),
-            &proxy,
-        )
+        updater::check(VERSION, beta, target.as_deref(), &proxy)
     });
     let state = state.clone();
     cx.spawn(async move |cx| {
@@ -357,10 +348,9 @@ pub fn apply_staged(dir: &Path) -> Result<(), String> {
     }
     let package = installed_package().ok_or("This installation cannot update itself")?;
     let target = cargo_packager_updater::target().ok_or("Unsupported update target")?;
-    let public_key = public_key().ok_or("This build has no update signing key")?;
-    let bytes = updater::load_staged(&dir, VERSION, &target, public_key);
+    let bytes = updater::load_staged(&dir, VERSION, &target);
     // The paths are supplied on the command line. Remove only the updater's known files.
-    for name in ["payload", "updater.json", "updater.json.sig"] {
+    for name in ["payload", "updater.json"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
     let _ = std::fs::remove_dir(dir);
@@ -375,27 +365,18 @@ pub fn apply_staged(dir: &Path) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let result = bytes.and_then(|bytes| install(&package, bytes, target, public_key));
+    let result = bytes.and_then(|bytes| install(&package, bytes, target));
     drop(guard);
     // On Windows a successful NSIS handoff exits and the installer relaunches the app (/R).
     relaunch(&package.path, result.as_ref().err().map(String::as_str))?;
     result
 }
 
-fn install(
-    package: &InstalledPackage,
-    bytes: Vec<u8>,
-    target: String,
-    key: &str,
-) -> Result<(), String> {
-    // The crate handles package installation. Our signed manifest binds the version,
-    // target and checksum, and our downloader uses the app's selected proxy.
+fn install(package: &InstalledPackage, bytes: Vec<u8>, target: String) -> Result<(), String> {
+    // The downloader and installer helper have already checked the package checksum.
     #[allow(unused_mut)]
     let mut update = Update {
-        config: cargo_packager_updater::Config {
-            pubkey: key.to_owned(),
-            ..Default::default()
-        },
+        config: cargo_packager_updater::Config::default(),
         current_version: VERSION.into(),
         version: String::new(),
         date: None,

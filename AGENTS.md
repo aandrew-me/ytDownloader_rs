@@ -31,7 +31,7 @@ Follow GPUI Kit's Coding Guides and Design Guides.
 
 ## Differential app updates
 
-The release workflow publishes a signed manifest that includes the size and SHA-256 of each NSIS and AppImage block map. The updater uses the installed AppImage or a cached NSIS installer to download only missing byte ranges when the savings are sufficient. It falls back to the full signed package when needed.
+The release workflow publishes a manifest that includes the size and SHA-256 of each NSIS and AppImage block map. The updater uses the installed AppImage or a cached NSIS installer to download only missing byte ranges when the savings are sufficient. It falls back to the full package when needed.
 
 NSIS keeps one installer copy beside the installed app (about 54 MB for current builds) and removes it on uninstall. Existing NSIS installations without this cache download one full update to create it.
 
