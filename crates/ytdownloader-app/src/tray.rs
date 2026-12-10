@@ -30,7 +30,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use ytdownloader_core::i18n::Translations;
 
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/images/icon.png");
+use crate::assets::APP_ICON_PNG;
+
 const TRAY_ID: &str = "ytdownloader-tray";
 /// Stable Windows taskbar pinning/overflow identity (see `TrayIconBuilder::with_guid`).
 const TRAY_GUID_WINDOWS: u128 = 0x7974_446f_776e_6c6f_6164_6572_5472_6179;
@@ -231,7 +232,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 }
 
 fn load_tray_icon() -> Option<Icon> {
-    let (rgba, width, height) = decode_png_rgba(TRAY_ICON_PNG)?;
+    let (rgba, width, height) = decode_png_rgba(APP_ICON_PNG)?;
     Icon::from_rgba(rgba, width, height).ok()
 }
 
@@ -532,7 +533,7 @@ mod tests {
 
     #[test]
     fn decodes_embedded_png_tray_icon() {
-        let (rgba, width, height) = decode_png_rgba(TRAY_ICON_PNG).expect("valid PNG icon");
+        let (rgba, width, height) = decode_png_rgba(APP_ICON_PNG).expect("valid PNG icon");
         assert!(width > 0 && height > 0);
         assert_eq!(rgba.len(), (width * height * 4) as usize);
         assert!(Icon::from_rgba(rgba, width, height).is_ok());

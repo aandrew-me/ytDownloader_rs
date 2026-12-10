@@ -1078,19 +1078,28 @@ struct TrayAppRuntime {
     quitting: Arc<AtomicBool>,
 }
 
-fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
-    let window_bounds = initial_window_bounds(&runtime.state.read(cx).config, cx);
-    let palette = themes::palette_for(&runtime.state.read(cx).config.theme);
-    let options = WindowOptions {
+fn main_window_options(window_bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(680.), px(500.))),
         app_id: Some(taskbar_progress::DESKTOP_APP_ID.into()),
+        // X11 panels can use the window icon when an AppImage has no installed desktop entry.
+        #[cfg(any(test, target_os = "linux", target_os = "freebsd"))]
+        icon: image::load_from_memory_with_format(assets::APP_ICON_PNG, image::ImageFormat::Png)
+            .ok()
+            .map(|icon| Arc::new(icon.thumbnail(128, 128).into_rgba8())),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_DISPLAY_NAME.into()),
             ..Default::default()
         }),
         ..Default::default()
-    };
+    }
+}
+
+fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+    let window_bounds = initial_window_bounds(&runtime.state.read(cx).config, cx);
+    let palette = themes::palette_for(&runtime.state.read(cx).config.theme);
+    let options = main_window_options(window_bounds);
 
     let rt_close = runtime.clone();
     let state_for_build = runtime.state.clone();
@@ -1571,6 +1580,14 @@ mod ui_tests {
     use gpui_kit::base::LayoutDirection;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, base::Root};
+
+    #[test]
+    fn main_window_provides_an_icon_for_x11_panels() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1020.), px(760.)));
+        let options = main_window_options(WindowBounds::Windowed(bounds));
+        let icon = options.icon.expect("main window should supply its icon to X11");
+        assert_eq!(icon.dimensions(), (128, 128));
+    }
 
     fn open_shell(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<MainShell>) {
         cx.update(|cx| {

@@ -12,6 +12,7 @@ use gpui_kit::{
 const INTER_TTF: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 const UBUNTU_TTF: &[u8] = include_bytes!("../assets/fonts/Ubuntu-Regular.ttf");
 const JETBRAINS_MONO_TTF: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../assets/images/icon.png");
 
 /// Returns `true` if `url` is an `http://` or `https://` URL safe to fetch or open externally.
 pub fn is_http_url(url: &str) -> bool {
@@ -98,7 +99,7 @@ impl IconNamed for AppIcon {
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     // Original PNGs
-    ("images/icon.png", include_bytes!("../assets/images/icon.png")),
+    ("images/icon.png", APP_ICON_PNG),
     ("images/yt-dlp.png", include_bytes!("../assets/images/yt-dlp.png")),
     ("images/ffmpeg.png", include_bytes!("../assets/images/ffmpeg.png")),
     ("images/thumb.png", include_bytes!("../assets/images/thumb.png")),
