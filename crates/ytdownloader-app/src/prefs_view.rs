@@ -1193,9 +1193,7 @@ impl PrefsView {
         let release_link = offer.map(|offer| offer.release.url());
         let notes = offer
             .and_then(|offer| offer.release.notes.as_deref())
-            .map(str::trim)
-            .filter(|notes| !notes.is_empty())
-            .map(|notes| notes.chars().take(240).collect::<String>());
+            .filter(|notes| !notes.trim().is_empty());
         let theme = cx.theme();
         let phase_color = if is_error {
             theme.danger
@@ -1230,11 +1228,11 @@ impl PrefsView {
             })
             .when_some(notes, |details, notes| {
                 details.child(
-                    div()
+                    updater::release_notes_markdown("pref-app-update-notes", notes)
                         .text_sm()
                         .text_color(phase_color)
                         .whitespace_normal()
-                        .child(notes),
+                        .max_lines(5),
                 )
             })
             .when_some(release_link, |details, url| {

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use cargo_packager_updater::{Update, UpdateFormat};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, Entity, InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
@@ -14,6 +15,7 @@ use ytdownloader_core::config::acquire_single_instance_lock;
 use ytdownloader_core::updater::{self, Offer};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
+use crate::assets::is_http_url;
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::SmoothScrollElement as _;
 
@@ -99,6 +101,12 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
+pub(crate) fn release_notes_markdown(id: &'static str, notes: &str) -> TextView {
+    TextView::markdown(id, notes.to_owned())
+        .min_w_0()
+        .link(|link, _| is_http_url(&link.url).then(|| link.clone()))
+}
+
 pub fn show_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let state = state.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -112,8 +120,7 @@ pub fn show_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) 
         }
         let notes = offer
             .and_then(|offer| offer.release.notes.as_deref())
-            .map(str::trim)
-            .filter(|notes| !notes.is_empty())
+            .filter(|notes| !notes.trim().is_empty())
             .unwrap_or_else(|| tr.t("noDetailsAvailable"));
         let theme = cx.theme();
         let mut body = v_flex().gap_3().text_sm().whitespace_normal();
@@ -131,7 +138,7 @@ pub fn show_dialog(state: &Entity<AppState>, window: &mut Window, cx: &mut App) 
                             .bg(theme.muted)
                             .p_3()
                             .smooth_y_scrollbar()
-                            .child(notes.to_owned()),
+                            .child(release_notes_markdown("app-update-notes", notes)),
                     ),
             );
         }
