@@ -257,7 +257,9 @@ impl Default for AppConfig {
     }
 }
 
-/// Returns Electron-compatible `userData` directory (`%APPDATA%/ytdownloader` on Windows).
+/// Returns this app's own data directory in the OS config location
+/// (`%APPDATA%/ytdownloader-rs` on Windows, `~/Library/Application Support/ytdownloader-rs`
+/// on macOS, `$XDG_CONFIG_HOME/ytdownloader-rs` on Linux).
 pub fn user_data_dir() -> PathBuf {
     #[cfg(windows)]
     let base = env::var_os("APPDATA")
@@ -276,7 +278,7 @@ pub fn user_data_dir() -> PathBuf {
         .or_else(|| crate::binaries::home_dir().map(|h| h.join(".config")))
         .unwrap_or_else(env::temp_dir);
 
-    base.join("ytdownloader")
+    base.join("ytdownloader-rs")
 }
 
 pub fn config_file_path() -> PathBuf {
