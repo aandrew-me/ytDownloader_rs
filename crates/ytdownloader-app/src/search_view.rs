@@ -142,14 +142,14 @@ impl SearchView {
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let box_toggle = palette.surface_color(palette.box_toggle);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
         let green = hsla(palette.green_btn);
-        let material = palette.backdrop.is_enabled();
+        let material = palette.uses_material_layout();
 
         let (open_label, copy_label) = {
             let tr = &self.state.read(cx).translations;
@@ -309,7 +309,7 @@ impl Render for SearchView {
             )
         };
 
-        let box_main = hsla(palette.box_main);
+        let box_main = palette.surface_color(palette.box_main);
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let red = hsla(palette.red_btn);
@@ -321,7 +321,7 @@ impl Render for SearchView {
         let query = self.query_input.read(cx);
         let focused = query.focus_handle(cx).is_focused(window);
         let empty = query.value().is_empty();
-        let material = palette.backdrop.is_enabled();
+        let material = palette.uses_material_layout();
 
         let mut cards = Vec::with_capacity(self.results.len());
         for (idx, item) in self.results.iter().enumerate() {

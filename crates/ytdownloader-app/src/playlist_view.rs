@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -41,9 +41,12 @@ use ytdownloader_core::ytdlp::{
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
+use crate::paste_button;
 use crate::progress_bar::ProgressBar;
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
-use crate::themes::{ThemePalette, active_palette_or, hsla};
+use crate::themes::{
+    ThemePalette, active_palette_or, frosted_surface_style, glass_style, hsla,
+};
 
 #[derive(Clone)]
 struct SelectOpt {
@@ -148,6 +151,11 @@ pub struct PlaylistView {
     mode: PlaylistMode,
     focus_handle: FocusHandle,
 
+    // Paste button interaction
+    paste_hovered: bool,
+    paste_mouse_down: bool,
+    paste_key_until: Option<Instant>,
+
     // Batch mode state
     batch_url: Option<String>,
     batch_media: MediaKind,
@@ -243,18 +251,84 @@ fn white() -> Hsla {
     rgb(0xffffff).into()
 }
 
-fn style_primary_playlist_action(button: BaseButton, theme: &Theme) -> BaseButton {
-    let hover = theme.button_primary_hover;
-    let pressed = theme.button_primary_active;
+fn style_primary_playlist_action(button: BaseButton, theme: &Theme, frosted: bool) -> BaseButton {
     let focus = theme.ring;
+    let (fill, border, hover, pressed) = if frosted {
+        (
+            focus.alpha(0.16),
+            focus.alpha(0.34),
+            focus.alpha(0.23),
+            focus.alpha(0.11),
+        )
+    } else {
+        (
+            theme.button_primary,
+            theme.transparent,
+            theme.button_primary_hover,
+            theme.button_primary_active,
+        )
+    };
     button
         .rounded(theme.radius)
-        .bg(theme.button_primary)
+        .bg(fill)
         .border_1()
-        .border_color(theme.transparent)
+        .border_color(border)
         .focus_visible(move |style| style.border_color(focus))
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
+}
+
+fn playlist_button(button: Button, accent: Hsla, destructive: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let frosted = frosted_surface_style(cx);
+    let (fill, hover, pressed, foreground) = if frosted && destructive {
+        (
+            accent.alpha(0.20),
+            accent.alpha(0.34),
+            accent.alpha(0.44),
+            theme.foreground.blend(accent.opacity(0.22)),
+        )
+    } else if frosted {
+        (
+            theme.ring.alpha(0.16),
+            theme.ring.alpha(0.23),
+            theme.ring.alpha(0.11),
+            theme.foreground,
+        )
+    } else {
+        (accent, accent.opacity(0.88), accent.opacity(0.76), white())
+    };
+    button
+        .cursor_pointer()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(fill)
+                .foreground(foreground)
+                .hover(hover)
+                .active(pressed),
+        )
+        .bg(fill)
+        .when(frosted, |button| {
+            let border = if destructive { accent } else { theme.ring };
+            button.border_1().border_color(border.alpha(0.34))
+        })
+}
+
+fn frosted_playlist_secondary(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    button
+        .secondary()
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.border)
+}
+
+fn disabled_playlist_fill(accent: Hsla, cx: &App) -> Hsla {
+    if frosted_surface_style(cx) {
+        cx.theme().secondary.opacity(0.45)
+    } else {
+        accent.opacity(0.20)
+    }
 }
 
 fn copy_error_button(
@@ -351,18 +425,19 @@ struct PaletteColors {
 
 impl PaletteColors {
     fn from_palette(palette: ThemePalette) -> Self {
+        let surface_alpha = palette.surface_color(palette.box_main).a;
         let fg = hsla(palette.text);
         Self {
-            material: palette.backdrop.is_enabled(),
-            bg: hsla(palette.background),
-            box_main: hsla(palette.box_main),
-            box_toggle: hsla(palette.box_toggle),
+            material: palette.uses_material_layout(),
+            bg: palette.surface_color(palette.background),
+            box_main: palette.surface_color(palette.box_main),
+            box_toggle: palette.surface_color(palette.box_toggle),
             box_toggle_on: hsla(palette.box_toggle_on),
-            item_bg: hsla(palette.item_bg),
-            card_inset: mix_hex(palette.item_bg, palette.box_main, 0.65),
+            item_bg: palette.surface_color(palette.item_bg),
+            card_inset: mix_hex(palette.item_bg, palette.box_main, 0.65).alpha(surface_alpha),
             close_bg: mix_hex(palette.item_bg, palette.box_main, 0.90),
-            list_bg: mix_hex(palette.item_bg, palette.box_main, 0.35),
-            border: hsla(palette.box_separation),
+            list_bg: mix_hex(palette.item_bg, palette.box_main, 0.35).alpha(surface_alpha),
+            border: palette.surface_border(),
             fg,
             muted: fg.opacity(0.68),
             green: hsla(palette.green_btn),
@@ -482,6 +557,9 @@ impl PlaylistView {
             state,
             mode: PlaylistMode::Batch,
             focus_handle: cx.focus_handle(),
+            paste_hovered: false,
+            paste_mouse_down: false,
+            paste_key_until: None,
             batch_url: None,
             batch_media: MediaKind::Video,
             batch_show_options: false,
@@ -1277,10 +1355,30 @@ impl PlaylistView {
         cx.notify();
     }
 
+    fn paste_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        const PRESS_DURATION: Duration = Duration::from_millis(150);
+        let until = cx.background_executor().now() + PRESS_DURATION;
+        self.paste_key_until = Some(until);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(until.saturating_duration_since(cx.background_executor().now()))
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.paste_key_until == Some(until) {
+                    this.paste_key_until = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.paste_from_clipboard(cx);
+    }
+
     fn render_paste_banner(
         &self,
         disabled: bool,
         material: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tr = &self.state.read(cx).translations;
@@ -1290,91 +1388,56 @@ impl PlaylistView {
             "Click to paste playlist link from clipboard",
         )
         .to_string();
-        let top = hsla(0x34d399);
-        let bottom = hsla(0x059669);
-        let hover_top = hsla(0x10b981);
-        let keycap_border = hsla(0x026b48).opacity(0.6);
-        let theme = cx.theme();
-
-        BaseButton::new("playlist-paste-btn")
-            .accessibility_label(label.clone())
-            .disabled(disabled)
-            .mx_auto()
-            .px_6()
-            .py_2p5()
-            .gap_3()
-            .items_center()
-            .line_height(gpui_kit::relative(1.25))
-            .when(material, |button| style_primary_playlist_action(button, theme))
-            .when(!material, |button| {
-                button.rounded(px(14.))
-                    .font_family("Ubuntu")
-                    .bg(linear_gradient(
-                        135.,
-                        linear_color_stop(top, 0.),
-                        linear_color_stop(bottom, 1.),
-                    ))
-                    .shadow(vec![BoxShadow {
-                        color: bottom.opacity(0.35),
-                        offset: point(px(0.), px(6.)),
-                        blur_radius: px(16.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .hover(move |style| {
-                        style.bg(linear_gradient(
-                            135.,
-                            linear_color_stop(hover_top, 0.),
-                            linear_color_stop(bottom, 1.),
-                        ))
-                    })
-            })
-            .text_color(white())
-            .when(material, |el| el.font_semibold())
-            .when(!material, |el| el.font_bold())
-            .text_base()
-            .when(disabled, |el| el.opacity(0.55))
-            .when(!disabled, |el| el.cursor_pointer())
-            .on_click(cx.listener(|this, _, _, cx| this.paste_from_clipboard(cx)))
-            .child(label)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(6.))
-                            .bg(white().opacity(0.16))
-                            .when(!material, |key| {
-                                key.border_b_2().border_color(keycap_border).font_family("Inter")
-                            })
-                            .text_xs()
-                            .font_semibold()
-                            .child("Ctrl"),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(6.))
-                            .bg(white().opacity(0.16))
-                            .when(!material, |key| {
-                                key.border_b_2().border_color(keycap_border).font_family("Inter")
-                            })
-                            .text_xs()
-                            .font_semibold()
-                            .child("V"),
-                    ),
-            )
+        let on_hover = cx.listener(|this, hovered, _, cx| {
+            this.paste_hovered = *hovered;
+            cx.notify();
+        });
+        let on_mouse_down = cx.listener(|this, _, _, cx| {
+            this.paste_mouse_down = true;
+            cx.notify();
+        });
+        let on_mouse_up = cx.listener(|this, _: &gpui_kit::MouseUpEvent, _, cx| {
+            if this.paste_mouse_down {
+                this.paste_mouse_down = false;
+                cx.notify();
+            }
+        });
+        let on_click = cx.listener(
+            |this, event: &gpui_kit::ClickEvent, _, cx| {
+                if event.is_keyboard() {
+                    this.paste_from_keyboard(cx);
+                } else {
+                    this.paste_from_clipboard(cx);
+                }
+            },
+        );
+        h_flex().w_full().justify_center().child(
+            paste_button::render_paste_button(
+                "playlist-paste-btn",
+                "playlist-paste-face",
+                "playlist-paste-motion",
+                label,
+                paste_button::PasteButtonStyle {
+                    material,
+                    disabled,
+                    hovered: self.paste_hovered && !disabled,
+                    pressed: self.paste_mouse_down || self.paste_key_until.is_some(),
+                },
+                window,
+                cx,
+                on_hover,
+                on_mouse_down,
+                on_mouse_up,
+                on_click,
+            ),
+        )
     }
 
     fn render_empty_state(palette: ThemePalette, title: String, hint: String) -> impl IntoElement {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
-        let material = palette.backdrop.is_enabled();
+        let material = palette.uses_material_layout();
 
         v_flex()
             .flex_1()
@@ -1383,7 +1446,7 @@ impl PlaylistView {
             .items_center()
             .justify_center()
             .gap_3()
-            .when(!material, |empty| empty.opacity(0.45))
+            .opacity(0.45)
             .child(
                 div()
                     .when(!material, |icon| {
@@ -1424,12 +1487,14 @@ impl PlaylistView {
         &self,
         palette: ThemePalette,
         reveal: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = PaletteColors::from_palette(palette);
         let paste_banner = self.render_paste_banner(
             self.batch_is_downloading,
-            palette.backdrop.is_enabled(),
+            palette.uses_material_layout(),
+            window,
             cx,
         );
         let tr = &self.state.read(cx).translations;
@@ -1879,6 +1944,7 @@ impl PlaylistView {
     ) -> impl IntoElement + use<> {
         let material = colors.material;
         let theme = cx.theme();
+        let frosted = frosted_surface_style(cx);
         h_flex().w_full().justify_center().child(
             BaseButton::new("pl-batch-download")
                 .accessibility_label(label.clone())
@@ -1886,8 +1952,10 @@ impl PlaylistView {
                 .max_w(px(320.))
                 .h(px(48.))
                 .cursor_pointer()
-                .when(material, |button| style_primary_playlist_action(button, theme))
-                .when(!material, |button| {
+                .when(material || frosted, |button| {
+                    style_primary_playlist_action(button, theme, frosted)
+                })
+                .when(!material && !frosted, |button| {
                     button.rounded(px(14.))
                         .bg(linear_gradient(
                             135.,
@@ -1933,6 +2001,31 @@ impl PlaylistView {
     ) -> impl IntoElement + use<> {
         let tr = &self.state.read(cx).translations;
         let more_options = tr_or(tr, "moreOptions", "More options").to_string();
+        let frosted = frosted_surface_style(cx);
+        let theme = cx.theme();
+        let border = if frosted {
+            theme.border
+        } else {
+            colors.blue.opacity(0.28)
+        };
+        let button_bg = if !frosted {
+            colors.blue.opacity(0.12)
+        } else if self.batch_advanced_open {
+            theme.secondary_active
+        } else {
+            theme.secondary
+        };
+        let foreground = if frosted {
+            theme.foreground
+        } else {
+            colors.blue
+        };
+        let hover_bg = if frosted {
+            theme.secondary_hover
+        } else {
+            colors.blue.opacity(0.20)
+        };
+        let hover_border = if frosted { theme.border } else { colors.blue };
 
         h_flex().w_full().justify_center().child(
             div()
@@ -1942,11 +2035,11 @@ impl PlaylistView {
                 .py_2p5()
                 .rounded(px(12.))
                 .border_1()
-                .border_color(colors.blue.opacity(0.28))
-                .bg(colors.blue.opacity(0.12))
-                .text_color(colors.blue)
+                .border_color(border)
+                .bg(button_bg)
+                .text_color(foreground)
                 .cursor_pointer()
-                .hover(move |s| s.bg(colors.blue.opacity(0.20)).border_color(colors.blue))
+                .hover(move |style| style.bg(hover_bg).border_color(hover_border))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.batch_advanced_open && !this.batch_advanced_closing {
                         this.batch_advanced_closing = true;
@@ -2307,6 +2400,7 @@ impl PlaylistView {
                                 Button::new("pl-batch-open-dir")
                                     .cursor_pointer()
                                     .outline()
+                                    .when(frosted_surface_style(cx), |button| frosted_playlist_secondary(button, cx))
                                     .with_size(Size::Small)
                                     .icon(IconName::FolderOpen)
                                     .label(open_label)
@@ -2316,18 +2410,7 @@ impl PlaylistView {
                             )
                             .when(self.batch_is_downloading, |row| {
                                 row.child(
-                                    Button::new("pl-batch-stop")
-                                        .cursor_pointer()
-                                        .custom(
-                                            gpui_kit::component::button::ButtonCustomVariant::new(
-                                                cx,
-                                            )
-                                            .color(colors.red)
-                                            .foreground(white())
-                                            .hover(colors.red.opacity(0.88))
-                                            .active(colors.red.opacity(0.76)),
-                                        )
-                                        .bg(colors.red)
+                                    playlist_button(Button::new("pl-batch-stop"), colors.red, true, cx)
                                         .with_size(Size::Small)
                                         .label(cancel_label)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2709,7 +2792,8 @@ impl PlaylistView {
         let colors = PaletteColors::from_palette(palette);
         let paste_banner = self.render_paste_banner(
             self.selective_is_fetching || self.selective_is_downloading,
-            palette.backdrop.is_enabled(),
+            palette.uses_material_layout(),
+            window,
             cx,
         );
         let tr = &self.state.read(cx).translations;
@@ -2872,6 +2956,7 @@ impl PlaylistView {
                 Button::new("sel-toggle-all")
                     .cursor_pointer()
                     .outline()
+                    .when(frosted_surface_style(cx), |button| frosted_playlist_secondary(button, cx))
                     .with_size(Size::Small)
                     .label(if all_selected {
                         "Deselect All"
@@ -2950,6 +3035,14 @@ impl PlaylistView {
             } else {
                 colors.box_toggle
             })
+            .when(frosted_surface_style(cx), |button| {
+                let theme = cx.theme();
+                button
+                    .secondary()
+                    .bg(if selected { theme.secondary_active } else { theme.secondary })
+                    .border_1()
+                    .border_color(if selected { theme.ring.opacity(0.35) } else { theme.border })
+            })
             .with_size(Size::XSmall)
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2963,20 +3056,11 @@ impl PlaylistView {
         colors: PaletteColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        Button::new("bulk-apply")
-            .cursor_pointer()
-            .custom(
-                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                    .color(colors.blue)
-                    .foreground(white())
-                    .hover(colors.blue.opacity(0.88))
-                    .active(colors.blue.opacity(0.76)),
-            )
-            .when(!self.selective_is_downloading, |b| b.bg(colors.blue))
+        playlist_button(Button::new("bulk-apply"), colors.blue, false, cx)
             .with_size(Size::Small)
             .label("Apply")
             .when(self.selective_is_downloading, |control| {
-                control.disabled(true).cursor_default()
+                control.disabled(true).cursor_default().bg(disabled_playlist_fill(colors.blue, cx))
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.apply_bulk_settings(cx);
@@ -2999,6 +3083,7 @@ impl PlaylistView {
                 Button::new("sel-open-folder")
                     .cursor_pointer()
                     .outline()
+                    .when(frosted_surface_style(cx), |button| frosted_playlist_secondary(button, cx))
                     .with_size(Size::Small)
                     .icon(IconName::FolderOpen)
                     .label("Open Folder")
@@ -3019,16 +3104,7 @@ impl PlaylistView {
         colors: PaletteColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        Button::new("sel-stop")
-            .cursor_pointer()
-            .custom(
-                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                    .color(colors.red)
-                    .foreground(white())
-                    .hover(colors.red.opacity(0.88))
-                    .active(colors.red.opacity(0.76)),
-            )
-            .bg(colors.red)
+        playlist_button(Button::new("sel-stop"), colors.red, true, cx)
             .with_size(Size::Small)
             .label("Stop")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -3042,21 +3118,12 @@ impl PlaylistView {
         colors: PaletteColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        Button::new("sel-dl-start")
-            .cursor_pointer()
-            .custom(
-                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                    .color(colors.green)
-                    .foreground(white())
-                    .hover(colors.green.opacity(0.88))
-                    .active(colors.green.opacity(0.76)),
-            )
-            .when(selected_count > 0, |b| b.bg(colors.green))
+        playlist_button(Button::new("sel-dl-start"), colors.green, false, cx)
             .with_size(Size::Small)
             .icon(LucideIcon::Download)
             .label(format!("Download Selected ({selected_count})"))
             .when(selected_count == 0, |control| {
-                control.disabled(true).cursor_default()
+                control.disabled(true).cursor_default().bg(disabled_playlist_fill(colors.green, cx))
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.start_selective_downloads(cx);
@@ -3195,7 +3262,8 @@ impl PlaylistView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
+        let glass = glass_style(cx);
+        let muted = fg.opacity(if glass { 0.92 } else { 0.68 });
         let toggle = ModeToggle::new(
             "playlist-mode-highlight",
             self.mode == PlaylistMode::Selective,
@@ -3235,15 +3303,21 @@ impl PlaylistView {
                 .child(label)
         });
 
+        // Glass follows the same toggle chrome as the material themes.
         toggle.render(
             mode_buttons,
-            hsla(palette.box_main),
-            hsla(palette.box_toggle),
-            hsla(if palette.backdrop.is_enabled() {
+            hsla(palette.box_main).alpha(if glass { 0.42 } else { 1.0 }),
+            if glass {
+                hsla(palette.box_separation).alpha(0.30)
+            } else {
+                hsla(palette.box_toggle)
+            },
+            hsla(if palette.uses_material_layout() || glass {
                 palette.box_toggle_on
             } else {
                 palette.blue_btn
-            }),
+            })
+            .alpha(if glass { 0.82 } else { 1.0 }),
         )
     }
 
@@ -3254,8 +3328,25 @@ impl PlaylistView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let blue = hsla(palette.blue_btn);
+        let material = palette.uses_material_layout();
+        let glass = glass_style(cx);
+        let muted = fg.opacity(if glass { 0.92 } else { 0.68 });
+        // Match the Home path picker: a soft separator border, not the darker toggle border.
+        let border = if glass {
+            hsla(palette.box_separation).opacity(0.30)
+        } else {
+            hsla(palette.box_separation)
+        };
+        let background = if glass {
+            cx.theme().secondary
+        } else {
+            palette.surface_color(palette.box_main)
+        };
+        let blue = if material {
+            cx.theme().ring
+        } else {
+            hsla(palette.blue_btn)
+        };
         let folder_label = truncate_middle(download_path, 34);
 
         h_flex_dir(cx)
@@ -3265,11 +3356,13 @@ impl PlaylistView {
             .py_2()
             .gap_2()
             .items_center()
-            .when(palette.backdrop.is_enabled(), |path| path.rounded(cx.theme().radius))
-            .when(!palette.backdrop.is_enabled(), |path| path.rounded_full())
+            .when(material, |path| path.rounded(cx.theme().radius))
+            .when(!material, |path| {
+                path.rounded(if glass { px(20.) } else { px(9999.) })
+            })
             .border_1()
-            .border_color(hsla(palette.box_toggle))
-            .bg(hsla(palette.box_main))
+            .border_color(border)
+            .bg(background)
             .text_color(muted)
             .cursor_pointer()
             .hover(move |s| s.border_color(blue).text_color(fg).bg(blue.opacity(0.08)))
@@ -3290,7 +3383,7 @@ impl PlaylistView {
     ) -> impl IntoElement + use<> {
         match self.mode {
             PlaylistMode::Batch => self
-                .render_batch_section(palette, reveal_batch, cx)
+                .render_batch_section(palette, reveal_batch, window, cx)
                 .into_any_element(),
             PlaylistMode::Selective => self
                 .render_selective_section(palette, reveal_selective, window, cx)

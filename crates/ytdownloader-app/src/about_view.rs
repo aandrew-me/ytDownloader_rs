@@ -44,8 +44,8 @@ impl AboutView {
         value: String,
         palette: ThemePalette,
     ) -> impl IntoElement {
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
 
@@ -93,8 +93,8 @@ impl Render for AboutView {
         let (tagline, license_lbl, platform_lbl, built_lbl, dl_lbl, github_lbl, made_by_lbl) =
             strings;
 
-        let box_toggle = hsla(palette.box_toggle);
-        let border = hsla(palette.box_separation);
+        let box_toggle = palette.surface_color(palette.box_toggle);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.72);
         let blue = hsla(palette.blue_btn);

@@ -14,6 +14,7 @@ mod instance_activation;
 mod logs_view;
 mod mode_toggle;
 mod notifications;
+mod paste_button;
 mod playlist_view;
 mod prefs_view;
 mod progress_bar;
@@ -536,12 +537,17 @@ impl MainShell {
         labels: &ShellLabels,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let material = palette.backdrop.is_enabled();
+        let material = palette.uses_material_layout();
+        let border = if themes::glass_style(cx) {
+            theme.sidebar_border.opacity(0.38)
+        } else {
+            theme.sidebar_border.opacity(if material { 0.55 } else { 1.0 })
+        };
         app_sidebar(
             collapsed,
             material,
             sidebar_background(palette),
-            theme.sidebar_border.opacity(if material { 0.55 } else { 1.0 }),
+            border,
             self.render_sidebar_brand(theme, collapsed, cx),
             self.render_sidebar_menu(theme, labels, material, cx),
             (
@@ -1025,7 +1031,7 @@ impl Render for MainShell {
                         active_view,
                         &labels,
                         show_update_banner,
-                        palette.backdrop.is_enabled(),
+                        palette.uses_material_layout(),
                         cx,
                     )),
             )
@@ -1640,6 +1646,28 @@ mod ui_tests {
         cx.simulate_prompt_answer("Download from GitHub");
         cx.run_until_parked();
         assert_eq!(cx.opened_url().as_deref(), Some(url.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn glass_preserves_the_standard_home_layout(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let measure = |window: &mut Window, cx: &mut gpui_kit::App| {
+                window.render_frame(cx);
+                [
+                    "app-sidebar",
+                    "shell-content",
+                    "mode-single-btn",
+                    "paste-url-face",
+                    "home-empty-state",
+                ]
+                .map(|id| window.find(id).bounds())
+            };
+            let standard = measure(window, cx);
+            apply_theme(themes::GLASS_THEME_ID, cx);
+            assert_eq!(measure(window, cx), standard);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -2280,6 +2308,29 @@ mod ui_tests {
             assert!(window.try_find(("dl-error-details", id)).is_none());
             assert!(window.try_find(("dl-retry", id)).is_none());
             assert!(window.try_find(("pause-dl", id)).is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn click_playlist_navigation_and_paste_opens_batch_options(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            for theme in [themes::GLASS_THEME_ID, "acrylic", "mica", "mica-alt"] {
+                apply_theme(theme, cx);
+                window.render_frame(cx);
+                window.click("sidebar-Playlist", cx);
+                window.render_frame(cx);
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                    "https://www.youtube.com/playlist?list=WL".into(),
+                ));
+                window.click("playlist-paste-btn", cx);
+                window.render_frame(cx);
+                assert!(window.try_find("pl-batch-options").is_some(), "{theme}");
+                window.click("playlist-batch-close", cx);
+                window.click("sidebar-Home", cx);
+            }
         })
         .unwrap();
     }

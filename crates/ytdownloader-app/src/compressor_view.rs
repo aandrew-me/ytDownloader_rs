@@ -782,7 +782,7 @@ impl CompressorView {
     ) -> impl IntoElement {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle = palette.surface_color(palette.box_toggle);
         let blue = hsla(palette.blue_btn);
         let drag_drop_label = tr_or(
             &self.state.read(cx).translations,
@@ -958,8 +958,8 @@ impl CompressorView {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
-        let border = hsla(palette.box_separation);
-        let box_toggle = hsla(palette.box_toggle);
+        let border = palette.surface_border();
+        let box_toggle = palette.surface_color(palette.box_toggle);
         let box_toggle_on = hsla(palette.box_toggle_on);
         let active = self.quality_preset == kind;
         let label = label.to_string();
@@ -1017,8 +1017,8 @@ impl CompressorView {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
-        let border = hsla(palette.box_separation);
-        let box_toggle = hsla(palette.box_toggle);
+        let border = palette.surface_border();
+        let box_toggle = palette.surface_color(palette.box_toggle);
         let box_toggle_on = hsla(palette.box_toggle_on);
         let (kind, label, desc) = preset;
         let kind = *kind;
@@ -1078,7 +1078,7 @@ impl CompressorView {
     ) -> impl IntoElement {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle = palette.surface_color(palette.box_toggle);
         let (key, fallback) = Self::crf_description_key(self.crf_value);
         let crf_desc = tr_or(&self.state.read(cx).translations, key, fallback);
 
@@ -1206,7 +1206,7 @@ impl CompressorView {
     ) -> impl IntoElement {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let box_toggle = hsla(palette.box_toggle);
+        let box_toggle = palette.surface_color(palette.box_toggle);
         let same_dir_label = tr_or(
             &self.state.read(cx).translations,
             "outputInSameFolder",
@@ -1483,8 +1483,8 @@ impl CompressorView {
     ) -> impl IntoElement + use<> {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let border = palette.surface_border();
         let green = hsla(palette.green_btn);
         let red = hsla(palette.red_btn);
         let copy_label = tr_or(&self.state.read(cx).translations, "copy", "Copy");
@@ -1659,8 +1659,8 @@ impl CompressorView {
         palette: &ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let border = hsla(palette.box_separation);
-        let box_main = hsla(palette.box_main);
+        let border = palette.surface_border();
+        let box_main = palette.surface_color(palette.box_main);
 
         v_flex()
             .w_full()
@@ -1729,7 +1729,7 @@ fn target_input_controls(
         .gap_3()
         .items_center()
         .rounded(px(8.))
-        .bg(hsla(palette.box_toggle))
+        .bg(palette.surface_color(palette.box_toggle))
         .child(div().text_xs().font_semibold().child(label))
         .child(div().w(px(140.)).child(Input::new(input)))
 }

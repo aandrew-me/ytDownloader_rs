@@ -1,4 +1,4 @@
-//! All 9 ytDownloader color themes ported from `assets/css/themes.css`.
+//! ytDownloader color themes and cross-platform window materials.
 
 use std::time::Duration;
 
@@ -109,6 +109,9 @@ pub struct ThemePalette {
     /// Alpha of the sidebar surface over the backdrop (`1.0` = opaque).
     pub sidebar_tint: f32,
 }
+
+/// Canonical id of the glass palette.
+pub(crate) const GLASS_THEME_ID: &str = "glass";
 
 pub const AVAILABLE_THEMES: &[ThemePalette] = &[
     ThemePalette {
@@ -375,6 +378,28 @@ pub const AVAILABLE_THEMES: &[ThemePalette] = &[
         window_tint: 0.62,
         sidebar_tint: 0.16,
     },
+    ThemePalette {
+        id: GLASS_THEME_ID,
+        label: "Glass",
+        is_dark: true,
+        background: 0x171c24,
+        text: 0xf1f3f7,
+        box_main: 0x272e39,
+        box_toggle: 0x202630,
+        box_separation: 0x586578,
+        box_toggle_on: 0x354662,
+        item_bg: 0x313a48,
+        select: 0x222934,
+        green_btn: 0x217548,
+        green_btn_bottom: 0x185b36,
+        red_btn: 0xc1323a,
+        red_btn_bottom: 0x9a242c,
+        blue_btn: 0x315bb1,
+        blue_btn_bottom: 0x26498f,
+        backdrop: Backdrop::Acrylic,
+        window_tint: 0.63,
+        sidebar_tint: 0.22,
+    },
 ];
 
 const THEME_TRANSITION_DURATION: Duration = Duration::from_millis(220);
@@ -399,6 +424,23 @@ fn lerp_rgb(from: u32, to: u32, t: f32) -> u32 {
 }
 
 impl ThemePalette {
+    pub fn has_frosted_surfaces(&self) -> bool {
+        matches!(self.id, GLASS_THEME_ID | "acrylic" | "mica" | "mica-alt")
+    }
+
+    pub fn surface_color(&self, color: u32) -> Hsla {
+        hsla(color).alpha(if self.has_frosted_surfaces() { 0.44 } else { 1.0 })
+    }
+
+    pub fn surface_border(&self) -> Hsla {
+        hsla(self.box_separation).alpha(if self.has_frosted_surfaces() { 0.34 } else { 1.0 })
+    }
+
+    /// Glass uses the regular app layout over a native backdrop.
+    pub fn uses_material_layout(&self) -> bool {
+        self.backdrop.is_enabled() && self.id != GLASS_THEME_ID
+    }
+
     /// Linearly interpolates all color channels between two palettes.
     pub fn lerp(from: &Self, to: &Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
@@ -450,7 +492,17 @@ pub fn active_palette_or(id: &str, cx: &App) -> ThemePalette {
 
 pub(crate) fn material_style(cx: &App) -> bool {
     cx.try_global::<ThemeTransitionState>()
-        .is_some_and(|state| state.active.backdrop.is_enabled())
+        .is_some_and(|state| state.active.uses_material_layout())
+}
+
+pub(crate) fn glass_style(cx: &App) -> bool {
+    cx.try_global::<ThemeTransitionState>()
+        .is_some_and(|state| state.active.id == GLASS_THEME_ID)
+}
+
+pub(crate) fn frosted_surface_style(cx: &App) -> bool {
+    cx.try_global::<ThemeTransitionState>()
+        .is_some_and(|state| state.active.has_frosted_surfaces())
 }
 
 /// Root background for a palette. Opaque themes return their solid color;
@@ -509,9 +561,16 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
     let blue = hsla(p.blue_btn);
     let blue_active = hsla(p.blue_btn_bottom);
     let white: Hsla = rgb(0xffffff).into();
-    let muted_fg = fg.opacity(0.68);
     let material = p.backdrop.is_enabled();
-    let focus_color = if material { hsla(0x75bafb) } else { blue };
+    let glass = p.id == GLASS_THEME_ID;
+    let muted_fg = fg.opacity(if glass { 0.82 } else { 0.68 });
+    let focus_color = if glass {
+        hsla(0xc4dcff)
+    } else if material && p.is_dark {
+        hsla(0x75bafb)
+    } else {
+        blue
+    };
     let primary_hover = if material {
         blue.blend(white.opacity(0.07))
     } else {
@@ -519,7 +578,7 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
     };
 
     Theme::update(cx, |theme| {
-        theme.font_family = if material && cfg!(target_os = "windows") {
+        theme.font_family = if p.uses_material_layout() && cfg!(target_os = "windows") {
             "Segoe UI"
         } else {
             "Inter"
@@ -581,6 +640,15 @@ fn apply_palette_to_theme(p: &ThemePalette, cx: &mut App) {
         theme.colors.tab_foreground = muted_fg;
         theme.colors.ring = focus_color;
         theme.colors.caret = fg;
+        if p.has_frosted_surfaces() {
+            // Keep text-bearing popups opaque; glass belongs to the chrome.
+            theme.colors.secondary = p.surface_color(p.box_main);
+            theme.colors.secondary_hover = item_bg.alpha(0.72);
+            theme.colors.secondary_active = box_toggle.alpha(0.76);
+            theme.colors.sidebar_accent = box_toggle.alpha(0.74);
+            theme.colors.border = p.surface_border();
+            theme.colors.input = border.alpha(0.58);
+        }
     });
 }
 
@@ -606,7 +674,7 @@ pub(crate) fn set_window_theme(window: &gpui_kit::Window, palette: &ThemePalette
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Dwm::{
             DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
         };
 
         if let Some(build) = windows_build_number().filter(|build| *build >= 22000)
@@ -614,6 +682,7 @@ pub(crate) fn set_window_theme(window: &gpui_kit::Window, palette: &ThemePalette
             && let RawWindowHandle::Win32(raw) = handle.as_raw()
         {
             let hwnd = HWND(raw.hwnd.get() as *mut _);
+            set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(palette.is_dark));
             let (caption, text) = if appearance == WindowBackgroundAppearance::Opaque {
                 (caption_color(palette.box_main), caption_color(palette.text))
             } else {
@@ -783,7 +852,7 @@ mod tests {
         assert_eq!(window_background(dark).a, 1.0);
         assert_eq!(sidebar_background(dark).a, 1.0);
 
-        for id in ["mica", "mica-alt", "acrylic"] {
+        for id in ["mica", "mica-alt", "acrylic", GLASS_THEME_ID] {
             let palette = palette_for(id);
             assert_eq!(palette.id, id);
             assert!(palette.backdrop.is_enabled(), "{id} needs a backdrop");
@@ -815,9 +884,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn transition_theme_interpolates_and_finishes(cx: &mut gpui_kit::TestAppContext) {
+    fn glass_styles_and_resets_on_theme_change(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
+            apply_zoom(1.25, cx);
+            apply_theme(GLASS_THEME_ID, cx);
+            assert!(glass_style(cx));
+            assert_eq!(palette_for(GLASS_THEME_ID).label, "Glass");
+            assert!(cx.theme().mode.is_dark());
+            assert_eq!(cx.theme().font_size, px(20.0));
+            assert!(cx.theme().secondary.a < 1.0);
+            assert_eq!(cx.theme().popover.a, 1.0);
+            assert_ne!(cx.theme().ring, cx.theme().primary);
+
+            apply_theme("dark", cx);
+            assert!(!glass_style(cx));
+            assert_eq!(cx.theme().radius, px(6.0));
+            assert_eq!(cx.theme().radius_lg, px(8.0));
+            assert_eq!(cx.theme().secondary.a, 1.0);
+            assert_eq!(cx.theme().font_size, px(20.0));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn transition_theme_interpolates_and_finishes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);                                                                        
             apply_theme("dark", cx);
             assert_eq!(active_palette_or("dark", cx).id, "dark");
 

@@ -4,15 +4,17 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, WindowExt as _,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
+    WindowExt as _, v_flex,
 };
 use gpui_kit::{
     Anchor, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
@@ -28,7 +30,7 @@ use ytdownloader_core::ytdlp::reveal_in_file_manager;
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::smooth_scroll::smooth_scroll_listener;
-use crate::themes::{ThemePalette, active_palette_or, hsla};
+use crate::themes::{ThemePalette, active_palette_or, frosted_surface_style, hsla};
 
 #[derive(Clone)]
 struct FormatFilterOption {
@@ -362,8 +364,8 @@ impl HistoryView {
         value: String,
         palette: ThemePalette,
     ) -> impl IntoElement {
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
 
@@ -400,9 +402,9 @@ impl HistoryView {
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let box_main = hsla(palette.box_main);
-        let box_toggle = hsla(palette.box_toggle);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let box_toggle = palette.surface_color(palette.box_toggle);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.7);
         let blue = hsla(palette.blue_btn);
@@ -559,97 +561,131 @@ impl HistoryView {
                     .when(!item_url.is_empty(), |row| {
                         let url_copy = item_url.clone();
                         row.child(
-                            Button::new(("hist-copy", row_idx))
-                                .cursor_pointer()
-                                .custom(
-                                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                        .color(blue)
-                                        .foreground(white())
-                                        .hover(blue.opacity(0.88))
-                                        .active(blue.opacity(0.76)),
+                            history_action(
+                                Button::new(("hist-copy", row_idx)),
+                                blue,
+                                HistoryAction::Neutral,
+                                cx,
+                            )
+                            .with_size(Size::Small)
+                            .icon(IconName::Copy)
+                            .label(copy_label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    url_copy.clone(),
+                                ));
+                                let msg = tr_or(
+                                    &this.state.read(cx).translations,
+                                    "urlCopiedToClipboard",
+                                    "URL copied to clipboard",
                                 )
-                                // ButtonCustomVariant::color paints 20% opacity at rest.
-                                .bg(blue)
-                                .with_size(Size::Small)
-                                .icon(IconName::Copy)
-                                .label(copy_label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        url_copy.clone(),
-                                    ));
-                                    let msg = tr_or(
-                                        &this.state.read(cx).translations,
-                                        "urlCopiedToClipboard",
-                                        "URL copied to clipboard",
-                                    )
-                                    .to_string();
-                                    window.push_notification(
-                                        Notification::success(msg).placement(Anchor::BottomLeft),
-                                        cx,
-                                    );
-                                })),
+                                .to_string();
+                                window.push_notification(
+                                    Notification::success(msg).placement(Anchor::BottomLeft),
+                                    cx,
+                                );
+                            })),
                         )
                     })
                     .when(!item_path.is_empty(), |row| {
                         let open_path = item_path.clone();
                         row.child(
-                            Button::new(("hist-open", row_idx))
-                                .cursor_pointer()
-                                .custom(
-                                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                        .color(blue)
-                                        .foreground(white())
-                                        .hover(blue.opacity(0.88))
-                                        .active(blue.opacity(0.76)),
-                                )
-                                .bg(blue)
-                                .with_size(Size::Small)
-                                .icon(IconName::FolderOpen)
-                                .label(open_label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let p = Path::new(&open_path);
-                                    if p.exists() {
-                                        if let Err(err) = reveal_in_file_manager(p) {
-                                            this.toast =
-                                                Some((format!("Failed to open file: {err}"), true));
-                                            cx.notify();
-                                        }
-                                    } else {
-                                        this.toast = Some((
-                                            format!("File no longer exists: {}", p.display()),
-                                            true,
-                                        ));
+                            history_action(
+                                Button::new(("hist-open", row_idx)),
+                                blue,
+                                HistoryAction::Neutral,
+                                cx,
+                            )
+                            .with_size(Size::Small)
+                            .icon(IconName::FolderOpen)
+                            .label(open_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let p = Path::new(&open_path);
+                                if p.exists() {
+                                    if let Err(err) = reveal_in_file_manager(p) {
+                                        this.toast =
+                                            Some((format!("Failed to open file: {err}"), true));
                                         cx.notify();
                                     }
-                                })),
+                                } else {
+                                    this.toast = Some((
+                                        format!("File no longer exists: {}", p.display()),
+                                        true,
+                                    ));
+                                    cx.notify();
+                                }
+                            })),
                         )
                     })
                     .child(
-                        Button::new(("hist-del", row_idx))
-                            .cursor_pointer()
-                            .custom(
-                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                    .color(red)
-                                    .foreground(white())
-                                    .hover(red.opacity(0.88))
-                                    .active(red.opacity(0.76)),
-                            )
-                            .bg(red)
-                            .with_size(Size::Small)
-                            .icon(Icon::new(AppIcon::Trash))
-                            .label(delete_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_removal(
-                                    HistoryRemoval::DeleteItem {
-                                        id: item_id.clone(),
-                                        title: item_title.clone(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
+                        history_action(
+                            Button::new(("hist-del", row_idx)),
+                            red,
+                            HistoryAction::Destructive,
+                            cx,
+                        )
+                        .with_size(Size::Small)
+                        .icon(Icon::new(AppIcon::Trash))
+                        .label(delete_label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_removal(
+                                HistoryRemoval::DeleteItem {
+                                    id: item_id.clone(),
+                                    title: item_title.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
                     ),
             )
+    }
+}
+
+enum HistoryAction {
+    Neutral,
+    Destructive,
+}
+
+fn frosted_history_button(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    button
+        .secondary()
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.border)
+}
+
+fn history_action(button: Button, color: Hsla, action: HistoryAction, cx: &App) -> Button {
+    let button = button.cursor_pointer();
+    if !frosted_surface_style(cx) {
+        return button
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(color)
+                    .foreground(white())
+                    .hover(color.opacity(0.88))
+                    .active(color.opacity(0.76)),
+            )
+            .bg(color);
+    }
+
+    match action {
+        HistoryAction::Neutral => frosted_history_button(button, cx),
+        HistoryAction::Destructive => {
+            let theme = cx.theme();
+            button
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(color)
+                        .foreground(theme.foreground.blend(color.opacity(0.22)))
+                        .hover(color.opacity(0.34))
+                        .active(color.opacity(0.44)),
+                )
+                .bg(color.opacity(0.20))
+                .border_1()
+                .border_color(color.opacity(0.38))
+        }
     }
 }
 
@@ -692,8 +728,8 @@ impl Render for HistoryView {
         let total_size = self.stats.total_size;
         let has_any_history = total_count > 0;
 
-        let box_main = hsla(palette.box_main);
-        let border = hsla(palette.box_separation);
+        let box_main = palette.surface_color(palette.box_main);
+        let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let red = hsla(palette.red_btn);
@@ -762,6 +798,9 @@ impl Render for HistoryView {
                                         Button::new("hist-export-csv")
                                             .cursor_pointer()
                                             .outline()
+                                            .when(palette.has_frosted_surfaces(), |button| {
+                                                frosted_history_button(button, cx)
+                                            })
                                             .with_size(Size::Small)
                                             .icon(LucideIcon::FileSpreadsheet)
                                             .label("CSV")
@@ -776,6 +815,9 @@ impl Render for HistoryView {
                                         Button::new("hist-export-json")
                                             .cursor_pointer()
                                             .outline()
+                                            .when(palette.has_frosted_surfaces(), |button| {
+                                                frosted_history_button(button, cx)
+                                            })
                                             .with_size(Size::Small)
                                             .icon(LucideIcon::FileText)
                                             .label("JSON")
@@ -831,25 +873,28 @@ impl Render for HistoryView {
                                     .child(Select::new(&self.format_select).cursor_pointer()),
                             )
                             .child(
-                                Button::new("hist-clear-all")
-                                    .cursor_pointer()
-                                    .custom(
-                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                            .color(red)
-                                            .foreground(white())
-                                            .hover(red.opacity(0.88))
-                                            .active(red.opacity(0.76)),
-                                    )
-                                    .when(has_any_history, |b| b.bg(red))
-                                    .with_size(Size::Medium)
-                                    .icon(Icon::new(AppIcon::Trash))
-                                    .label(clear_all_label.clone())
-                                    .when(!has_any_history, |control| {
-                                        control.disabled(true).cursor_default()
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
-                                    })),
+                                history_action(
+                                    Button::new("hist-clear-all"),
+                                    red,
+                                    HistoryAction::Destructive,
+                                    cx,
+                                )
+                                .with_size(Size::Medium)
+                                .icon(Icon::new(AppIcon::Trash))
+                                .label(clear_all_label.clone())
+                                .when(!has_any_history, |control| {
+                                    control
+                                        .disabled(true)
+                                        .cursor_default()
+                                        .bg(if palette.has_frosted_surfaces() {
+                                            cx.theme().secondary.opacity(0.45)
+                                        } else {
+                                            red.opacity(0.20)
+                                        })
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
+                                })),
                             ),
                     )
                     .when_some(self.toast.as_ref(), |col, (msg, is_err)| {

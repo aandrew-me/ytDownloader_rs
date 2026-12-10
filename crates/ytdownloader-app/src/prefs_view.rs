@@ -35,7 +35,9 @@ use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, reso
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
 use crate::smooth_scroll::SmoothScrollElement as _;
-use crate::themes::{AVAILABLE_THEMES, apply_zoom, material_style, transition_theme};
+use crate::themes::{
+    AVAILABLE_THEMES, apply_zoom, frosted_surface_style, material_style, transition_theme,
+};
 use crate::updater::{self, Status as AppUpdateStatus};
 
 const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
@@ -3261,12 +3263,17 @@ fn section_card(title: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
 
 fn setting_cards(title: &str, rows: Vec<gpui_kit::Div>, cx: &gpui_kit::App) -> gpui_kit::Div {
     let theme = cx.theme();
+    let frosted = frosted_surface_style(cx);
     section_card(title, cx)
         .p_0()
         .border_0()
         .bg(gpui_kit::transparent_black())
         .gap_5()
-        .children(rows.into_iter().map(|row| row.bg(theme.secondary).p_5()))
+        .children(rows.into_iter().map(|row| {
+            row.bg(theme.secondary).p_5().when(frosted, |row| {
+                row.border_1().border_color(theme.border)
+            })
+        }))
 }
 
 fn setting_row(
