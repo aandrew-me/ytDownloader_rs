@@ -220,6 +220,32 @@ jobs:
               config['macos']['signing-identity'] = os.environ['APPLE_SIGNING_IDENTITY']
           print(json.dumps(config))
           PY
+
+          if [[ '${{ matrix.target }}' == macos-x64 ]]; then
+            # Fall back to a forced detach of this build's image after create-dmg exhausts its EBUSY retries.
+            create_dmg="$HOME/Library/Caches/.cargo-packager/DMG/script/create-dmg"
+            mkdir -p "$(dirname "$create_dmg")"
+            curl -fsSL --retry 3 'https://raw.githubusercontent.com/create-dmg/create-dmg/28867ba3563ddef62f55dcf130677103b4296c42/create-dmg' -o "$create_dmg"
+            python - "$create_dmg" <<'PY'
+          import sys
+          from pathlib import Path
+
+          script = Path(sys.argv[1])
+          contents = script.read_text()
+          detach = '\nhdiutil_detach_retry "${DEV_NAME}"\n'
+          if contents.count(detach) != 1:
+              raise SystemExit('Expected one final detach in the pinned create-dmg script')
+          script.write_text(contents.replace(detach, '''
+          (hdiutil_detach_retry "${DEV_NAME}") || {
+            status=$?
+            if (( status != 16 )); then exit "$status"; fi
+            hdiutil detach -force "${DEV_NAME}"
+          }
+          '''))
+          PY
+            chmod +x "$create_dmg"
+          fi
+
           cargo packager --formats "$formats" --config packager-ci.json --out-dir dist/native
 
       - name: Upload packages to draft release
