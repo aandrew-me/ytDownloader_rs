@@ -12,14 +12,14 @@ path = "src/main.rs"
 ytdownloader-core = { path = "../ytdownloader-core" }
 gpui-kit = "0.11.0"
 async-channel = "2.5"
-global-hotkey = "0.10.0"
+global-hotkey = "0.11.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 png = "0.18"
 raw-window-handle = "0.6"
 # Disable default `libappindicator` feature so Linux/BSD builds don't require GTK/libappindicator;
 # the Linux target table below opts into pure-Rust `ksni` (StatusNotifierItem over D-Bus) instead.
-tray-icon = { version = "0.27", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 cargo-packager-updater = "=0.2.3"
 tempfile = "3.27"
 
@@ -64,7 +64,7 @@ wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
-tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 x11rb = { version = "0.13", default-features = false }
 zbus = "5.19"
 
