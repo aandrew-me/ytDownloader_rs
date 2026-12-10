@@ -19,7 +19,7 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 
 ## Screenshots
 
-
+<img width="1920" height="1280" alt="ytdownloader_rs" src="https://github.com/user-attachments/assets/e75414f4-939d-47d3-96d0-5068c154f392" />
 
 ## Local development
 
