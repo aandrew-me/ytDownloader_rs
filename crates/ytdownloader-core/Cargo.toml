@@ -14,8 +14,8 @@ tempfile = "3.27"
 semver = "1"
 base64 = "0.22"
 minisign-verify = "0.2"
-sha2 = "0.10"
-fastcdc = "=3.2.1"
+sha2 = "0.11"
+fastcdc = "=5.0.0"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "socks"] }
 
 [target.'cfg(windows)'.dependencies]

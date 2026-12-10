@@ -19,6 +19,18 @@ use tempfile::TempDir;
 use crate::config::ProxyPolicy;
 use crate::http::{self, Redirects};
 
+/// Formats raw digest bytes as lowercase hexadecimal.
+pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
+    use std::fmt::Write as _;
+
+    let bytes = bytes.as_ref();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 mod blockmap;
 pub use blockmap::write_block_map;
 
@@ -254,7 +266,7 @@ pub fn download(
                 proxy,
                 descriptor.size,
             )?;
-            descriptor.verify(map.len() as u64, &format!("{:x}", Sha256::digest(&map)))?;
+            descriptor.verify(map.len() as u64, &hex_digest(Sha256::digest(&map)))?;
             blockmap::reconstruct(
                 source,
                 &map,
@@ -289,9 +301,22 @@ fn stage_payload(
     let differential_result = differential(&mut file, progress).and_then(|()| {
         file.rewind().map_err(|e| e.to_string())?;
         let mut hasher = Sha256::new();
-        let size = io::copy(&mut (&mut file).take(asset.size + 1), &mut hasher)
-            .map_err(|e| e.to_string())?;
-        asset.verify(size, &format!("{:x}", hasher.finalize()))
+        let mut reader = (&mut file).take(asset.size + 1);
+        let mut buffer = [0u8; 64 * 1024];
+        let mut size = 0u64;
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            size += read as u64;
+        }
+        asset.verify(size, &hex_digest(hasher.finalize()))
     });
     if differential_result.is_err() {
         file.set_len(0).map_err(|e| e.to_string())?;
@@ -332,7 +357,7 @@ pub fn load_staged(
     let bytes = read(&dir.join(PAYLOAD), asset.file.size)?;
     asset
         .file
-        .verify(bytes.len() as u64, &format!("{:x}", Sha256::digest(&bytes)))?;
+        .verify(bytes.len() as u64, &hex_digest(Sha256::digest(&bytes)))?;
     Ok(bytes)
 }
 
@@ -407,7 +432,7 @@ fn transfer(
     if transferred != size {
         return Err("Update did not match the signed size".into());
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex_digest(hasher.finalize()))
 }
 
 fn download_range(
@@ -475,7 +500,7 @@ mod tests {
         let asset = AssetFile {
             name: "test.AppImage".into(),
             size: 3,
-            sha256: format!("{:x}", Sha256::digest(b"abc")),
+            sha256: hex_digest(Sha256::digest(b"abc")),
         };
         for (index, differential_result) in [
             Err("Missing local package".to_owned()),

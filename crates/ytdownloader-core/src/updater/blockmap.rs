@@ -9,7 +9,7 @@ use fastcdc::v2020::StreamCDC;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{MAX_METADATA, MAX_PAYLOAD};
+use super::{MAX_METADATA, MAX_PAYLOAD, hex_digest};
 
 const VERSION: u32 = 1;
 const MIN_CHUNK: u32 = 16 * 1024;
@@ -32,7 +32,12 @@ fn chunks(
     }
     let bounded = source.take(MAX_PAYLOAD + 1);
     Ok(
-        StreamCDC::new(bounded, MIN_CHUNK, AVG_CHUNK, MAX_CHUNK).map(|result| {
+        StreamCDC::new(
+            bounded,
+            MIN_CHUNK as usize,
+            AVG_CHUNK as usize,
+            MAX_CHUNK as usize,
+        ).map(|result| {
             let chunk = result.map_err(|e| e.to_string())?;
             let size = chunk.length as u64;
             if chunk.offset + size > MAX_PAYLOAD {
@@ -41,7 +46,7 @@ fn chunks(
             Ok((
                 chunk.offset,
                 size,
-                format!("{:x}", Sha256::digest(&chunk.data)),
+                hex_digest(Sha256::digest(&chunk.data)),
             ))
         }),
     )
