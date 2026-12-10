@@ -7,9 +7,8 @@ use gpui_kit::{App, Global, Hsla, WindowBackgroundAppearance, px, rgb};
 
 /// The window material painted behind a theme's translucent surfaces.
 ///
-/// Windows 11 renders real Mica/Mica Alt materials. Other platforms (and
-/// older Windows builds) fall back to blur so the same theme still reads as
-/// translucent instead of turning into a solid pane.
+/// Windows 11 renders native Mica/Mica Alt materials. Other platforms use
+/// blur where available and a stronger tint when only transparency is supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Backdrop {
     #[default]
@@ -505,14 +504,31 @@ pub(crate) fn frosted_surface_style(cx: &App) -> bool {
         .is_some_and(|state| state.active.has_frosted_surfaces())
 }
 
-/// Root background for a palette. Opaque themes return their solid color;
-/// backdrop themes return the same color at `window_tint` alpha so the window
-/// material shows through.
+fn window_appearance(backdrop: Backdrop) -> WindowBackgroundAppearance {
+    let appearance = backdrop.appearance();
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if appearance == WindowBackgroundAppearance::Blurred
+        && !crate::wayland::supports_backdrop_blur()
+    {
+        return WindowBackgroundAppearance::Transparent;
+    }
+    appearance
+}
+
+/// Root color painted over the resolved window backdrop.
 pub fn window_background(p: &ThemePalette) -> Hsla {
-    let tint = if p.backdrop.appearance() == WindowBackgroundAppearance::Opaque {
-        1.0
-    } else {
-        p.window_tint
+    window_background_for_appearance(p, window_appearance(p.backdrop))
+}
+
+fn window_background_for_appearance(
+    p: &ThemePalette,
+    appearance: WindowBackgroundAppearance,
+) -> Hsla {
+    let tint = match appearance {
+        WindowBackgroundAppearance::Opaque => 1.0,
+        // Keep text and controls legible over unblurred windows and wallpaper.
+        WindowBackgroundAppearance::Transparent => p.window_tint.max(0.92),
+        _ => p.window_tint,
     };
     hsla(p.background).alpha(tint)
 }
@@ -667,7 +683,11 @@ fn apply_window_theme(palette: ThemePalette, cx: &mut App) {
 }
 
 pub(crate) fn set_window_theme(window: &gpui_kit::Window, palette: &ThemePalette) {
-    let appearance = palette.backdrop.appearance();
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if palette.backdrop.is_enabled() {
+        crate::wayland::detect_backdrop_blur(window);
+    }
+    let appearance = window_appearance(palette.backdrop);
     #[cfg(target_os = "windows")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -864,6 +884,20 @@ mod tests {
                 (0.0..1.0).contains(&palette.sidebar_tint),
                 "{id} sidebar tint should let the window material through"
             );
+        }
+    }
+
+    #[test]
+    fn material_themes_keep_a_readable_translucent_tint_without_blur() {
+        for id in ["mica", "mica-alt", "acrylic", GLASS_THEME_ID] {
+            let palette = palette_for(id);
+            let tint =
+                window_background_for_appearance(palette, WindowBackgroundAppearance::Transparent)
+                    .a;
+            assert!((0.9..1.0).contains(&tint), "{id} has fallback tint {tint}");
+            let blurred =
+                window_background_for_appearance(palette, WindowBackgroundAppearance::Blurred);
+            assert_eq!(blurred.a, palette.window_tint, "{id} with native blur");
         }
     }
 

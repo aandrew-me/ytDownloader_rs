@@ -26,7 +26,7 @@ mod themes;
 mod tray;
 mod updater;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-mod wayland_activation;
+mod wayland;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -1214,7 +1214,7 @@ fn focus_main_window_with_token(
     }
     let _ = active.handle.update(cx, |_, window, cx| {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let activated = wayland_activation::activate(window, activation_token).is_some();
+        let activated = wayland::activate(window, activation_token).is_some();
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         let activated = {
             let _ = activation_token;
