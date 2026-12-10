@@ -37,7 +37,7 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
     sudo apt-get install -y build-essential pkg-config clang cmake libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
     ```
 
-To use the app's download and compression features locally, install **yt-dlp**, **FFmpeg** (including `ffprobe`), and **Node.js or Deno** for yt-dlp's JavaScript challenges. Keep these tools on `PATH`, along with **curl**, which the app uses for HTTP requests.
+To use the app's download and compression features locally, install **yt-dlp**, **FFmpeg** (including `ffprobe`), and **Node.js or Deno** for yt-dlp's JavaScript challenges. Keep these tools on `PATH`.
 
 In the app's preferences, select the system sources for yt-dlp and FFmpeg to use your installed tools. You can also set `YTDOWNLOADER_YTDLP_PATH`, `YTDOWNLOADER_FFMPEG_PATH`, `YTDOWNLOADER_NODE_PATH`, or `YTDOWNLOADER_DENO_PATH` to explicit paths. The FFmpeg override accepts either the executable or its directory; keep `ffprobe` beside it.
 

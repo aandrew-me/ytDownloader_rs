@@ -53,7 +53,7 @@ use gpui_kit::{
     WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use ytdownloader_core::binaries::{
-    auto_update_ytdlp, download_ytdlp_for_channel_with_progress, find_system_yt_dlp,
+    auto_update_ytdlp, download_ytdlp_for_channel_with_proxy, find_system_yt_dlp,
     ytdlp_version,
 };
 use ytdownloader_core::config::{acquire_single_instance_lock, user_data_dir};
@@ -163,14 +163,16 @@ impl MainShell {
     }
 
     fn start_ytdlp_download(&mut self, cx: &mut Context<Self>) {
-        let channel = self.state.read(cx).config.ytdlp_channel.clone();
+        let state = self.state.read(cx);
+        let channel = state.config.ytdlp_channel.clone();
+        let proxy = state.proxy_policy.clone();
         self.state.update(cx, |st, _| {
             st.ytdlp_download_progress = Some(0.0);
             st.ytdlp_download_error = None;
         });
         let (tx, rx) = async_channel::unbounded::<StartupDlEvent>();
         std::thread::spawn(move || {
-            let result = download_ytdlp_for_channel_with_progress(&channel, |p| {
+            let result = download_ytdlp_for_channel_with_proxy(&channel, &proxy, |p| {
                 let _ = tx.send_blocking(StartupDlEvent::Progress(p));
             });
             let system_fallback = if result.is_err() {
@@ -1417,7 +1419,7 @@ fn main() {
     let app = gpui_kit::application()
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .with_assets(AppAssets)
-        .with_http_client(std::sync::Arc::new(http_img::CurlHttpClient));
+        .with_http_client(std::sync::Arc::new(http_img::ThumbnailHttpClient));
 
     // Clicking the macOS Dock icon while hidden routes through the same tray restore flow.
     app.on_reopen(|_| tray::request_show_window());
@@ -1998,7 +2000,7 @@ mod ui_tests {
             shell.update(cx, |s, _| s.system_ytdlp = None);
             state.update(cx, |st, _| {
                 st.ytdlp_download_progress = None;
-                st.ytdlp_download_error = Some("curl exited with status 6: Could not resolve host".into());
+                st.ytdlp_download_error = Some("Failed to download yt-dlp: Could not resolve host".into());
             });
             window.render_frame(cx);
 

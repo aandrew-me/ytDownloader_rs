@@ -9141,6 +9141,7 @@ dependencies = [
  "base64 0.22.1",
  "fastcdc",
  "minisign-verify",
+ "reqwest",
  "semver",
  "serde",
  "serde_json",

@@ -3,7 +3,6 @@
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -41,19 +40,6 @@ impl ProxyPolicy {
         match self {
             Self::System(Some(url)) | Self::Custom(url) => Some(url),
             Self::Direct | Self::System(None) | Self::Unconfigured => None,
-        }
-    }
-
-    pub fn configure_curl(&self, command: &mut Command) {
-        if let Some(url) = self.url() {
-            // Resolve DNS through a SOCKS5 proxy.
-            if let Some(address) = url.strip_prefix("socks5://") {
-                command.args(["--proxy", &format!("socks5h://{address}")]);
-            } else {
-                command.args(["--proxy", url]);
-            }
-        } else if matches!(self, Self::Direct) {
-            command.args(["--noproxy", "*"]);
         }
     }
 }

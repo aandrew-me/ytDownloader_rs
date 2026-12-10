@@ -4,6 +4,7 @@ pub mod compressor;
 pub mod config;
 pub mod formats;
 pub mod history;
+pub mod http;
 pub mod i18n;
 pub mod logs;
 pub mod playlist;

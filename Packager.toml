@@ -34,7 +34,6 @@ appdata-paths = ["$APPDATA/ytdownloader"]
 [deb]
 section = "utils"
 depends = [
-  "curl",
   "libc6 (>= 2.35)",
   "libfontconfig1",
   "libfreetype6",

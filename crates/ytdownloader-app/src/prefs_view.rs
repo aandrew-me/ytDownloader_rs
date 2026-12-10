@@ -26,7 +26,7 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
-use ytdownloader_core::binaries::{download_ytdlp_for_channel, update_ytdlp};
+use ytdownloader_core::binaries::{download_ytdlp_for_channel_with_proxy, update_ytdlp};
 use ytdownloader_core::config::{
     AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
     extract_domains_from_netscape, parse_proxy_url,
@@ -1361,9 +1361,9 @@ impl PrefsView {
             st.save();
         });
         self.updating_ytdlp = true;
-        let msg = self
-            .state
-            .read(cx)
+        let state = self.state.read(cx);
+        let proxy = state.proxy_policy.clone();
+        let msg = state
             .translations
             .t_or("downloadingNecessaryFiles", "Downloading necessary files")
             .to_string();
@@ -1371,9 +1371,10 @@ impl PrefsView {
         cx.notify();
 
         let ch = channel.to_string();
-        let task = cx
-            .background_executor()
-            .spawn(async move { download_ytdlp_for_channel(&ch).map(|p| p.display().to_string()) });
+        let task = cx.background_executor().spawn(async move {
+            download_ytdlp_for_channel_with_proxy(&ch, &proxy, |_| {})
+                .map(|p| p.display().to_string())
+        });
 
         cx.spawn(async move |this, cx| {
             let res = task.await;
@@ -1403,28 +1404,31 @@ impl PrefsView {
             return;
         }
         self.updating_ytdlp = true;
-        let (has_bin, channel, status_msg) = {
+        let (binaries, channel, proxy, status_msg) = {
             let st = self.state.read(cx);
             let tr = &st.translations;
-            let has_bin = st.binaries.yt_dlp.is_some();
-            let msg = if has_bin {
+            let msg = if st.binaries.yt_dlp.is_some() {
                 tr.t_or("updatingYtdlp", "Updating yt-dlp").to_string()
             } else {
                 tr.t_or("downloadingNecessaryFiles", "Downloading necessary files")
                     .to_string()
             };
-            (has_bin, st.config.ytdlp_channel.clone(), msg)
+            (
+                st.binaries.clone(),
+                st.config.ytdlp_channel.clone(),
+                st.proxy_policy.clone(),
+                msg,
+            )
         };
-        let _ = has_bin;
         self.ytdlp_update_status = Some((status_msg, false));
         cx.notify();
 
-        let binaries = self.state.read(cx).binaries.clone();
         let task = cx.background_executor().spawn(async move {
             if binaries.yt_dlp.is_some() {
                 update_ytdlp(&binaries)
             } else {
-                download_ytdlp_for_channel(&channel).map(|p| p.display().to_string())
+                download_ytdlp_for_channel_with_proxy(&channel, &proxy, |_| {})
+                    .map(|p| p.display().to_string())
             }
         });
 

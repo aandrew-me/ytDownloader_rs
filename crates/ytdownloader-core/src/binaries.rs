@@ -1,7 +1,16 @@
 //! Binary discovery for `yt-dlp`, `ffmpeg`, `ffprobe`, and JS runtimes (`node` / `deno`).
 
 use std::env;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use reqwest::header::USER_AGENT;
+
+use crate::config::ProxyPolicy;
+use crate::http::{self, Redirects};
+
+const MAX_YTDLP_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Resolved paths to external binaries used by ytDownloader.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -288,17 +297,17 @@ pub fn ytdlp_download_target() -> Option<(&'static str, PathBuf)> {
     ytdlp_download_target_for_channel("stable")
 }
 
-/// Downloads the official `yt-dlp` binary for `channel` into `~/.ytDownloader/` using OS `curl`.
+/// Downloads the official `yt-dlp` binary for `channel` into `~/.ytDownloader/` over HTTPS.
 pub fn download_ytdlp_for_channel(channel: &str) -> Result<PathBuf, String> {
     download_ytdlp_for_channel_with_progress(channel, |_| {})
 }
 
-/// Downloads the official `yt-dlp` binary into `~/.ytDownloader/` using OS `curl`.
+/// Downloads the official `yt-dlp` binary into `~/.ytDownloader/` over HTTPS.
 pub fn download_ytdlp_to_appdata() -> Result<PathBuf, String> {
     download_ytdlp_with_progress(|_| {})
 }
 
-/// Downloads yt-dlp and reports curl's transfer percentage (0.0 to 1.0).
+/// Downloads yt-dlp and reports transfer progress (0.0 to 1.0).
 pub fn download_ytdlp_with_progress(progress: impl FnMut(f32)) -> Result<PathBuf, String> {
     download_ytdlp_for_channel_with_progress("stable", progress)
 }
@@ -306,6 +315,15 @@ pub fn download_ytdlp_with_progress(progress: impl FnMut(f32)) -> Result<PathBuf
 /// Downloads yt-dlp for `channel` (`"nightly"`, `"stable"`, `"master"`) and reports transfer percentage (0.0 to 1.0).
 pub fn download_ytdlp_for_channel_with_progress(
     channel: &str,
+    progress: impl FnMut(f32),
+) -> Result<PathBuf, String> {
+    download_ytdlp_for_channel_with_proxy(channel, &ProxyPolicy::System(None), progress)
+}
+
+/// Downloads yt-dlp using the supplied proxy policy and reports transfer progress.
+pub fn download_ytdlp_for_channel_with_proxy(
+    channel: &str,
+    proxy: &ProxyPolicy,
     mut progress: impl FnMut(f32),
 ) -> Result<PathBuf, String> {
     let (url, dest) = ytdlp_download_target_for_channel(channel).ok_or_else(|| {
@@ -315,86 +333,65 @@ pub fn download_ytdlp_for_channel_with_progress(
             "Unable to determine user home directory for ~/.ytDownloader.".to_string()
         }
     })?;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+    let parent = dest.parent().ok_or("Missing yt-dlp download directory")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+    let mut response = http::get(
+        url,
+        proxy,
+        Redirects::HttpsOnly,
+        Duration::from_secs(600),
+    )
+    .and_then(|request| request.header(USER_AGENT, http::GITHUB_USER_AGENT).send())
+    .and_then(|response| response.error_for_status())
+    .map_err(|e| format!("Failed to download yt-dlp: {}", e.without_url()))?;
+    let total = response.content_length().filter(|size| *size > 0);
+    let size_error = "yt-dlp download exceeds the 128 MiB size limit";
+    if total.is_some_and(|size| size > MAX_YTDLP_DOWNLOAD_BYTES) {
+        return Err(size_error.into());
     }
-    let mut head = std::process::Command::new("curl");
-    head.args(["-fsIL", "--max-time", "20", url]).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; head.creation_flags(0x0800_0000); }
-    let total_bytes = head.output().ok().and_then(|out| {
-        String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<u64>().ok()).flatten()
-        }).next_back()
-    }).filter(|n| *n > 0);
-    let tmp = dest.with_extension("download");
-    let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-fL", "--silent", "--show-error", url, "-o"])
-        .arg(&tmp)
-        .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to run curl to download yt-dlp: {e}"))?;
-    let stderr = child.stderr.take();
-    let (progress_tx, progress_rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut last = String::new();
-        if let Some(mut stderr) = stderr {
-            use std::io::Read;
-            let mut byte = [0u8; 1];
-            let mut line = Vec::new();
-            while stderr.read(&mut byte).unwrap_or(0) > 0 {
-                if byte[0] == b'\r' || byte[0] == b'\n' {
-                    let text = String::from_utf8_lossy(&line).to_string();
-                    if let Some(pct) = text.split('%').next().and_then(|s| s.split_whitespace().last()).and_then(|s| s.parse::<f32>().ok()) {
-                        let _ = progress_tx.send(pct.clamp(0.0, 100.0) / 100.0);
-                    }
-                    if !text.trim().is_empty() { last = text; }
-                    line.clear();
-                } else { line.push(byte[0]); }
+    let mut temp = tempfile::Builder::new()
+        .prefix(".ytdlp-")
+        .suffix(std::env::consts::EXE_SUFFIX)
+        .tempfile_in(parent)
+        .map_err(|e| format!("Failed to create yt-dlp download file: {e}"))?;
+    let mut buffer = [0; 64 * 1024];
+    let mut downloaded = 0;
+    let mut last_percent = 0;
+    loop {
+        let count = response
+            .read(&mut buffer)
+            .map_err(|e| format!("Failed to read yt-dlp download: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        downloaded += count as u64;
+        if downloaded > MAX_YTDLP_DOWNLOAD_BYTES {
+            return Err(size_error.into());
+        }
+        temp.write_all(&buffer[..count])
+            .map_err(|e| format!("Failed to write yt-dlp download: {e}"))?;
+        if let Some(total) = total {
+            let percent = (downloaded.saturating_mul(100) / total).min(99);
+            if percent > last_percent {
+                progress(percent as f32 / 100.0);
+                last_percent = percent;
             }
         }
-        last
-    });
-    let status = loop {
-        while let Ok(value) = progress_rx.try_recv() { progress(value); }
-        if let (Some(total), Ok(meta)) = (total_bytes, std::fs::metadata(&tmp)) {
-            progress((meta.len() as f32 / total as f32).clamp(0.0, 0.99));
-        }
-        if let Some(status) = child.try_wait().map_err(|e| format!("Failed waiting for curl: {e}"))? { break status; }
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    };
-    while let Ok(value) = progress_rx.try_recv() { progress(value); }
-    let stderr_text = reader.join().unwrap_or_default();
-    if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(if stderr_text.trim().is_empty() {
-            format!("curl exited with {status}")
-        } else {
-            stderr_text.trim().to_string()
-        });
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&tmp) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(&tmp, perms);
-        }
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Failed to set yt-dlp executable permissions: {e}"))?;
     }
-    std::fs::rename(&tmp, &dest)
-        .map_err(|e| format!("Failed to finalize {}: {e}", dest.display()))?;
-    if ytdlp_version(&dest).is_none() {
-        let _ = std::fs::remove_file(&dest);
+    let temp = temp.into_temp_path();
+    if ytdlp_version(&temp).is_none() {
         return Err("Downloaded yt-dlp binary failed verification.".to_string());
     }
+    temp.persist(&dest)
+        .map_err(|e| format!("Failed to finalize {}: {e}", dest.display()))?;
     progress(1.0);
     Ok(dest)
 }

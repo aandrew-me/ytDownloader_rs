@@ -4,16 +4,20 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
+use reqwest::StatusCode;
+use reqwest::blocking::Response;
+use reqwest::header::{CONTENT_RANGE, HeaderMap, RANGE, USER_AGENT};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use crate::config::ProxyPolicy;
+use crate::http::{self, Redirects};
 
 mod blockmap;
 pub use blockmap::write_block_map;
@@ -332,16 +336,42 @@ pub fn load_staged(
     Ok(bytes)
 }
 
+fn request(
+    url: &str,
+    proxy: &ProxyPolicy,
+    limit: u64,
+    timeout: u64,
+    range: Option<&str>,
+) -> Result<Response, String> {
+    let mut request = http::get(
+        url,
+        proxy,
+        Redirects::HttpsOnly,
+        Duration::from_secs(timeout),
+    )
+    .map_err(|e| format!("Could not configure update request: {}", e.without_url()))?
+    .header(USER_AGENT, http::GITHUB_USER_AGENT);
+    if let Some(range) = range {
+        request = request.header(RANGE, format!("bytes={range}"));
+    }
+    let response = request
+        .send()
+        .map_err(|e| format!("Update request failed: {}", e.without_url()))?;
+    if !response.status().is_success() {
+        return Err(format!("Update request failed ({})", response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err("Update response exceeded its expected size".into());
+    }
+    Ok(response)
+}
+
 fn fetch(url: &str, proxy: &ProxyPolicy, limit: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    curl(url, proxy, limit, "20", None, |source| {
-        source.take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(io::Error::other("Update metadata is too large"));
-        }
-        Ok(())
-    })?;
-    Ok(bytes)
+    let response = request(url, proxy, limit, 20, None)?;
+    http::read_limited(response, limit).map_err(|e| format!("Could not read update metadata: {e}"))
 }
 
 fn transfer(
@@ -351,34 +381,32 @@ fn transfer(
     sink: &mut impl Write,
     mut progress: impl FnMut(u8),
 ) -> Result<String, String> {
+    let mut source = request(url, proxy, size, 600, None)?;
     let mut hasher = Sha256::new();
-    curl(url, proxy, size, "600", None, |source| {
-        let mut transferred = 0;
-        let mut last_percent = 0;
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let count = source.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            transferred += count as u64;
-            if transferred > size {
-                return Err(io::Error::other("Update exceeded the signed size"));
-            }
-            let chunk = &buffer[..count];
-            hasher.update(chunk);
-            sink.write_all(chunk)?;
-            let percent = (transferred * 99 / size) as u8;
-            if percent != last_percent {
-                progress(percent);
-                last_percent = percent;
-            }
+    let mut transferred = 0;
+    let mut last_percent = 0;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = source.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
         }
-        if transferred != size {
-            return Err(io::Error::other("Update did not match the signed size"));
+        transferred += count as u64;
+        if transferred > size {
+            return Err("Update exceeded the signed size".into());
         }
-        Ok(())
-    })?;
+        let chunk = &buffer[..count];
+        hasher.update(chunk);
+        sink.write_all(chunk).map_err(|e| e.to_string())?;
+        let percent = (transferred * 99 / size) as u8;
+        if percent != last_percent {
+            progress(percent);
+            last_percent = percent;
+        }
+    }
+    if transferred != size {
+        return Err("Update did not match the signed size".into());
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -390,121 +418,33 @@ fn download_range(
     sink: &mut File,
     timeout: u64,
 ) -> Result<(), String> {
-    let headers = tempfile::NamedTempFile::new()
-        .map_err(|e| e.to_string())?
-        .into_temp_path();
     let size = range.end - range.start;
-    let request = format!("{}-{}", range.start, range.end - 1);
-    curl(
-        url,
-        proxy,
-        size,
-        &timeout.to_string(),
-        Some((&request, &headers)),
-        |source| {
-            if io::copy(&mut source.take(size), sink)? != size || source.read(&mut [0])? != 0 {
-                return Err(io::Error::other(
-                    "Update range did not match the requested size",
-                ));
-            }
-            Ok(())
-        },
-    )?;
-    let mut bytes = Vec::new();
-    File::open(&headers)
-        .and_then(|file| file.take(MAX_METADATA + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_METADATA {
-        return Err("Update response headers are too large".into());
-    }
+    let bytes = format!("{}-{}", range.start, range.end - 1);
+    let mut response = request(url, proxy, size, timeout, Some(&bytes))?;
     verify_range_headers(
-        &String::from_utf8_lossy(&bytes),
-        &format!("bytes {request}/{total}"),
-    )
-}
-
-fn verify_range_headers(headers: &str, expected: &str) -> Result<(), String> {
-    let mut partial = false;
-    let mut content_range = None;
-    for line in headers.lines() {
-        if line.starts_with("HTTP/") {
-            partial = line.split_ascii_whitespace().nth(1) == Some("206");
-            content_range = None;
-        } else if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-range")
-            && content_range.replace(value.trim()).is_some()
-        {
-            return Err("Duplicate update Content-Range header".into());
-        }
-    }
-    if !partial || content_range != Some(expected) {
-        return Err("Server did not return the requested partial update".into());
+        response.status(),
+        response.headers(),
+        &format!("bytes {bytes}/{total}"),
+    )?;
+    let copied = io::copy(&mut (&mut response).take(size), sink).map_err(|e| e.to_string())?;
+    if copied != size || response.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+        return Err("Update range did not match the requested size".into());
     }
     Ok(())
 }
 
-fn configure_update_proxy(command: &mut Command, proxy: &ProxyPolicy) {
-    if matches!(proxy, ProxyPolicy::Unconfigured) {
-        command.args(["--noproxy", "*"]);
-        return;
-    }
-    if proxy.url().is_some() {
-        command.args(["--noproxy", ""]);
-    }
-    proxy.configure_curl(command);
-}
-
-fn curl(
-    url: &str,
-    proxy: &ProxyPolicy,
-    limit: u64,
-    timeout: &str,
-    range: Option<(&str, &Path)>,
-    consume: impl FnOnce(&mut dyn Read) -> io::Result<()>,
+fn verify_range_headers(
+    status: StatusCode,
+    headers: &HeaderMap,
+    expected: &str,
 ) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "--disable",
-        "-fsL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        timeout,
-        "--max-filesize",
-        &limit.to_string(),
-        "-A",
-        "ytDownloader-rs",
-    ]);
-    if let Some((range, headers)) = range {
-        cmd.args(["--range", range, "--dump-header"]).arg(headers);
+    let mut ranges = headers.get_all(CONTENT_RANGE).iter();
+    let range = ranges.next().and_then(|header| header.to_str().ok());
+    if ranges.next().is_some() {
+        return Err("Duplicate update Content-Range header".into());
     }
-    configure_update_proxy(&mut cmd, proxy);
-    cmd.arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to launch curl: {e}"))?;
-    let result = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("No curl output"))
-        .and_then(|mut source| consume(&mut source));
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    result.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("Update request failed ({status})"));
+    if status != StatusCode::PARTIAL_CONTENT || range != Some(expected) {
+        return Err("Server did not return the requested partial update".into());
     }
     Ok(())
 }
@@ -514,46 +454,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_requests_respect_the_proxy_policy() {
-        let cases = [
-            (ProxyPolicy::System(None), &[][..]),
-            (
-                ProxyPolicy::System(Some("http://127.0.0.1:8080".into())),
-                &["--noproxy", "", "--proxy", "http://127.0.0.1:8080"],
-            ),
-            (
-                ProxyPolicy::Custom("socks5://127.0.0.1:1080".into()),
-                &["--noproxy", "", "--proxy", "socks5h://127.0.0.1:1080"],
-            ),
-            (ProxyPolicy::Direct, &["--noproxy", "*"]),
-            (ProxyPolicy::Unconfigured, &["--noproxy", "*"]),
-        ];
-        for (policy, expected) in cases {
-            let mut command = Command::new("curl");
-            configure_update_proxy(&mut command, &policy);
-            assert!(
-                command.get_args().eq(expected.iter().copied()),
-                "{policy:?}"
-            );
-        }
-    }
-
-    #[test]
     fn validates_the_final_range_response() {
         let expected = "bytes 5-9/30";
-        assert!(verify_range_headers(
-            "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nlocation: https://example.com\r\n\r\nHTTP/2 206\r\nContent-Range: bytes 5-9/30\r\n\r\n",
-            expected,
-        ).is_ok());
-        for headers in [
-            "HTTP/2 200\r\nContent-Range: bytes 5-9/30\r\n",
-            "HTTP/2 206\r\nContent-Range: bytes 4-8/30\r\n",
-            "HTTP/2 206\r\nContent-Range: bytes 5-9/31\r\n",
-            "HTTP/2 206\r\nContent-Range: bytes 5-9/30\r\nContent-Range: bytes 5-9/30\r\n",
-            "HTTP/2 206\r\n",
-        ] {
-            assert!(verify_range_headers(headers, expected).is_err());
+        let mut headers = HeaderMap::new();
+        assert!(verify_range_headers(StatusCode::PARTIAL_CONTENT, &headers, expected).is_err());
+        for invalid in ["bytes 4-8/30", "bytes 5-9/31"] {
+            headers.insert(CONTENT_RANGE, invalid.parse().unwrap());
+            assert!(verify_range_headers(StatusCode::PARTIAL_CONTENT, &headers, expected).is_err());
         }
+        headers.insert(CONTENT_RANGE, expected.parse().unwrap());
+        assert!(verify_range_headers(StatusCode::OK, &headers, expected).is_err());
+        assert!(verify_range_headers(StatusCode::PARTIAL_CONTENT, &headers, expected).is_ok());
+        headers.append(CONTENT_RANGE, expected.parse().unwrap());
+        assert!(verify_range_headers(StatusCode::PARTIAL_CONTENT, &headers, expected).is_err());
     }
 
     #[test]
