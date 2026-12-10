@@ -9107,7 +9107,7 @@ dependencies = [
 
 [[package]]
 name = "ytdownloader-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-channel",
  "cargo-packager-updater",
@@ -9136,7 +9136,7 @@ dependencies = [
 
 [[package]]
 name = "ytdownloader-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "fastcdc",
