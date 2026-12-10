@@ -70,7 +70,7 @@ jobs:
           - target: macos-arm64
             os: macos-latest
           - target: macos-x64
-            os: macos-15-intel
+            os: macos-26-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
