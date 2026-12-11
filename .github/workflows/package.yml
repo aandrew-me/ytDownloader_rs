@@ -13,50 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  create-draft:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Create or reuse draft release
-        id: release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          tag="v$version"
-          ref="refs/tags/$tag"
-          matches=$(git ls-remote --tags origin "$ref" "$ref^{}")
-          if [[ -n "$matches" ]]; then
-            tagged_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : tag) }' <<< "$matches")
-            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
-              echo "$tag points to a different commit. Update the workspace version before releasing." >&2
-              exit 1
-            fi
-          fi
-
-          if draft_target=$(gh release view "$tag" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish'); then
-            if [[ -z "$draft_target" || ( -z "$matches" && "$draft_target" != "$GITHUB_SHA" ) ]]; then
-              echo "$tag already has a published release or a draft targeting a different commit." >&2
-              exit 1
-            fi
-          else
-            flags=()
-            if [[ "${version%%+*}" == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" \
-              --notes "Automated build artifacts." "${flags[@]}"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
   package:
-    needs: create-draft
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -176,7 +133,6 @@ jobs:
       - name: Build native packages
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_CERTIFICATE: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.target, 'macos-') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -206,14 +162,15 @@ jobs:
           esac
           cargo install cargo-packager --version 0.11.8 --locked
 
-          # Package the existing release binary using the draft release version.
+          # Package the existing release binary using the workspace version.
           python - <<'PY' > packager-ci.json
           import json, os, tomllib
 
           with open('Packager.toml', 'rb') as file:
               config = tomllib.load(file)
           config.pop('before-packaging-command')
-          config['version'] = os.environ['RELEASE_TAG'].removeprefix('v')
+          with open('Cargo.toml', 'rb') as file:
+              config['version'] = tomllib.load(file)['workspace']['package']['version']
           if os.environ.get('APPLE_SIGNING_IDENTITY') and os.sys.platform == 'darwin':
               config['macos']['signing-identity'] = os.environ['APPLE_SIGNING_IDENTITY']
           print(json.dumps(config))
@@ -246,11 +203,8 @@ jobs:
 
           cargo packager --formats "$formats" --config packager-ci.json --out-dir dist/native
 
-      - name: Upload packages to draft release
+      - name: Collect release packages
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
         run: |
           assets=(dist/${{ matrix.target }}.*)
           case '${{ matrix.target }}' in
@@ -258,28 +212,69 @@ jobs:
             macos-*) assets+=(dist/native/*.dmg) ;;
             linux-*) assets+=(dist/native/*.deb dist/native/*.AppImage) ;;
           esac
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          mkdir -p release-assets
+          cp "${assets[@]}" release-assets/
 
-  update-manifest:
-    needs: [create-draft, package]
+      - name: Upload packages as workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-packages-${{ matrix.target }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ needs.create-draft.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Generate the update manifest
-        run: |
-          gh release download "$RELEASE_TAG" --dir update-assets \
-            --pattern '*-setup.exe' --pattern '*.AppImage'
-          cargo build --locked --release -p ytdownloader-core --bin update-blockmap
-          python3 scripts/update_manifest.py "$RELEASE_TAG" update-assets target/release/update-blockmap > updater.json
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-packages-*
+          path: release-assets
+          merge-multiple: true
 
-      - name: Upload the manifest to the draft
-        run: gh release upload "$RELEASE_TAG" update-assets/*.blockmap updater.json --clobber
+      - name: Generate the update manifest
+        id: manifest
+        shell: bash
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          cargo build --locked --release -p ytdownloader-core --bin update-blockmap
+          python3 scripts/update_manifest.py "v$version" release-assets target/release/update-blockmap > release-assets/updater.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          ref="refs/tags/$tag"
+          matches=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          if [[ -n "$matches" ]]; then
+            tagged_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : tag) }' <<< "$matches")
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "$tag points to a different commit. Update the workspace version before releasing." >&2
+              exit 1
+            fi
+          fi
+
+          if draft_target=$(gh release view "$tag" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish'); then
+            if [[ -z "$draft_target" || ( -z "$matches" && "$draft_target" != "$GITHUB_SHA" ) ]]; then
+              echo "$tag already has a published release or a draft targeting a different commit." >&2
+              exit 1
+            fi
+          else
+            flags=()
+            if [[ "${VERSION%%+*}" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" \
+              --notes "Automated build artifacts." "${flags[@]}"
+          fi
+
+          gh release upload "$tag" release-assets/* --clobber
