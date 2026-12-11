@@ -428,6 +428,7 @@ enum MediaTab {
 }
 
 const MEDIA_TAB_TRANSITION: Duration = Duration::from_millis(220);
+const PRESET_BAR_TRANSITION: Duration = Duration::from_millis(220);
 
 impl MediaTab {
     fn from_config(value: &str) -> Self {
@@ -583,6 +584,9 @@ pub struct HomeView {
     media_tab_motion: Option<(Instant, Pixels)>,
     // Displayed and natural content heights from the last layout.
     media_content_heights: Rc<Cell<(Pixels, Pixels)>>,
+    // Natural height of the preset bar from the last layout, used to size
+    // its expand/collapse animation (see render_preset_bar_slot).
+    preset_bar_height: Rc<Cell<Pixels>>,
     preset_is_video: bool,
 
     // Inputs & selectors
@@ -803,6 +807,7 @@ impl HomeView {
             active_tab: MediaTab::from_config(&cfg.default_window),
             media_tab_motion: None,
             media_content_heights: Rc::new(Cell::new((px(0.), px(0.)))),
+            preset_bar_height: Rc::new(Cell::new(px(0.))),
             preset_is_video: true,
             last_url: String::new(),
             batch_input,
@@ -2222,6 +2227,7 @@ impl HomeView {
 
         div()
             .id("auto-mode-btn")
+            .test_support()
             .cursor_pointer()
             .px(px(14.))
             .py(px(7.))
@@ -2363,6 +2369,7 @@ impl HomeView {
     fn render_input_area(
         &self,
         palette: &ThemePalette,
+        preset_progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2383,9 +2390,12 @@ impl HomeView {
             .when(self.mode == HomeMode::Multiple, |col| {
                 col.child(self.render_batch_input_card(palette, cx))
             })
-            .when(show_preset_bar, |col| {
-                col.child(self.render_preset_bar(palette, window, cx))
-            })
+            .when(
+                show_preset_bar
+                    || preset_progress > 0.
+                    || self.preset_bar_height.get() == px(0.),
+                |col| col.child(self.render_preset_bar_slot(palette, preset_progress, window, cx)),
+            )
             .when(self.is_fetching, |col| {
                 col.child(self.render_fetching_notice(palette, cx))
             })
@@ -2470,7 +2480,12 @@ impl HomeView {
         let border = hsla(palette.box_separation);
         let fg = hsla(palette.text);
 
-        h_flex().w_full().justify_center().child(
+        h_flex()
+            .id("home-fetching-notice")
+            .test_support()
+            .w_full()
+            .justify_center()
+            .child(
             h_flex()
                 .gap_3()
                 .px_6()
@@ -2568,6 +2583,8 @@ impl HomeView {
             );
 
         v_flex()
+            .id("home-error-banner")
+            .test_support()
             .w_full()
             .p_3()
             .gap_2()
@@ -2577,6 +2594,75 @@ impl HomeView {
             .bg(hsla(palette.box_main))
             .child(summary)
             .child(details)
+    }
+
+    fn preset_bar_shown(&self, cx: &App) -> bool {
+        self.mode == HomeMode::Multiple || self.state.read(cx).config.auto_download_on_paste
+    }
+
+    /// Animated 0..1 visibility of the preset bar, sampled once per frame
+    /// and shared by the bar slot and the downloads compensation below.
+    /// The transition channel is keyed by mode-switch epoch + mode, so a
+    /// Single/Multiple switch starts a fresh channel that adopts the
+    /// target immediately: the bar snaps with the mode change (gone at
+    /// once in Single with Auto off) instead of lingering through a
+    /// collapse. Toggling Auto within a mode keeps the channel and
+    /// animates smoothly.
+    fn preset_bar_progress(&self, window: &mut Window, cx: &mut App) -> f32 {
+        let channel = self
+            .mode_anim_epoch
+            .wrapping_mul(2)
+            .wrapping_add(u64::from(self.mode == HomeMode::Multiple));
+        transition(
+            ElementId::NamedInteger("home-preset-bar".into(), channel),
+            if self.preset_bar_shown(cx) { 1. } else { 0. },
+            Transition::new(PRESET_BAR_TRANSITION).easing(Easing::EaseInOut),
+            window,
+            cx,
+        )
+    }
+
+    /// The Video/Audio preset bar, expanding/collapsing in flow with
+    /// progress (its measured natural height times progress, clipped).
+    /// Everything after it (fetching notice, error banner) keeps its
+    /// original position: right below the paste button when hidden,
+    /// below the bar when shown. The negative top margin cancels the
+    /// input column's gap before the bar so a fully collapsed bar adds
+    /// no height at all. The empty downloads state is separately
+    /// compensated by the same animated height (see render_downloads)
+    /// when there is room to keep it centered.
+    fn render_preset_bar_slot(
+        &self,
+        palette: &ThemePalette,
+        progress: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let height = self.preset_bar_height.clone();
+        let measured = height.get();
+        // Before the first measure (measured == 0) the slot sizes to the
+        // bar's natural height below; it is replaced by the animated
+        // height from the next frame on.
+        div()
+            .id("home-preset-bar-slot")
+            .test_support()
+            .w_full()
+            .overflow_hidden()
+            .mt(-(window.rem_size() * 0.75))
+            .opacity(progress)
+            .child(
+                div()
+                    .when(measured > px(0.), |slot| slot.h(progress * measured))
+                    .on_children_prepainted(move |bounds, window, _| {
+                        if let Some(child) = bounds.first()
+                            && height.get() != child.size.height
+                        {
+                            height.set(child.size.height);
+                            window.request_animation_frame();
+                        }
+                    })
+                    .child(self.render_preset_bar(palette, window, cx)),
+            )
     }
 
     fn render_preset_bar(
@@ -2628,6 +2714,8 @@ impl HomeView {
             ));
 
         h_flex()
+            .id("home-preset-bar")
+            .test_support()
             .w_full()
             .flex_wrap()
             .items_center()
@@ -3831,6 +3919,7 @@ impl HomeView {
         &self,
         palette: &ThemePalette,
         reveal: Option<usize>,
+        preset_progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3851,6 +3940,7 @@ impl HomeView {
 
         let show_empty_state =
             self.downloads.is_empty() && self.loaded_meta.is_none() && !self.is_fetching;
+        let preset_compensation = preset_progress * self.preset_bar_height.get();
 
         v_flex()
             .w_full()
@@ -3862,9 +3952,14 @@ impl HomeView {
                 list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
             })
             .when(show_empty_state, |list| {
+                // Equal spacers center the hint while the bar animates.
+                // The top spacer absorbs the negative margin when space
+                // is tight, keeping the hint below the controls.
                 list.items_center()
-                    .justify_center()
+                    .mt(-preset_compensation)
+                    .child(div().flex_1().min_h(preset_compensation))
                     .child(self.render_empty_downloads(palette, cx))
+                    .child(div().flex_1())
             })
             .when(!self.downloads.is_empty(), |list| {
                 let rows = self.downloads.iter().enumerate().map(|(index, entry)| {
@@ -3891,6 +3986,7 @@ impl HomeView {
         v_flex()
             .id("home-empty-state")
             .test_support()
+            .flex_shrink_0()
             .items_center()
             .justify_center()
             .gap_3()
@@ -4484,6 +4580,7 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let preset_progress = self.preset_bar_progress(window, cx);
         let controls = v_flex()
             .w_full()
             .max_w(px(960.))
@@ -4491,7 +4588,7 @@ impl HomeView {
             .px_6()
             .gap_5()
             .child(self.render_top_bar(palette, window, cx))
-            .child(self.render_input_area(palette, window, cx));
+            .child(self.render_input_area(palette, preset_progress, window, cx));
 
         v_flex()
             .w_full()
@@ -4507,7 +4604,7 @@ impl HomeView {
                         .child(self.render_video_panel(meta, palette, window, cx)),
                 )
             })
-            .child(self.render_downloads(palette, reveal, window, cx))
+            .child(self.render_downloads(palette, reveal, preset_progress, window, cx))
     }
 }
 
@@ -5221,6 +5318,9 @@ mod tests {
         });
         cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
         cx.update(|window, cx| {
+            // Second frame settles the preset bar's height measure: with
+            // Auto off it is unmounted and adds no height to the controls.
+            window.render_frame(cx);
             window.render_frame(cx);
             let empty = window.find("home-empty-state").bounds();
             assert!((empty.center().x - px(400.)).abs() <= px(2.));
@@ -5228,6 +5328,196 @@ mod tests {
                 (px(350.)..px(460.)).contains(&empty.center().y),
                 "{empty:?}"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn empty_home_hint_stays_below_expanded_error_with_auto_enabled(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new_for_test();
+                state.config.auto_download_on_paste = true;
+                state
+            });
+            let mut home = HomeView::new(state, window, cx);
+            home.error_message = Some("Download failed\n".repeat(40));
+            home.show_error_details = true;
+            home
+        });
+        cx.simulate_resize(gpui_kit::size(px(680.), px(500.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let banner = window.find("home-error-banner").bounds();
+            let hint = window.find("home-empty-state").bounds();
+            assert!(hint.top() >= banner.bottom(), "{hint:?} overlaps {banner:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn auto_toggle_fades_preset_bar_without_moving_empty_state(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (home, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            HomeView::new(state, window, cx)
+        });
+        let executor = cx.executor();
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+
+        // Auto is off by default: the bar is unmounted at rest and adds
+        // no height, so the empty state sits at its final spot.
+        let empty_before = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_none());
+            window.find("home-empty-state").bounds()
+        });
+
+        // Toggling Auto on expands the bar in flow; the empty state is
+        // compensated by the same animated height, so it must not move
+        // at any point of the transition.
+        cx.update(|window, cx| {
+            window.click("auto-mode-btn", cx);
+            window.render_frame(cx);
+            assert!(home.read(cx).state.read(cx).config.auto_download_on_paste);
+            assert!(window.try_find("home-preset-bar").is_some());
+            assert_eq!(window.find("home-empty-state").bounds(), empty_before);
+        });
+        executor.advance_clock(PRESET_BAR_TRANSITION / 2);
+        let mid_height = cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("home-empty-state").bounds(), empty_before);
+            window.find("home-preset-bar-slot").bounds().size.height
+        });
+        executor.advance_clock(PRESET_BAR_TRANSITION / 2);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let full_height = window.find("home-preset-bar-slot").bounds().size.height;
+            assert!(full_height > px(0.), "{full_height:?}");
+            assert!(
+                (mid_height * 2. - full_height).abs() <= px(1.),
+                "{mid_height:?} vs {full_height:?}"
+            );
+            assert_eq!(window.find("home-empty-state").bounds(), empty_before);
+        });
+
+        // Toggling Auto off keeps the bar mounted while it collapses,
+        // then unmounts it; the compensation leaves the empty state unmoved.
+        cx.update(|window, cx| window.click("auto-mode-btn", cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_some());
+            assert_eq!(window.find("home-empty-state").bounds(), empty_before);
+        });
+        executor.advance_clock(PRESET_BAR_TRANSITION);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(!home.read(cx).state.read(cx).config.auto_download_on_paste);
+            assert!(window.try_find("home-preset-bar").is_none());
+            assert_eq!(window.find("home-empty-state").bounds(), empty_before);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn fetching_notice_keeps_position_when_preset_bar_hidden(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            let mut home = HomeView::new(state, window, cx);
+            home.is_fetching = true;
+            home
+        });
+        let executor = cx.executor();
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+
+        // Auto off: bar unmounted at rest, Processing sits below the paste button.
+        let fetching_off = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_none());
+            window.find("home-fetching-notice").bounds()
+        });
+
+        // Toggle Auto on: at transition start (progress 0) Processing has
+        // not moved; it then rides below the expanding bar and settles
+        // exactly one bar-height lower, as it did before the animation.
+        cx.update(|window, cx| window.click("auto-mode-btn", cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_some());
+            assert_eq!(window.find("home-fetching-notice").bounds(), fetching_off);
+        });
+        executor.advance_clock(PRESET_BAR_TRANSITION);
+        let (bar_height, fetching_on) = cx.update(|window, cx| {
+            window.render_frame(cx);
+            (
+                window.find("home-preset-bar").bounds().size.height,
+                window.find("home-fetching-notice").bounds(),
+            )
+        });
+        assert!((fetching_on.top() - fetching_off.top() - bar_height).abs() <= px(1.));
+        assert_eq!(fetching_on.left(), fetching_off.left());
+
+        // Toggle Auto off and let it collapse fully: Processing returns
+        // to exactly its hidden-bar position; no slot is left behind.
+        cx.update(|window, cx| window.click("auto-mode-btn", cx));
+        executor.advance_clock(PRESET_BAR_TRANSITION);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_none());
+            assert_eq!(window.find("home-fetching-notice").bounds(), fetching_off);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn mode_switch_snaps_preset_bar_without_lingering(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            HomeView::new(state, window, cx)
+        });
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+
+        // Single with Auto off: bar is unmounted at rest.
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_none());
+        });
+
+        // Switching to Multiple shows the bar immediately at full height
+        // (no expand animation is needed for a mode switch).
+        cx.update(|window, cx| window.click("mode-multi-btn", cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("home-preset-bar").bounds();
+            let slot = window.find("home-preset-bar-slot").bounds();
+            assert!(bar.size.height > px(0.), "{bar:?}");
+            assert_eq!(slot.size.height, bar.size.height);
+        });
+
+        // Switching back to Single (Auto still off) removes the bar in the
+        // same frame; it must not linger through a collapse animation.
+        cx.update(|window, cx| window.click("mode-single-btn", cx));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-preset-bar").is_none());
+            assert!(window.try_find("home-preset-bar-slot").is_none());
         });
     }
 
