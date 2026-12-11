@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::{Disableable as _, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Enter, Input, InputEvent, InputState, Textarea, TextareaState, TextDecoration,
+};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{
     SearchableVec, Select, SelectDelegate, SelectEvent, SelectItem, SelectState,
@@ -21,7 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,
-    Entity, FocusHandle, FontWeight, Hsla, Task,
+    Entity, FocusHandle, FontWeight, HighlightStyle, Hsla, Task,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
@@ -44,6 +46,7 @@ const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
 const DEFAULT_AUDIO_TEMPLATE: &str = "%(title)s.%(ext)s";
 const DEFAULT_PLAYLIST_FILENAME_TEMPLATE: &str = "%(playlist_index)s.%(title)s.%(ext)s";
 const DEFAULT_PLAYLIST_FOLDER_TEMPLATE: &str = "%(playlist_title)s";
+const TEMPLATE_LINE_CONTROLS: [char; 3] = ['\r', '\n', '\t'];
 
 const URL_LEARN_MORE_OUTPUT_TEMPLATES: &str = "https://github.com/yt-dlp/yt-dlp#output-template";
 const URL_LEARN_MORE_COOKIES: &str =
@@ -419,10 +422,10 @@ pub struct PrefsView {
     custom_args_input: Entity<TextareaState>,
     fragments_input: Entity<InputState>,
     max_downloads_input: Entity<InputState>,
-    video_filename_input: Entity<InputState>,
-    audio_filename_input: Entity<InputState>,
-    playlist_filename_input: Entity<InputState>,
-    playlist_folder_input: Entity<InputState>,
+    video_filename_input: Entity<TextareaState>,
+    audio_filename_input: Entity<TextareaState>,
+    playlist_filename_input: Entity<TextareaState>,
+    playlist_folder_input: Entity<TextareaState>,
     last_template_field: TemplateField,
     cookie_blocks: Vec<CookieBlockEntry>,
 
@@ -558,24 +561,26 @@ impl PrefsView {
             s
         });
         let video_filename_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(DEFAULT_VIDEO_TEMPLATE);
-            s.set_value(cfg.filename_template_video.clone(), window, cx);
-            s
+            template_input_state(&cfg.filename_template_video, DEFAULT_VIDEO_TEMPLATE, window, cx)
         });
         let audio_filename_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(DEFAULT_AUDIO_TEMPLATE);
-            s.set_value(cfg.filename_template_audio.clone(), window, cx);
-            s
+            template_input_state(&cfg.filename_template_audio, DEFAULT_AUDIO_TEMPLATE, window, cx)
         });
         let playlist_filename_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(DEFAULT_PLAYLIST_FILENAME_TEMPLATE);
-            s.set_value(cfg.filename_format.clone(), window, cx);
-            s
+            template_input_state(
+                &cfg.filename_format,
+                DEFAULT_PLAYLIST_FILENAME_TEMPLATE,
+                window,
+                cx,
+            )
         });
         let playlist_folder_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(DEFAULT_PLAYLIST_FOLDER_TEMPLATE);
-            s.set_value(cfg.foldername_format.clone(), window, cx);
-            s
+            template_input_state(
+                &cfg.foldername_format,
+                DEFAULT_PLAYLIST_FOLDER_TEMPLATE,
+                window,
+                cx,
+            )
         });
         let search_placeholder = tr.t_or("searchSettings", "Search settings...").to_string();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_placeholder));
@@ -818,7 +823,7 @@ impl PrefsView {
                         this.last_template_field = field;
                     }
                     InputEvent::Change | InputEvent::Blur => {
-                        let val = entity.read(cx).value().trim().to_string();
+                        let val = entity.read(cx).value();
                         this.save_template_field(field, &val, cx);
                     }
                     _ => {}
@@ -910,7 +915,7 @@ impl PrefsView {
         });
     }
 
-    fn template_input(&self, field: TemplateField) -> &Entity<InputState> {
+    fn template_input(&self, field: TemplateField) -> &Entity<TextareaState> {
         match field {
             TemplateField::Audio => &self.audio_filename_input,
             TemplateField::Video => &self.video_filename_input,
@@ -929,7 +934,8 @@ impl PrefsView {
     }
 
     fn save_template_field(&self, field: TemplateField, raw: &str, cx: &mut Context<Self>) {
-        let trimmed = raw.trim();
+        let single_line = raw.replace(TEMPLATE_LINE_CONTROLS, "");
+        let trimmed = single_line.trim();
         let next = if trimmed.is_empty() {
             Self::default_template_value(field).to_string()
         } else {
@@ -1561,6 +1567,7 @@ impl Render for PrefsView {
                                 self.render_dependencies_tab(root, &cfg, &tr, &theme, cx)
                             })
                             .smooth_y_scrollbar()
+                            .wheel_line_height(px(24.))
                             .with_animation(
                                 ElementId::NamedInteger(
                                     "prefs-tab-fade".into(),
@@ -3313,14 +3320,110 @@ fn setting_row(
         .child(div().min_w_0().max_w_full().child(control))
 }
 
+fn template_input_state(
+    value: &str,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) -> TextareaState {
+    // The textarea supports decorations. Its auto-grow layout lets Tab move focus.
+    let mut state = TextareaState::new(window, cx)
+        .auto_grow(1, 1)
+        .soft_wrap(false)
+        .submit_on_enter(true)
+        .placeholder(placeholder);
+    state.set_value(value.replace(TEMPLATE_LINE_CONTROLS, ""), window, cx);
+    state
+}
+
+/// Byte ranges of the specifiers in a yt-dlp output template, e.g. `%(title)s`.
+fn template_tag_ranges(value: &str) -> Vec<std::ops::Range<usize>> {
+    const CONVERSIONS: &[u8] = b"diouxXeEfFgGcrsaljhqBUDS";
+    let bytes = value.as_bytes();
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(found) = value[from..].find('%') {
+        let start = from + found;
+        from = start + 1;
+        match bytes.get(from) {
+            Some(b'%') => {
+                from += 1;
+                continue;
+            }
+            Some(b'(') => {}
+            _ => continue,
+        }
+        let Some(close) = value[start + 2..].find(')').map(|ix| start + 2 + ix) else {
+            break;
+        };
+        let mut end = close + 1;
+        from = end;
+        // Optional flags/width/precision and conversion type, as in `%(id)05.2d`.
+        while end < bytes.len() && matches!(bytes[end], b'-' | b'+' | b'0' | b' ' | b'#') {
+            end += 1;
+        }
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
+            end += 2;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+        }
+        if matches!(bytes.get(end), Some(b'h' | b'l' | b'L'))
+            && bytes.get(end + 1).is_some_and(|byte| CONVERSIONS.contains(byte))
+        {
+            end += 1;
+        }
+        if bytes.get(end).is_some_and(|byte| CONVERSIONS.contains(byte)) {
+            ranges.push(start..end + 1);
+            from = end + 1;
+        }
+    }
+    ranges
+}
+
+fn template_tag_decorations(value: &str, theme: &Theme) -> Vec<TextDecoration> {
+    let style = HighlightStyle {
+        color: Some(theme.primary),
+        background_color: Some(theme.primary.opacity(0.18)),
+        ..Default::default()
+    };
+    template_tag_ranges(value)
+        .into_iter()
+        .map(|range| TextDecoration::new(range, style))
+        .collect()
+}
+
 fn template_row(
     id_prefix: &'static str,
     label: &str,
-    input: &Entity<InputState>,
+    input: &Entity<TextareaState>,
     reset_label: &str,
     field: TemplateField,
     cx: &mut Context<PrefsView>,
 ) -> impl IntoElement {
+    input.update(cx, |state, cx| {
+        let value = state.value().to_string();
+        let decorations = template_tag_decorations(&value, cx.theme());
+        state.set_decorations(decorations, cx);
+    });
+    let editor = Textarea::new(input).on_paste({
+        let input = input.clone();
+        move |clipboard, window, cx| {
+            let Some(text) = clipboard
+                .text()
+                .filter(|text| text.contains(TEMPLATE_LINE_CONTROLS))
+            else {
+                return false;
+            };
+            input.update(cx, |state, cx| {
+                state.replace(text.replace(TEMPLATE_LINE_CONTROLS, ""), window, cx);
+            });
+            true
+        }
+    });
     let theme = cx.theme();
     v_flex()
         .w_full()
@@ -3357,7 +3460,12 @@ fn template_row(
         .child(
             div()
                 .w_full()
-                .child(Input::new(input)),
+                .capture_action(|enter: &Enter, _, cx| {
+                    if enter.shift && !enter.secondary {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(editor),
         )
 }
 
@@ -3612,10 +3720,24 @@ mod tests {
     use super::*;
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
+    use gpui_kit::{Bounds, Focusable as _, TestAppContext, WindowBounds, WindowOptions, point, size};
 
     use crate::assets::register_app_fonts;
     use crate::themes::apply_theme;
+
+    #[test]
+    fn template_tag_ranges_cover_specifiers_only() {
+        assert_eq!(template_tag_ranges("%(title)s.%(ext)s"), vec![0..9, 10..17]);
+        assert_eq!(template_tag_ranges("x %(playlist_index)03d-y"), vec![2..22]);
+        assert_eq!(template_tag_ranges("%(id)05.2d"), vec![0..10]);
+        assert_eq!(template_tag_ranges("%%(title)s.%(ext)s"), vec![11..18]);
+        assert_eq!(template_tag_ranges("%%%(title)s.%(ext)s"), vec![2..11, 12..19]);
+        assert_eq!(template_tag_ranges("é%()j%(title)s"), vec![2..6, 6..15]);
+        assert!(template_tag_ranges("100% done").is_empty());
+        assert!(template_tag_ranges("%(title)z").is_empty());
+        assert!(template_tag_ranges("%(title)").is_empty());
+        assert!(template_tag_ranges("%(title").is_empty());
+    }
 
     #[test]
     fn language_search_matches_native_and_english_names_and_locale_codes() {
@@ -3651,6 +3773,120 @@ mod tests {
             .expect("open test PrefsView window");
             (win.downcast::<Root>().expect("Root window"), view)
         })
+    }
+
+    #[gpui_kit::test]
+    fn template_fields_decorate_their_tags(cx: &mut TestAppContext) {
+        let (window, view) = open_prefs(cx, 1020.);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.active_tab = PrefsTab::Advanced;
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            let input = view.read(cx).video_filename_input.clone();
+            let video = input.read(cx).decorations().to_vec();
+            assert_eq!(video.len(), 2, "{video:?}");
+            assert_eq!(video[0].range, 0..9);
+            assert_eq!(video[1].range, 10..17);
+            assert_eq!(video[0].style.color, Some(cx.theme().primary));
+            let bounds = input.read(cx).input_bounds();
+            assert!(bounds.size.height > px(16.), "one-row field too short: {bounds:?}");
+            assert!(bounds.size.height < px(60.), "one-row field too tall: {bounds:?}");
+
+            input.update(cx, |state, cx| state.set_value("%(id)s", window, cx));
+            window.render_frame(cx);
+            let video = input.read(cx).decorations().to_vec();
+            assert_eq!(video.len(), 1, "{video:?}");
+            assert_eq!(video[0].range, 0..6);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn template_fields_preserve_single_line_editing(cx: &mut TestAppContext) {
+        let (window, view) = open_prefs(cx, 1020.);
+        let initial_value = DEFAULT_VIDEO_TEMPLATE;
+        let pasted_value = "episode-%(title)s.%(ext)s";
+
+        let input = cx.update_window(window.into(), |_, window, cx| {
+            let input = view.update(cx, |v, cx| {
+                v.active_tab = PrefsTab::Advanced;
+                cx.notify();
+                v.video_filename_input.clone()
+            });
+            window.render_frame(cx);
+
+            let focus = input.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            window.render_frame(cx);
+            window.press("tab", cx);
+            assert_ne!(window.focused(cx), Some(focus.clone()));
+            assert_eq!(input.read(cx).value().as_ref(), initial_value);
+
+            window.press("shift-tab", cx);
+            assert_eq!(window.focused(cx), Some(focus));
+            window.press("shift-enter", cx);
+            assert_eq!(input.read(cx).value().as_ref(), initial_value);
+
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "episode-\r\n%(title)s\t.%(ext)s".to_string(),
+            ));
+            let shortcut_modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+            window.press(&format!("{shortcut_modifier}-a"), cx);
+            window.press(&format!("{shortcut_modifier}-v"), cx);
+            assert_eq!(input.read(cx).value().as_ref(), pasted_value);
+            input
+        })
+        .unwrap();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            assert_eq!(
+                view.read(cx).state.read(cx).config.filename_template_video,
+                pasted_value
+            );
+            window.render_frame(cx);
+            let decorations = input.read(cx).decorations();
+            assert_eq!(decorations.len(), 2);
+            assert_eq!(decorations[0].range, 8..17);
+            assert_eq!(decorations[1].range, 18..25);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn wheel_scroll_eases_preferences_by_three_text_lines(cx: &mut TestAppContext) {
+        let (window, _) = open_prefs(cx, 1020.);
+        let starting_top = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let top = window.find("pref-zoom-select").bounds().top();
+                window.scroll(
+                    "pref-zoom-select",
+                    gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+                    cx,
+                );
+                let first_step = top - window.find("pref-zoom-select").bounds().top();
+                assert!(first_step > px(0.) && first_step < px(20.), "first step: {first_step:?}");
+                top
+            })
+            .unwrap();
+
+        for _ in 0..15 {
+            cx.executor().advance_clock(Duration::from_millis(32));
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+
+        cx.update_window(window.into(), |_, window, cx| {
+            assert_eq!(starting_top - window.find("pref-zoom-select").bounds().top(), px(72.));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -14,6 +14,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
+const DEFAULT_WHEEL_LINE_HEIGHT: Pixels = px(46.);
+
 #[derive(Default)]
 struct SmoothScrollState {
     target_y: f32,
@@ -57,7 +59,14 @@ impl AutoScroll {
         window: &mut Window,
         cx: &mut App,
     ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<> {
-        scroll_listener(id, &self.handle, self.pending_reveal(enabled), window, cx)
+        scroll_listener(
+            id,
+            &self.handle,
+            self.pending_reveal(enabled),
+            DEFAULT_WHEEL_LINE_HEIGHT,
+            window,
+            cx,
+        )
     }
 
     fn pending_reveal(&self, enabled: bool) -> Option<&Rc<Cell<Option<Reveal>>>> {
@@ -74,13 +83,14 @@ pub fn smooth_scroll_listener<H: ScrollbarHandle + Clone>(
     window: &mut Window,
     cx: &mut App,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<H> {
-    scroll_listener(id, handle, None, window, cx)
+    scroll_listener(id, handle, None, DEFAULT_WHEEL_LINE_HEIGHT, window, cx)
 }
 
 fn scroll_listener<H: ScrollbarHandle + Clone>(
     id: ElementId,
     handle: &H,
     reveal: Option<&Rc<Cell<Option<Reveal>>>>,
+    wheel_line_height: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<H> {
@@ -138,7 +148,7 @@ fn scroll_listener<H: ScrollbarHandle + Clone>(
 
     move |event, _, cx| {
         let precise = event.delta.precise();
-        let mut delta = event.delta.pixel_delta(px(46.0));
+        let mut delta = event.delta.pixel_delta(wheel_line_height);
         let reduce_motion = cx.reduce_motion();
         state.update(cx, |st, cx| {
             if precise {
@@ -187,6 +197,7 @@ pub trait SmoothScrollElement:
             id: ElementId::CodeLocation(*Location::caller()),
             element: self,
             auto_scroll: None,
+            wheel_line_height: DEFAULT_WHEEL_LINE_HEIGHT,
         }
     }
 }
@@ -204,11 +215,17 @@ pub struct SmoothScroll<E: InteractiveElement + Styled + ParentElement + Element
     id: ElementId,
     element: E,
     auto_scroll: Option<(AutoScroll, bool)>,
+    wheel_line_height: Pixels,
 }
 
 impl<E: InteractiveElement + Styled + ParentElement + Element> SmoothScroll<E> {
     pub fn with_auto_scroll(mut self, scroll: &AutoScroll, enabled: bool) -> Self {
         self.auto_scroll = Some((scroll.clone(), enabled));
+        self
+    }
+
+    pub fn wheel_line_height(mut self, height: Pixels) -> Self {
+        self.wheel_line_height = height;
         self
     }
 }
@@ -256,7 +273,14 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
             .auto_scroll
             .as_ref()
             .and_then(|(scroll, enabled)| scroll.pending_reveal(*enabled));
-        let on_scroll = scroll_listener(self.id.clone(), &handle, enabled_reveal, window, cx);
+        let on_scroll = scroll_listener(
+            self.id.clone(),
+            &handle,
+            enabled_reveal,
+            self.wheel_line_height,
+            window,
+            cx,
+        );
         let is_inspector_picking = window.is_inspector_picking(cx);
 
         let outer_style = take_outer_layout_style(&mut self.element);
