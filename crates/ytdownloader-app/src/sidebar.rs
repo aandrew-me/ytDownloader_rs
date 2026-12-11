@@ -1,12 +1,14 @@
+use gpui_kit::base::LayoutDirection;
+use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnimationExt as _, AnyElement, App, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SpringAnimation, SpringConfig, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    ParentElement as _, RenderOnce, SpringAnimation, SpringConfig, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 const COLLAPSED_WIDTH: f32 = 68.0;
-const EXPANDED_WIDTH: f32 = 280.0;
-const MATERIAL_EXPANDED_WIDTH: f32 = 240.0;
+const EXPANDED_WIDTH: f32 = 248.0;
+const MATERIAL_EXPANDED_WIDTH: f32 = 232.0;
 const SECTION_PADDING: f32 = 12.0;
 const BORDER_WIDTH: f32 = 1.0;
 pub const COLLAPSED_INNER_WIDTH: f32 = COLLAPSED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
@@ -56,7 +58,7 @@ struct Sidebar {
 }
 
 impl RenderOnce for Sidebar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let expanded_width = if self.material {
             MATERIAL_EXPANDED_WIDTH
         } else {
@@ -64,8 +66,14 @@ impl RenderOnce for Sidebar {
         };
         let width = COLLAPSED_WIDTH + (expanded_width - COLLAPSED_WIDTH) * self.expanded;
         let footer_width = expanded_width - 2.0 * SECTION_PADDING - BORDER_WIDTH;
+        let rtl = LayoutDirection::global(cx).is_rtl();
         let footer = if self.expanded == 0.0 {
-            self.theme_button
+            div()
+                .flex()
+                .w(px(COLLAPSED_INNER_WIDTH))
+                .justify_center()
+                .child(self.theme_button)
+                .into_any_element()
         } else {
             div()
                 .w(px(footer_width * self.expanded))
@@ -74,42 +82,47 @@ impl RenderOnce for Sidebar {
                 .into_any_element()
         };
 
-        div()
+        let header = div()
+            .flex_none()
+            .px(px(SECTION_PADDING))
+            .pt_4()
+            .pb_7()
+            .child(self.header);
+        let navigation = div()
+            .id("sidebar-navigation")
+            .flex_1()
+            .min_h_0()
+            .px(px(SECTION_PADDING))
+            .overflow_y_scroll()
+            .child(self.menu);
+        let appearance = v_flex()
+            .flex_none()
+            .px(px(SECTION_PADDING))
+            .pt_2()
+            .pb_3()
+            .child(
+                v_flex()
+                    .min_h(px(58.))
+                    .border_t_1()
+                    .border_color(self.border)
+                    .pt_2()
+                    .justify_end()
+                    .child(footer),
+            );
+
+        v_flex()
             .id("app-sidebar")
             .test_support()
-            .flex()
-            .flex_col()
             .h_full()
             .w(px(width))
             .flex_none()
             .overflow_hidden()
             .bg(self.background)
-            .border_r(px(BORDER_WIDTH))
+            .when(rtl, |panel| panel.border_l(px(BORDER_WIDTH)))
+            .when(!rtl, |panel| panel.border_r(px(BORDER_WIDTH)))
             .border_color(self.border)
-            .child(
-                div()
-                    .w_full()
-                    .px(px(SECTION_PADDING))
-                    .pt(px(12.0))
-                    .pb(px(if self.material { 14.0 } else { 30.0 }))
-                    .child(self.header),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .px(px(SECTION_PADDING))
-                    .child(self.menu),
-            )
-            .child(
-                div().w_full().px(px(SECTION_PADDING)).pb(px(16.0)).child(
-                    div()
-                        .border_t_1()
-                        .border_color(self.border)
-                        .pt(px(15.0))
-                        .child(footer),
-                ),
-            )
+            .child(header)
+            .child(navigation)
+            .child(appearance)
     }
 }

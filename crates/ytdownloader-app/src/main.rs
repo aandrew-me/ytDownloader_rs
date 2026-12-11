@@ -38,10 +38,11 @@ use std::time::Duration;
 use about_view::AboutView;
 use app_state::{AppState, AppStateEvent, h_flex_dir};
 use assets::{AppAssets, AppIcon, register_app_fonts};
-use gpui_kit::base::{Button as BaseButton, LayoutDirection, LogicalStyledExt as _};
+use gpui_kit::base::{Button as BaseButton, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, Theme,
     WindowExt as _, h_flex, v_flex,
@@ -49,8 +50,9 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, TestSupportExt as _, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, img, point, prelude::FluentBuilder as _, px, size,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use ytdownloader_core::binaries::{
     auto_update_ytdlp, download_ytdlp_for_channel_with_proxy, find_system_yt_dlp,
@@ -413,7 +415,8 @@ impl MainShell {
 /// Translated strings and navigation entries shared by the shell chrome and startup overlays.
 struct ShellLabels {
     theme_header: String,
-    nav_items: [(String, AppIcon, NavPage); 8],
+    primary_nav: [(String, AppIcon, NavPage); 5],
+    utility_nav: [(String, AppIcon, NavPage); 3],
     app_update: Option<String>,
     downloading_title: String,
     downloading_wait: String,
@@ -450,8 +453,8 @@ impl ShellLabels {
         };
 
         Self {
-            theme_header: tr.t_or("theme", "THEME").to_uppercase(),
-            nav_items: [
+            theme_header: tr.t_or("theme", "Theme").to_string(),
+            primary_nav: [
                 (tr.t("homepage").to_string(), AppIcon::NavHome, NavPage::Home),
                 (tr.t("youtubeSearch").to_string(), AppIcon::NavSearch, NavPage::Search),
                 (
@@ -465,6 +468,8 @@ impl ShellLabels {
                     NavPage::Compressor,
                 ),
                 (tr.t("history").to_string(), AppIcon::NavHistory, NavPage::History),
+            ],
+            utility_nav: [
                 (
                     tr.t("preferences").to_string(),
                     AppIcon::NavPreferences,
@@ -551,10 +556,10 @@ impl MainShell {
             sidebar_background(palette),
             border,
             self.render_sidebar_brand(theme, collapsed, cx),
-            self.render_sidebar_menu(theme, labels, material, cx),
+            self.render_sidebar_menu(theme, labels, border, cx),
             (
                 self.render_theme_picker(theme, labels),
-                self.render_theme_cycle_button(cx),
+                self.render_theme_cycle_button(labels, cx),
             ),
         )
     }
@@ -565,26 +570,29 @@ impl MainShell {
         collapsed: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let brand = h_flex()
+        let wordmark = div()
             .flex_none()
-            .items_center()
             .text_base()
-            .font_bold()
+            .font_semibold()
+            .text_color(theme.sidebar_foreground)
             .whitespace_nowrap()
-            .child(div().text_color(theme.sidebar_primary).child("yt"))
-            .child(div().text_color(theme.foreground).child("Downloader"));
+            .child("ytDownloader");
 
         h_flex_dir(cx)
             .w_full()
-            .mt_2()
             .items_center()
             .child(
                 div().flex_1().min_w_0().overflow_hidden().child(
                     h_flex_dir(cx)
                         .items_center()
-                        .gap_2()
-                        .child(img("images/icon.png").flex_none().size(px(32.)).rounded(px(8.)))
-                        .child(brand),
+                        .child(
+                            h_flex()
+                                .w(px(sidebar::COLLAPSED_INNER_WIDTH))
+                                .flex_none()
+                                .justify_center()
+                                .child(img("images/icon.png").size_8().rounded_lg()),
+                        )
+                        .child(wordmark),
                 ),
             )
             .child(
@@ -602,10 +610,18 @@ impl MainShell {
         collapsed: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let labels = &self.state.read(cx).translations;
+        let action = if collapsed {
+            labels.t_or("expandSidebar", "Expand sidebar")
+        } else {
+            labels.t_or("collapseSidebar", "Collapse sidebar")
+        };
         Button::new("sidebar-collapse-btn")
             .ghost()
             .with_size(Size::Size(px(32.)))
             .cursor_pointer()
+            .accessibility_label(action.to_string())
+            .tooltip(action.to_string())
             .icon(
                 Icon::new(if collapsed {
                     AppIcon::SidebarOpen
@@ -628,15 +644,20 @@ impl MainShell {
         &self,
         theme: &Theme,
         labels: &ShellLabels,
-        material: bool,
+        border: gpui_kit::Hsla,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let group = |items: &[(String, AppIcon, NavPage)]| {
+            v_flex().w_full().gap_1().children(items.iter().map(|(label, icon, page)| {
+                self.render_nav_item(theme, label, *icon, *page, cx)
+            }))
+        };
         v_flex()
             .w_full()
-            .gap(px(if material { 2. } else { 6. }))
-            .children(labels.nav_items.iter().map(|(label, icon, page)| {
-                self.render_nav_item(theme, label, *icon, *page, material, cx)
-            }))
+            .gap_2()
+            .child(group(&labels.primary_nav))
+            .child(div().mx_2().border_t_1().border_color(border))
+            .child(group(&labels.utility_nav))
     }
 
     fn render_nav_item(
@@ -645,76 +666,70 @@ impl MainShell {
         label: &str,
         icon: AppIcon,
         page: NavPage,
-        material: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let active = self.active_page == page;
-
-        let rtl = LayoutDirection::global(cx).is_rtl();
-        let indicator = div()
-            .absolute()
-            .when(rtl, |bar| bar.right(px(2.)))
-            .when(!rtl, |bar| bar.left(px(2.)))
-            .top(gpui_kit::relative(0.5))
-            .mt(px(-8.))
-            .w(px(3.))
-            .h(px(16.))
-            .rounded_full()
-            .bg(theme.sidebar_primary);
         let foreground = theme.sidebar_foreground;
-        let hover = if material {
-            foreground.opacity(0.06)
-        } else {
-            theme.sidebar_accent.opacity(0.2)
-        };
+        let hover = foreground.opacity(0.07);
+        let selected = foreground.opacity(0.12);
+        let pressed = foreground.opacity(0.16);
         let focus = theme.ring;
+        let label: SharedString = label.to_string().into();
+        let icon_opacity = if self.state.read(cx).config.sidebar_collapsed {
+            0.8
+        } else {
+            0.55
+        };
+
+        let icon = h_flex()
+            .w(px(sidebar::COLLAPSED_INNER_WIDTH - 2.0))
+            .flex_none()
+            .justify_center()
+            .child(
+                Icon::new(icon)
+                    .size_5()
+                    .text_color(foreground.opacity(icon_opacity)),
+            );
+        let text = div()
+            .id(format!("sidebar-label-{page:?}"))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(gpui_kit::rems(0.9375))
+            .font_normal()
+            .when(active, |text| text.font_medium())
+            .truncate()
+            .child(label.clone());
 
         BaseButton::new(format!("sidebar-{page:?}"))
-            .accessibility_label(label.to_string())
-            .line_height(gpui_kit::relative(1.25))
+            .accessibility_label(label.clone())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .line_height(gpui_kit::relative(1.4))
             .flex_row_dir(cx)
-            .relative()
             .w_full()
-            .min_h(px(if material { 36. } else { 44. }))
-            .px(px(12.))
-            .gap(px(if material { 10. } else { 12. }))
+            .h(px(38.))
             .items_center()
-            .justify_start()
-            .rounded(px(if material { 6. } else { 10. }))
+            .rounded(theme.radius)
             .border_1()
             .border_color(theme.transparent)
             .focus_visible(move |style| style.border_color(focus))
             .cursor_pointer()
-            .when(active, |item| item.bg(theme.sidebar_accent).text_color(foreground))
+            .when(active, |item| item.bg(selected).text_color(foreground))
             .when(!active, |item| {
-                item.text_color(foreground.opacity(if material { 0.82 } else { 0.65 }))
+                item.text_color(foreground.opacity(0.85))
                     .hover(move |style| style.bg(hover).text_color(foreground))
+                    .active(move |style| style.bg(pressed))
             })
-            .when(active && material, |item| item.child(indicator))
-            .child(
-                div()
-                    .flex_none()
-                    .child(Icon::new(icon).size(px(if material { 16. } else { 20. }))),
-            )
-            .child(
-                div()
-                    .id(format!("sidebar-label-{page:?}"))
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_sm()
-                    .font_medium()
-                    .whitespace_nowrap()
-                    .child(label.to_string()),
-            )
+            .child(icon)
+            .child(text)
             .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)))
     }
 
     fn render_theme_picker(&self, theme: &Theme, labels: &ShellLabels) -> impl IntoElement {
         v_flex()
             .w_full()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
                     .text_color(theme.muted_foreground)
@@ -729,11 +744,13 @@ impl MainShell {
             )
     }
 
-    fn render_theme_cycle_button(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_theme_cycle_button(&self, labels: &ShellLabels, cx: &Context<Self>) -> impl IntoElement {
         Button::new("sidebar-cycle-theme")
             .cursor_pointer()
             .ghost()
-            .with_size(Size::XSmall)
+            .with_size(Size::Size(px(32.)))
+            .accessibility_label(labels.theme_header.clone())
+            .tooltip(labels.theme_header.clone())
             .icon(IconName::Palette)
             .on_click(cx.listener(|this, _, _, cx| {
                 let next_id = {
