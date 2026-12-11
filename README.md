@@ -1,4 +1,4 @@
-# YTDownloader RS
+# ytDownloader RS
 
 Rust port of [ytDownloader](https://github.com/aandrew-me/ytDownloader), built with [GPUI Kit](https://crates.io/crates/gpui-kit). Designed for **faster startup, lower RAM usage, and a smaller disk footprint**, with a native desktop interface in place of Electron.
 
