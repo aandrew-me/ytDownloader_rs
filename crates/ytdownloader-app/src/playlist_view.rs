@@ -21,10 +21,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, App, AppContext as _, Bounds, BoxShadow, ClipboardItem,
-    Context, ElementId, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb, size,
+    Context, DispatchPhase, ElementId, Entity, FocusHandle, Focusable as _, HitboxBehavior, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, rems, rgb, size,
 };
 use ytdownloader_core::history::HistoryItem;
 use ytdownloader_core::i18n::Translations;
@@ -3169,6 +3170,26 @@ impl PlaylistView {
             Some((top, row.height, list_padding.to_pixels(window.rem_size())))
         });
 
+        let on_scroll = self.selective_auto_scroll.on_scroll(
+            "selective-playlist-scroll".into(),
+            auto_scroll,
+            window,
+            cx,
+        );
+        let wheel_input = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                // Handle the wheel before VirtualList claims it in GPUI Kit 0.13.
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                        on_scroll(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+
         div()
             .when_some(reveal, |list, (top, height, padding)| {
                 let scroll = self.selective_auto_scroll.clone();
@@ -3195,12 +3216,7 @@ impl PlaylistView {
             .border_color(colors.border)
             .bg(colors.list_bg)
             .overflow_hidden()
-            .on_scroll(self.selective_auto_scroll.on_scroll(
-                "selective-playlist-scroll".into(),
-                auto_scroll,
-                window,
-                cx,
-            ))
+            .child(wheel_input)
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -3531,15 +3547,15 @@ mod tests {
 
     #[gpui_kit::test]
     fn copy_playlist_error_buttons_copy_error_messages(cx: &mut TestAppContext) {
-        let (win, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        cx.update(gpui_kit::init);
+        let (win, view) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
                 let state = cx.new(|_| AppState::new_for_test());
                 cx.new(|cx| PlaylistView::new(state, window, cx))
-            })
-            .expect("open test PlaylistView window")
-        });
-        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+            },
+        );
         cx.update_window(*win, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.batch_error = Some("Batch playlist download failed".into());

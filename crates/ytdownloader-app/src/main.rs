@@ -51,8 +51,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TaskExt as _,
+    TestSupportExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
     prelude::FluentBuilder as _, px, size,
 };
 use ytdownloader_core::binaries::{
@@ -1100,6 +1100,13 @@ struct ActiveWindow {
     native: Option<NativeWindow>,
 }
 
+type WindowAction = Box<dyn FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>)>;
+
+struct WindowActivation {
+    token: String,
+    action: WindowAction,
+}
+
 /// App-scoped tray & main-window coordinator so tray state and event handlers outlive
 /// individual windows (essential on Linux Wayland, where closing to tray destroys the window
 /// and reopening creates a new one).
@@ -1107,6 +1114,8 @@ struct ActiveWindow {
 struct TrayAppRuntime {
     state: Entity<AppState>,
     active_window: Rc<RefCell<Option<ActiveWindow>>>,
+    // Present while window creation is in flight, even if no activation is waiting.
+    pending_activations: Rc<RefCell<Option<Vec<WindowActivation>>>>,
     tray: Rc<RefCell<TrayController>>,
     hotkey: Rc<RefCell<HotkeyController>>,
     quitting: Arc<AtomicBool>,
@@ -1130,18 +1139,21 @@ fn main_window_options(window_bounds: WindowBounds) -> WindowOptions {
     }
 }
 
-fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
+fn open_main_window(
+    runtime: &TrayAppRuntime,
+    cx: &mut gpui_kit::App,
+    activations: Vec<WindowActivation>,
+) {
+    *runtime.pending_activations.borrow_mut() = Some(activations);
     let window_bounds = initial_window_bounds(&runtime.state.read(cx).config, cx);
     let palette = themes::palette_for(&runtime.state.read(cx).config.theme);
     let options = main_window_options(window_bounds);
 
     let rt_close = runtime.clone();
     let state_for_build = runtime.state.clone();
-    let mut native_out = None;
-    let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         themes::set_window_theme(window, palette);
         let native = NativeWindow::from_window(window);
-        native_out = native;
         let shell = cx.new(|cx| {
             let missing_ytdlp = state_for_build.read(cx).binaries.yt_dlp.is_none();
             let mut shell = MainShell::new(state_for_build, window, cx);
@@ -1202,28 +1214,46 @@ fn open_main_window(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
         });
 
         shell
+    });
+
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        let activations = runtime.pending_activations.borrow_mut().take();
+        if runtime.quitting.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        let (handle, shell) = opened?;
+        cx.update(|cx| -> gpui_kit::Result<()> {
+            let native = handle.update(cx, |_, window, cx| {
+                gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+                    // The shell paints the canvas. A solid Kit root masks the native backdrop.
+                    root.style().background = Some(gpui_kit::transparent_black().into());
+                    cx.notify();
+                });
+                NativeWindow::from_window(window)
+            })?;
+
+            let active = ActiveWindow {
+                handle,
+                shell,
+                native,
+            };
+            *runtime.active_window.borrow_mut() = Some(active.clone());
+            for activation in activations.into_iter().flatten() {
+                activate_main_window(&active, cx, &activation.token, activation.action);
+            }
+            Ok(())
+        })
     })
-    .expect("failed to open YTDownloader RS window");
-
-    _ = handle.update(cx, |_, window, cx| {
-        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-            // The shell paints the canvas. A solid fill on the Kit root masks the native backdrop.
-            root.style().background = Some(gpui_kit::transparent_black().into());
-            cx.notify();
-        });
-    });
-
-    *runtime.active_window.borrow_mut() = Some(ActiveWindow {
-        handle,
-        shell,
-        native: native_out,
-    });
+    .detach_and_log_err(cx);
 }
 
 fn focus_main_window(
     runtime: &TrayAppRuntime,
     cx: &mut gpui_kit::App,
-    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
+    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>) + 'static,
 ) {
     focus_main_window_with_token(runtime, cx, "", on_ready);
 }
@@ -1232,17 +1262,32 @@ fn focus_main_window_with_token(
     runtime: &TrayAppRuntime,
     cx: &mut gpui_kit::App,
     activation_token: &str,
-    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
+    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>) + 'static,
 ) {
-    if runtime.active_window.borrow().is_none() {
-        open_main_window(runtime, cx);
-    }
-
     // Clone out before `update` so `active_window` is never borrowed across window callbacks.
     let active = runtime.active_window.borrow().clone();
-    let Some(active) = active else {
+    if let Some(active) = active {
+        activate_main_window(&active, cx, activation_token, on_ready);
         return;
+    }
+
+    let activation = WindowActivation {
+        token: activation_token.to_owned(),
+        action: Box::new(on_ready),
     };
+    if let Some(pending) = runtime.pending_activations.borrow_mut().as_mut() {
+        pending.push(activation);
+        return;
+    }
+    open_main_window(runtime, cx, vec![activation]);
+}
+
+fn activate_main_window(
+    active: &ActiveWindow,
+    cx: &mut gpui_kit::App,
+    activation_token: &str,
+    on_ready: impl FnOnce(&mut MainShell, &mut Window, &mut Context<MainShell>),
+) {
     if let Some(native) = active.native {
         tray::show_and_focus_window(native);
     }
@@ -1273,7 +1318,7 @@ fn apply_tray_action(action: TrayAction, runtime: &TrayAppRuntime, cx: &mut gpui
         return;
     }
 
-    focus_main_window(runtime, cx, |shell, window, cx| match action {
+    focus_main_window(runtime, cx, move |shell, window, cx| match action {
         TrayAction::ShowWindow | TrayAction::Quit => {}
         TrayAction::PasteVideoLink => {
             shell.switch_page(NavPage::Home, window, cx);
@@ -1506,16 +1551,18 @@ fn main() {
         let runtime = TrayAppRuntime {
             state: state.clone(),
             active_window: Rc::new(RefCell::new(None)),
+            pending_activations: Rc::new(RefCell::new(None)),
             tray: Rc::new(RefCell::new(tray)),
             hotkey: Rc::new(RefCell::new(hotkey)),
             quitting: Arc::new(AtomicBool::new(false)),
         };
 
-        open_main_window(&runtime, cx);
         if show_update_error {
             focus_main_window(&runtime, cx, |shell, window, cx| {
                 shell.switch_page(NavPage::Preferences, window, cx);
             });
+        } else {
+            open_main_window(&runtime, cx, Vec::new());
         }
         sync_hotkey_with_state(&runtime, None, cx);
 
@@ -1628,6 +1675,31 @@ mod ui_tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, base::Root};
 
+    pub(super) const DEFAULT_TEST_WINDOW_SIZE: gpui_kit::Size<gpui_kit::Pixels> =
+        size(px(1536.), px(1080.));
+
+    pub(super) fn open_test_window<V: Render>(
+        cx: &mut TestAppContext,
+        window_size: gpui_kit::Size<gpui_kit::Pixels>,
+        build: impl FnOnce(&mut Window, &mut gpui_kit::App) -> Entity<V>,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<V>) {
+        let window = cx.open_window(window_size, |window, cx| {
+            let view = build(window, cx);
+            Root::new(view, window, cx)
+        });
+        let view = window
+            .root(cx)
+            .expect("test window root")
+            .read_with(cx, |root, _| {
+                root.view()
+                    .clone()
+                    .downcast::<V>()
+                    .ok()
+                    .expect("test window content")
+            });
+        (window, view)
+    }
+
     #[test]
     fn main_window_provides_an_icon_for_x11_panels() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1020.), px(760.)));
@@ -1637,7 +1709,7 @@ mod ui_tests {
     }
 
     fn open_shell(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<MainShell>) {
-        cx.update(|cx| {
+        let state = cx.update(|cx| {
             gpui_kit::init(cx);
             register_app_fonts(cx);
             let mut st = AppState::new_for_test();
@@ -1645,18 +1717,10 @@ mod ui_tests {
             apply_theme(&st.config.theme, cx);
             apply_zoom(st.config.zoom_factor(), cx);
             st.sync_layout_direction(cx);
-            let state = cx.new(|_| st);
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1020.), px(760.)));
-            let (win, shell) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| MainShell::new(state, window, cx)),
-            )
-            .expect("open test MainShell window");
-            (win.downcast::<Root>().expect("Root window"), shell)
+            cx.new(|_| st)
+        });
+        open_test_window(cx, size(px(1020.), px(760.)), |window, cx| {
+            cx.new(|cx| MainShell::new(state, window, cx))
         })
     }
 

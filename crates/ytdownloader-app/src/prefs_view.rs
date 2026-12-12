@@ -3720,7 +3720,7 @@ mod tests {
     use super::*;
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Bounds, Focusable as _, TestAppContext, WindowBounds, WindowOptions, point, size};
+    use gpui_kit::{Focusable as _, TestAppContext, point, size};
 
     use crate::assets::register_app_fonts;
     use crate::themes::apply_theme;
@@ -3754,24 +3754,16 @@ mod tests {
         cx: &mut TestAppContext,
         width: f32,
     ) -> (gpui_kit::WindowHandle<Root>, Entity<PrefsView>) {
-        cx.update(|cx| {
+        let state = cx.update(|cx| {
             gpui_kit::init(cx);
             register_app_fonts(cx);
             let st = AppState::new_for_test();
             apply_theme(&st.config.theme, cx);
             st.sync_layout_direction(cx);
-            let state = cx.new(|_| st);
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(760.)));
-            let (win, view) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| PrefsView::new(state, window, cx)),
-            )
-            .expect("open test PrefsView window");
-            (win.downcast::<Root>().expect("Root window"), view)
+            cx.new(|_| st)
+        });
+        crate::ui_tests::open_test_window(cx, size(px(width), px(760.)), |window, cx| {
+            cx.new(|cx| PrefsView::new(state, window, cx))
         })
     }
 

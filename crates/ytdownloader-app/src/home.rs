@@ -5701,19 +5701,19 @@ mod tests {
 
     #[gpui_kit::test]
     fn copy_home_error_button_copies_full_error_message(cx: &mut TestAppContext) {
-        let (win, _home) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        cx.update(gpui_kit::init);
+        let (win, _home) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
                 let state = cx.new(|_| AppState::new_for_test());
                 cx.new(|cx| {
                     let mut home = HomeView::new(state, window, cx);
                     home.error_message = Some("ERROR: Video unavailable\ndetails line 2".into());
                     home
                 })
-            })
-            .expect("open test HomeView window")
-        });
-        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+            },
+        );
         cx.update_window(*win, |_, window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
             window.render_frame(cx);

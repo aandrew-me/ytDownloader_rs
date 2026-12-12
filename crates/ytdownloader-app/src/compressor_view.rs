@@ -1741,16 +1741,16 @@ mod tests {
 
     #[gpui_kit::test]
     fn compressor_error_banner_and_failed_job_support_copy_and_dismiss(cx: &mut TestAppContext) {
-        let (win, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        cx.update(gpui_kit::init);
+        let (win, view) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
                 let state = cx.new(|_| AppState::new_for_test());
                 cx.new(|cx| CompressorView::new(state, window, cx))
-            })
-            .expect("open test CompressorView window")
-        });
+            },
+        );
         let executor = cx.executor();
-        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
         let mut collapsed_banner_h = px(0.);
         let mut collapsed_job_h = px(0.);
         cx.update_window(*win, |_, window, cx| {
@@ -1826,15 +1826,15 @@ mod tests {
 
     #[gpui_kit::test]
     fn quality_preset_cards_contain_wrapped_text_without_overflow(cx: &mut TestAppContext) {
-        let (win, _view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        cx.update(gpui_kit::init);
+        let (win, _view) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
                 let state = cx.new(|_| AppState::new_for_test());
                 cx.new(|cx| CompressorView::new(state, window, cx))
-            })
-            .expect("open test CompressorView window")
-        });
-        let win = win.downcast::<gpui_kit::component::Root>().expect("Root");
+            },
+        );
         cx.update_window(*win, |_, window, cx| {
             window.render_frame(cx);
             for idx in 0..5usize {

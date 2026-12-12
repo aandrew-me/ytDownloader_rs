@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 ytdownloader-core = { path = "../ytdownloader-core" }
-gpui-kit = "0.11.0"
+gpui-kit = "0.13.0"
 async-channel = "2.5"
 global-hotkey = "0.11.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
@@ -24,7 +24,7 @@ cargo-packager-updater = "=0.2.3"
 tempfile = "3.27"
 
 [dev-dependencies]
-gpui-kit = { version = "0.11.0", features = ["test-support"] }
+gpui-kit = { version = "0.13.0", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8.1"
