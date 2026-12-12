@@ -80,7 +80,6 @@ impl Render for AboutView {
                     "Download videos and audios from YouTube, Instagram, TikTok, Twitter, Facebook and hundreds of other sites.",
                 )
                 .to_string(),
-                tr_or(tr, "aboutLicense", "License").to_string(),
                 tr_or(tr, "aboutPlatform", "Platform").to_string(),
                 tr_or(tr, "aboutBuiltWith", "Built with").to_string(),
                 tr_or(tr, "aboutDownloader", "Downloader").to_string(),
@@ -90,8 +89,7 @@ impl Render for AboutView {
             (active_palette_or(&st.config.theme, cx), ver, strings)
         };
 
-        let (tagline, license_lbl, platform_lbl, built_lbl, dl_lbl, github_lbl, made_by_lbl) =
-            strings;
+        let (tagline, platform_lbl, built_lbl, dl_lbl, github_lbl, made_by_lbl) = strings;
 
         let box_toggle = palette.surface_color(palette.box_toggle);
         let border = palette.surface_border();
@@ -160,7 +158,6 @@ impl Render for AboutView {
                             .w_full()
                             .flex_wrap()
                             .gap_3()
-                            .child(Self::info_card(&license_lbl, "GPL-3.0".to_string(), palette))
                             .child(Self::info_card(
                                 &platform_lbl,
                                 format!("{} ({})", friendly_os(), std::env::consts::ARCH),
