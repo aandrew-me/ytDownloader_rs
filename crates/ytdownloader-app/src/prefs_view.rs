@@ -7,6 +7,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
@@ -1748,7 +1749,6 @@ impl PrefsView {
                         .child(cfg.download_path.clone()),
                     Button::new("pref-pick-dir")
                         .cursor_pointer()
-                        .when(!material_style(cx), |button| button.success())
                         .icon(IconName::FolderOpen)
                         .label(button.to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1780,6 +1780,7 @@ impl PrefsView {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
+                .font_family("JetBrains Mono")
                 .whitespace_normal()
                 .child(path_display),
             div().id("pref-open-config-file").test_support().child(
@@ -1787,6 +1788,7 @@ impl PrefsView {
                     .cursor_pointer()
                     .outline()
                     .with_size(Size::Small)
+                    .icon(LucideIcon::FileText)
                     .label(open_label.to_string())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let state = this.state.read(cx);
