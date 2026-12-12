@@ -176,12 +176,8 @@ impl Render for AboutView {
                     .child(
                         div()
                             .w_full()
-                            .p_4()
-                            .rounded(px(10.))
-                            .bg(box_toggle)
-                            .text_xs()
+                            .text_sm()
                             .text_color(muted)
-                            .text_center()
                             .child(
                                 "A free and open-source desktop app built with Rust and GPUI, with yt-dlp and FFmpeg powering downloads and compression.",
                             ),
