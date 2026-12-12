@@ -29,7 +29,7 @@ pub fn thumbnail_img(url: &str) -> Img {
             .into_any_element()
     };
     if is_http_url(url) {
-        img(url.trim().to_string())
+        crate::thumbnail_cache::remote_image(url.trim())
             .size_full()
             .object_fit(ObjectFit::Cover)
             .with_loading(fallback)

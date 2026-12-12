@@ -665,7 +665,9 @@ impl HomeView {
     }
 
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let cfg = state.read(cx).config.clone();
+        let cfg = &state.read(cx).config;
+        let preferred_quality = cfg.preferred_video_quality.to_string();
+        let active_tab = MediaTab::from_config(&cfg.default_window);
 
         let batch_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("Paste video URLs (one per line)...")
@@ -758,7 +760,7 @@ impl HomeView {
                 opt("480", "480p"),
                 opt("360", "360p"),
             ],
-            &cfg.preferred_video_quality.to_string(),
+            &preferred_quality,
             window,
             cx,
         );
@@ -804,7 +806,7 @@ impl HomeView {
             state,
             mode: HomeMode::Single,
             mode_anim_epoch: 0,
-            active_tab: MediaTab::from_config(&cfg.default_window),
+            active_tab,
             media_tab_motion: None,
             media_content_heights: Rc::new(Cell::new((px(0.), px(0.)))),
             preset_bar_height: Rc::new(Cell::new(px(0.))),

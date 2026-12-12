@@ -1,6 +1,7 @@
 //! Localization support with 23 embedded translation dictionaries from `translations/*.json`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub struct LocaleEntry {
     pub code: &'static str,
@@ -107,7 +108,7 @@ pub fn resolve_locale_code(locale: &str) -> &'static str {
 #[derive(Debug, Clone)]
 pub struct Translations {
     pub locale: String,
-    strings: HashMap<String, String>,
+    strings: Arc<HashMap<String, String>>,
 }
 
 impl Default for Translations {
@@ -134,7 +135,7 @@ impl Translations {
 
         Self {
             locale: normalized,
-            strings,
+            strings: Arc::new(strings),
         }
     }
 

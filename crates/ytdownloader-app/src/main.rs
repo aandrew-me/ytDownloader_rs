@@ -23,6 +23,7 @@ mod sidebar;
 mod smooth_scroll;
 mod taskbar_progress;
 mod themes;
+mod thumbnail_cache;
 mod tray;
 mod updater;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -117,17 +118,17 @@ struct MainShell {
     active_page: NavPage,
     nav_anim_epoch: u64,
     home: Entity<HomeView>,
-    search_view: Entity<SearchView>,
-    playlist_view: Entity<PlaylistView>,
+    search_view: Option<Entity<SearchView>>,
+    playlist_view: Option<Entity<PlaylistView>>,
     compressor_view: Option<Entity<CompressorView>>,
     history_view: Option<Entity<HistoryView>>,
-    logs_view: Entity<LogsView>,
+    logs_view: Option<Entity<LogsView>>,
     prefs_view: Option<Entity<PrefsView>>,
-    about_view: Entity<AboutView>,
+    about_view: Option<Entity<AboutView>>,
     theme_select: Entity<SelectState<Vec<ThemeItem>>>,
     system_ytdlp: Option<PathBuf>,
     taskbar_progress: taskbar_progress::TaskbarProgress,
-    _subs: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
 }
 
 enum StartupDlEvent {
@@ -136,29 +137,55 @@ enum StartupDlEvent {
 }
 
 impl MainShell {
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<SearchView> {
+        self.search_view.get_or_insert_with(|| {
+            let view = cx.new(|cx| SearchView::new(self.state.clone(), window, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, _, ev: &SearchEvent, window, cx| {
+                let SearchEvent::OpenVideoUrl(url) = ev;
+                this.home.update(cx, |h, cx| h.open_video_url(url.clone(), window, cx));
+                this.switch_page(NavPage::Home, window, cx);
+            });
+            self.subscriptions.push(subscription);
+            view
+        })
+    }
+
+    fn playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<PlaylistView> {
+        self.playlist_view.get_or_insert_with(|| {
+            let view = cx.new(|cx| PlaylistView::new(self.state.clone(), window, cx));
+            let subscription = cx.observe_in(&view, window, |this, _, window, cx| {
+                this.sync_taskbar_progress(window, cx);
+            });
+            self.subscriptions.push(subscription);
+            view
+        })
+    }
+
     fn preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<PrefsView> {
         self.prefs_view
             .get_or_insert_with(|| cx.new(|cx| PrefsView::new(self.state.clone(), window, cx)))
     }
 
     fn sync_taskbar_progress(&mut self, window: &Window, cx: &gpui_kit::App) {
+        let playlist = self
+            .playlist_view
+            .iter()
+            .flat_map(|view| view.read(cx).active_download_percents());
         let progress = taskbar_progress::average_percent(
-            self.home
-                .read(cx)
-                .active_download_percents()
-                .chain(self.playlist_view.read(cx).active_download_percents()),
+            self.home.read(cx).active_download_percents().chain(playlist),
         );
         self.taskbar_progress.update(window, progress);
     }
 
     fn switch_page(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page != page {
+            thumbnail_cache::finish_page(cx);
             self.active_page = page;
             self.nav_anim_epoch = self.nav_anim_epoch.wrapping_add(1);
         }
         match page {
             NavPage::Home => self.home.update(cx, |h, cx| h.focus(window, cx)),
-            NavPage::Playlist => self.playlist_view.update(cx, |p, cx| p.focus(window, cx)),
+            NavPage::Playlist => self.playlist(window, cx).update(cx, |p, cx| p.focus(window, cx)),
             _ => {}
         }
         cx.notify();
@@ -332,10 +359,7 @@ impl MainShell {
 
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| HomeView::new(state.clone(), window, cx));
-        let search_view = cx.new(|cx| SearchView::new(state.clone(), window, cx));
-        let playlist_view = cx.new(|cx| PlaylistView::new(state.clone(), window, cx));
-        let logs_view = cx.new(|cx| LogsView::new(state.clone(), cx));
-        let about_view = cx.new(|_| AboutView::new(state.clone()));
+
 
         let cur_theme = state.read(cx).config.theme.clone();
         let theme_items: Vec<ThemeItem> = AVAILABLE_THEMES
@@ -362,25 +386,15 @@ impl MainShell {
             }
         });
 
-        let search_sub = cx.subscribe_in(&search_view, window, |this, _, ev: &SearchEvent, window, cx| {
-            let SearchEvent::OpenVideoUrl(url) = ev;
-            let url = url.clone();
-            this.home.update(cx, |h, cx| h.open_video_url(url, window, cx));
-            this.switch_page(NavPage::Home, window, cx);
-        });
-
         let playlist_sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| {
             let HomeEvent::OpenPlaylist(url) = ev;
             let url = url.clone();
-            this.playlist_view.update(cx, |p, cx| p.load_playlist_url(url, cx));
+            this.playlist(window, cx).update(cx, |p, cx| p.load_playlist_url(url, cx));
             this.switch_page(NavPage::Playlist, window, cx);
         });
 
         let update_sub = cx.observe(&state, |_, _, cx| cx.notify());
         let home_progress_sub = cx.observe_in(&home, window, |this, _, window, cx| {
-            this.sync_taskbar_progress(window, cx);
-        });
-        let playlist_progress_sub = cx.observe_in(&playlist_view, window, |this, _, window, cx| {
             this.sync_taskbar_progress(window, cx);
         });
         home.update(cx, |h, cx| h.focus(window, cx));
@@ -390,24 +404,17 @@ impl MainShell {
             active_page: NavPage::Home,
             nav_anim_epoch: 0,
             home,
-            search_view,
-            playlist_view,
+            search_view: None,
+            playlist_view: None,
             compressor_view: None,
             history_view: None,
-            logs_view,
+            logs_view: None,
             prefs_view: None,
-            about_view,
+            about_view: None,
             theme_select,
             system_ytdlp: None,
             taskbar_progress: Default::default(),
-            _subs: vec![
-                sub,
-                search_sub,
-                playlist_sub,
-                update_sub,
-                home_progress_sub,
-                playlist_progress_sub,
-            ],
+            subscriptions: vec![sub, playlist_sub, update_sub, home_progress_sub],
         }
     }
 }
@@ -512,8 +519,8 @@ impl MainShell {
     fn render_active_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.active_page {
             NavPage::Home => self.home.clone().into_any_element(),
-            NavPage::Search => self.search_view.clone().into_any_element(),
-            NavPage::Playlist => self.playlist_view.clone().into_any_element(),
+            NavPage::Search => self.search(window, cx).clone().into_any_element(),
+            NavPage::Playlist => self.playlist(window, cx).clone().into_any_element(),
             NavPage::Compressor => self
                 .compressor_view
                 .get_or_insert_with(|| {
@@ -529,8 +536,16 @@ impl MainShell {
                 .clone()
                 .into_any_element(),
             NavPage::Preferences => self.preferences(window, cx).clone().into_any_element(),
-            NavPage::Logs => self.logs_view.clone().into_any_element(),
-            NavPage::About => self.about_view.clone().into_any_element(),
+            NavPage::Logs => self
+                .logs_view
+                .get_or_insert_with(|| cx.new(|cx| LogsView::new(self.state.clone(), cx)))
+                .clone()
+                .into_any_element(),
+            NavPage::About => self
+                .about_view
+                .get_or_insert_with(|| cx.new(|_| AboutView::new(self.state.clone())))
+                .clone()
+                .into_any_element(),
         }
     }
 
@@ -1303,7 +1318,10 @@ fn install_app_update(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     };
     let shell = active.shell.read(cx);
     if shell.home.read(cx).has_active_downloads()
-        || shell.playlist_view.read(cx).has_active_downloads()
+        || shell
+            .playlist_view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).has_active_downloads())
         || shell
             .compressor_view
             .as_ref()
@@ -1431,6 +1449,11 @@ fn main() {
         }
     };
 
+    // Overlap settings and binary discovery with native platform initialization.
+    let startup_state = std::thread::Builder::new()
+        .name("startup-state".into())
+        .spawn(AppState::load);
+
     // Keep the app alive when the last window closes on Wayland (`QuitMode::Default` quits on
     // last window close on Windows & Linux); actual exits call `cx.quit()` explicitly.
     let app = gpui_kit::application()
@@ -1444,7 +1467,12 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         register_app_fonts(cx);
-        let mut state_val = AppState::load();
+        let mut state_val = match startup_state {
+            Ok(worker) => worker
+                .join()
+                .unwrap_or_else(|error| std::panic::resume_unwind(error)),
+            Err(_) => AppState::load(),
+        };
         let show_update_error = startup_update_error.is_some();
         if let Some(error) = startup_update_error {
             state_val.logs.push(LogLevel::Error, "updater", error.clone());
@@ -1929,15 +1957,31 @@ mod ui_tests {
 
         cx.update_window(window.into(), |_, window, cx| {
             let initial = shell.read(cx);
+            assert!(initial.search_view.is_none());
+            assert!(initial.playlist_view.is_none());
+            assert!(initial.logs_view.is_none());
+            assert!(initial.about_view.is_none());
             assert!(initial.prefs_view.is_none());
             assert!(initial.history_view.is_none());
             assert!(initial.compressor_view.is_none());
 
-            for page in [NavPage::Preferences, NavPage::History, NavPage::Compressor] {
+            for page in [
+                NavPage::Search,
+                NavPage::Playlist,
+                NavPage::Logs,
+                NavPage::About,
+                NavPage::Preferences,
+                NavPage::History,
+                NavPage::Compressor,
+            ] {
                 shell.update(cx, |shell, cx| shell.switch_page(page, window, cx));
                 window.render_frame(cx);
             }
             let opened = shell.read(cx);
+            let search_id = opened.search_view.as_ref().unwrap().entity_id();
+            let playlist_id = opened.playlist_view.as_ref().unwrap().entity_id();
+            assert!(opened.logs_view.is_some());
+            assert!(opened.about_view.is_some());
             let prefs_id = opened.prefs_view.as_ref().unwrap().entity_id();
             assert!(opened.history_view.is_some());
             assert!(opened.compressor_view.is_some());
@@ -1945,6 +1989,13 @@ mod ui_tests {
             shell.update(cx, |shell, cx| shell.switch_page(NavPage::Preferences, window, cx));
             window.render_frame(cx);
             assert_eq!(shell.read(cx).prefs_view.as_ref().unwrap().entity_id(), prefs_id);
+            for page in [NavPage::Search, NavPage::Playlist] {
+                shell.update(cx, |shell, cx| shell.switch_page(page, window, cx));
+                window.render_frame(cx);
+            }
+            let reopened = shell.read(cx);
+            assert_eq!(reopened.search_view.as_ref().unwrap().entity_id(), search_id);
+            assert_eq!(reopened.playlist_view.as_ref().unwrap().entity_id(), playlist_id);
         })
         .unwrap();
     }
@@ -2091,7 +2142,7 @@ mod ui_tests {
             assert!(window.try_find("playlist-paste-btn").is_some());
             assert!(window.try_find("pl-batch-options").is_none());
 
-            let pl = shell.read(cx).playlist_view.clone();
+            let pl = shell.read(cx).playlist_view.as_ref().unwrap().clone();
             pl.update(cx, |p, cx| {
                 p.load_playlist_url("https://www.youtube.com/playlist?list=WL".into(), cx);
             });
@@ -2134,7 +2185,7 @@ mod ui_tests {
                 })
                 .collect();
 
-            let pl = shell.read(cx).playlist_view.clone();
+            let pl = shell.read(cx).playlist_view.as_ref().unwrap().clone();
             pl.update(cx, |p, cx| {
                 p.set_selective_entries_for_test("Large Playlist".into(), entries, cx);
             });

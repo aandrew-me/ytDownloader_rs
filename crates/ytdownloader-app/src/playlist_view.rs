@@ -483,7 +483,7 @@ impl PlaylistView {
     }
 
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let cfg = state.read(cx).config.clone();
+        let cfg = &state.read(cx).config;
         let pref_q = cfg.preferred_video_quality.to_string();
         let pref_audio = cfg.preferred_audio_format.clone();
 
