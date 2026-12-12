@@ -206,14 +206,29 @@ jobs:
       - name: Collect release packages
         shell: bash
         run: |
-          assets=(dist/${{ matrix.target }}.*)
-          case '${{ matrix.target }}' in
-            windows-*) assets+=(dist/native/*-setup.exe) ;;
-            macos-*) assets+=(dist/native/*.dmg) ;;
-            linux-*) assets+=(dist/native/*.deb dist/native/*.AppImage) ;;
-          esac
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          stem=$(python - "$target" <<'PY'
+          import json, sys
+
+          with open('packager-ci.json') as file:
+              config = json.load(file)
+          print(f"{config['name']}-{sys.argv[1]}-{config['version']}")
+          PY
+          )
+
           mkdir -p release-assets
-          cp "${assets[@]}" release-assets/
+          archive=zip
+          case "$target" in
+            windows-*) cp dist/native/*-setup.exe "release-assets/$stem.exe" ;;
+            macos-*) cp dist/native/*.dmg "release-assets/$stem.dmg" ;;
+            linux-*)
+              archive=tar.gz
+              cp dist/native/*.deb "release-assets/$stem.deb"
+              cp dist/native/*.AppImage "release-assets/$stem.AppImage"
+              ;;
+          esac
+          cp "dist/$target.$archive" "release-assets/$stem.$archive"
 
       - name: Upload packages as workflow artifacts
         uses: actions/upload-artifact@v7

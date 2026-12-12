@@ -14,13 +14,14 @@ def describe(asset: Path) -> dict:
 
 
 def build_manifest(tag: str, assets: Path, block_map_tool: Path) -> dict:
+    version = tag.removeprefix("v")
     platforms = {}
-    for target, pattern in {
-        "windows-x86_64": "*-setup.exe",
-        "linux-x86_64": "*_x86_64.AppImage",
-        "linux-aarch64": "*_aarch64.AppImage",
+    for target, (package_target, extension) in {
+        "windows-x86_64": ("windows-x64", "exe"),
+        "linux-x86_64": ("linux-x64", "AppImage"),
+        "linux-aarch64": ("linux-arm64", "AppImage"),
     }.items():
-        matches = list(assets.glob(pattern))
+        matches = list(assets.glob(f"*-{package_target}-{version}.{extension}"))
         if len(matches) != 1:
             raise SystemExit(f"Expected one update asset for {target}, found {len(matches)}")
         asset = matches[0]
@@ -30,7 +31,7 @@ def build_manifest(tag: str, assets: Path, block_map_tool: Path) -> dict:
             **describe(asset),
             "block_map": describe(block_map),
         }
-    return {"version": tag.removeprefix("v"), "platforms": platforms}
+    return {"version": version, "platforms": platforms}
 
 
 if __name__ == "__main__":
