@@ -119,7 +119,7 @@ jobs:
           if [[ '${{ matrix.target }}' == windows-* ]]; then exe=".exe"; fi
           cp "target/release/ytdownloader-rs$exe" "$package/"
           cp -a crates/ytdownloader-app/resources/bin/. "$package/"
-          cp crates/ytdownloader-app/resources/THIRD-PARTY-NOTICES.txt "$package/"
+          cp LICENSE crates/ytdownloader-app/resources/{THIRD-PARTY-NOTICES,RUST-LICENSES}.txt "$package/"
           "$package/node$exe" --version
           "$package/ffmpeg/bin/ffmpeg$exe" -version
           "$package/ffmpeg/bin/ffprobe$exe" -version

@@ -64,5 +64,7 @@ $packagedFfmpegBin = Join-Path $outputPath "ffmpeg\bin"
 New-Item -ItemType Directory -Path $packagedFfmpegBin -Force | Out-Null
 Get-ChildItem -LiteralPath $ffmpegBin -File | Copy-Item -Destination $packagedFfmpegBin
 Copy-Item -LiteralPath (Join-Path $repoRoot "crates\ytdownloader-app\resources\THIRD-PARTY-NOTICES.txt") -Destination $outputPath
+Copy-Item -LiteralPath (Join-Path $repoRoot "crates\ytdownloader-app\resources\RUST-LICENSES.txt") -Destination $outputPath
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $outputPath
 
 Write-Host "Packaged portable Windows x64 app at $outputPath"

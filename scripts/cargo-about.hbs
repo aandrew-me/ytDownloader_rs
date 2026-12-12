@@ -1,0 +1,15 @@
+Rust dependency notices
+=======================
+
+Generated from Cargo.lock for the Windows, macOS, and Linux release targets.
+
+{{#each licenses}}
+------------------------------------------------------------------------
+{{name}} ({{id}})
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

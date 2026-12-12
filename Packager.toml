@@ -21,7 +21,9 @@ icons = [
 ]
 
 resources = [
+  "LICENSE",
   "crates/ytdownloader-app/resources/THIRD-PARTY-NOTICES.txt",
+  "crates/ytdownloader-app/resources/RUST-LICENSES.txt",
   "crates/ytdownloader-app/resources/bin/node*",
   { src = "crates/ytdownloader-app/resources/bin/ffmpeg", target = "ffmpeg" },
 ]
