@@ -303,7 +303,8 @@ fn stage_payload(
 }
 
 /// Rechecks the version, target and bytes in the installer process before use.
-pub fn load_staged(dir: &Path, current: &str, target: &str) -> Result<Vec<u8>, String> {
+/// Also returns the asset name, validated to a plain filename by `AssetFile::validate`.
+pub fn load_staged(dir: &Path, current: &str, target: &str) -> Result<(Vec<u8>, String), String> {
     fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
@@ -325,7 +326,7 @@ pub fn load_staged(dir: &Path, current: &str, target: &str) -> Result<Vec<u8>, S
     asset
         .file
         .verify(bytes.len() as u64, &hex_digest(Sha256::digest(&bytes)))?;
-    Ok(bytes)
+    Ok((bytes, asset.file.name))
 }
 
 fn request(
@@ -566,13 +567,16 @@ mod tests {
         let path = dir.path();
         std::fs::write(path.join(MANIFEST), DATA).unwrap();
         std::fs::write(path.join(PAYLOAD), b"abc").unwrap();
-        assert_eq!(load_staged(path, "1.0.0", TARGET).unwrap(), b"abc");
+        assert_eq!(
+            load_staged(path, "1.0.0", TARGET).unwrap(),
+            (b"abc".to_vec(), "example-setup.exe".into())
+        );
         assert!(load_staged(path, "2.0.0", TARGET).is_err());
         assert!(load_staged(path, "1.0.0", "linux-x86_64").is_err());
         std::fs::write(path.join(PAYLOAD), b"def").unwrap();
         assert!(load_staged(path, "1.0.0", TARGET).is_err());
         std::fs::write(path.join(PAYLOAD), b"abc").unwrap();
         std::fs::write(path.join(MANIFEST), DATA.replace("2.0.0", "3.0.0")).unwrap();
-        assert_eq!(load_staged(path, "1.0.0", TARGET).unwrap(), b"abc");
+        assert_eq!(load_staged(path, "1.0.0", TARGET).unwrap().0, b"abc");
     }
 }

@@ -365,15 +365,26 @@ pub fn apply_staged(dir: &Path) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let result = bytes.and_then(|bytes| install(&package, bytes, target));
+    let result = bytes.and_then(|(bytes, name)| install(&package, bytes, target, &name));
     drop(guard);
     // On Windows a successful NSIS handoff exits and the installer relaunches the app (/R).
-    relaunch(&package.path, result.as_ref().err().map(String::as_str))?;
-    result
+    let relaunch_path = match &result {
+        Ok(path) => path.clone(),
+        Err(_) => package.path.clone(),
+    };
+    relaunch(&relaunch_path, result.as_ref().err().map(String::as_str))?;
+    result.map(|_| ())
 }
 
-fn install(package: &InstalledPackage, bytes: Vec<u8>, target: String) -> Result<(), String> {
+fn install(
+    package: &InstalledPackage,
+    bytes: Vec<u8>,
+    target: String,
+    asset_name: &str,
+) -> Result<PathBuf, String> {
     // The downloader and installer helper have already checked the package checksum.
+    #[cfg(not(target_os = "linux"))]
+    let _ = asset_name;
     #[allow(unused_mut)]
     let mut update = Update {
         config: cargo_packager_updater::Config::default(),
@@ -405,7 +416,10 @@ fn install(package: &InstalledPackage, bytes: Vec<u8>, target: String) -> Result
             install_mode: Some(cargo_packager_updater::WindowsUpdateInstallMode::Quiet),
             ..Default::default()
         });
-        update.install(bytes).map_err(|e| e.to_string())
+        update
+            .install(bytes)
+            .map(|()| package.path.clone())
+            .map_err(|e| e.to_string())
     }
     #[cfg(target_os = "linux")]
     {
@@ -423,12 +437,70 @@ fn install(package: &InstalledPackage, bytes: Vec<u8>, target: String) -> Result
             .permissions();
         std::fs::set_permissions(&update.extract_path, permissions).map_err(|e| e.to_string())?;
         update.install(bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&update.extract_path, &package.path).map_err(|e| e.to_string())
+        let destination = updated_appimage_path(&package.path, asset_name);
+        std::fs::rename(&update.extract_path, &destination).map_err(|e| e.to_string())?;
+        if destination != package.path {
+            let _ = std::fs::remove_file(&package.path);
+            rewrite_desktop_entries(&package.path, &destination);
+        }
+        Ok(destination)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = (update, bytes);
+        let _ = (update, bytes, asset_name);
         Err("Unsupported update platform".into())
+    }
+}
+
+// Only a previous release asset name (…-{current version}.AppImage) is renamed to the
+// new release name; custom/stable names chosen by the user or an integrator stay put.
+// shortcut: entries referencing the file via symlink/non-canonical paths are not repaired.
+#[cfg(any(target_os = "linux", test))]
+fn updated_appimage_path(package_path: &Path, asset_name: &str) -> PathBuf {
+    let is_release_name = package_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(&format!("-{VERSION}.AppImage")));
+    match (is_release_name, package_path.parent()) {
+        (true, Some(parent)) => parent.join(asset_name),
+        _ => package_path.to_path_buf(),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn rewrite_desktop_file(path: &Path, old: &str, new: &str) {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return;
+    };
+    if contents.contains(old) {
+        let _ = std::fs::write(path, contents.replace(old, new));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rewrite_desktop_entries(old: &Path, new: &Path) {
+    let (Some(old), Some(new)) = (old.to_str(), new.to_str()) else {
+        return;
+    };
+    let mut dirs = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg).join("applications"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/share/applications"));
+        dirs.push(home.join("Desktop"));
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "desktop") {
+                rewrite_desktop_file(&path, old, new);
+            }
+        }
     }
 }
 
@@ -444,4 +516,43 @@ fn relaunch(path: &Path, error: Option<&str>) -> Result<(), String> {
     }
     command.spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versioned_release_name_is_bumped_custom_name_is_kept() {
+        let old =
+            Path::new("/home/u/Apps").join(format!("ytdownloader-rs-linux-x64-{VERSION}.AppImage"));
+        assert_eq!(
+            updated_appimage_path(&old, "ytdownloader-rs-linux-x64-9.9.9.AppImage"),
+            Path::new("/home/u/Apps/ytdownloader-rs-linux-x64-9.9.9.AppImage")
+        );
+        let custom = Path::new("/home/u/Apps/YTDownloader.AppImage");
+        assert_eq!(
+            updated_appimage_path(custom, "ytdownloader-rs-linux-x64-9.9.9.AppImage"),
+            custom
+        );
+    }
+
+    #[test]
+    fn desktop_entry_rewrite_replaces_only_the_old_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("ytdownloader.desktop");
+        std::fs::write(
+            &entry,
+            "Exec=/home/u/Apps/ytdownloader-rs-linux-x64-0.7.0.AppImage %U\nIcon=/home/u/Apps/other.png\n",
+        )
+        .unwrap();
+        rewrite_desktop_file(
+            &entry,
+            "/home/u/Apps/ytdownloader-rs-linux-x64-0.7.0.AppImage",
+            "/home/u/Apps/ytdownloader-rs-linux-x64-9.9.9.AppImage",
+        );
+        let contents = std::fs::read_to_string(&entry).unwrap();
+        assert!(contents.contains("9.9.9.AppImage %U"));
+        assert!(contents.contains("Icon=/home/u/Apps/other.png"));
+    }
 }
