@@ -334,6 +334,219 @@ impl SearchView {
                     ),
             )
     }
+
+    fn render_query_controls(
+        &self,
+        palette: &ThemePalette,
+        search_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let box_main = palette.surface_color(palette.box_main);
+        let blue = hsla(palette.blue_btn);
+        let blue_bottom = hsla(palette.blue_btn_bottom);
+        let border: Hsla = rgb(palette.box_separation)
+            .blend(rgb(palette.blue_btn).opacity(0.20))
+            .into();
+        let query = self.query_input.read(cx);
+        let focused = query.focus_handle(cx).is_focused(window);
+        let empty = query.value().is_empty();
+        let material = palette.uses_material_layout();
+
+        v_flex()
+            .w_full()
+            .max_w(px(1224.))
+            .px_3()
+            .mx_auto()
+            .flex_shrink_0()
+            .when(material, |toolbar| {
+                let input_field = div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.query_input));
+                let submit_button = Button::new("yt-search-submit")
+                    .primary()
+                    .icon(IconName::Search)
+                    .accessibility_label(search_label.clone())
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)));
+                let row = h_flex_dir(cx)
+                    .w_full()
+                    .max_w(px(580.))
+                    .mx_auto()
+                    .items_center()
+                    .gap_2()
+                    .child(input_field)
+                    .child(submit_button);
+                toolbar.child(row)
+            })
+            .when(!material, |toolbar| {
+                let highlight_svg = svg()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .path("svg/search-button-highlight.svg")
+                    .text_color(blue);
+                let submit_svg = svg()
+                    .size(px(24.))
+                    .path("svg/search-submit.svg")
+                    .text_color(white());
+                let submit_button = BaseButton::new("yt-search-submit")
+                    .accessibility_label(search_label)
+                    .size(px(56.))
+                    .flex_shrink_0()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(blue_bottom)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), blue.opacity(0.40)).blur_radius(px(20.)),
+                        BoxShadow::new(px(-18.), px(8.), blue.opacity(0.18))
+                            .blur_radius(px(65.))
+                            .spread_radius(px(16.)),
+                        BoxShadow::new(px(0.), px(0.), white().opacity(0.15))
+                            .blur_radius(px(12.))
+                            .inset(),
+                    ])
+                    .cursor_pointer()
+                    .hover(|style| style.bg(blue_bottom.blend(white().opacity(0.1))))
+                    .active(|style| style.opacity(0.95))
+                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
+                    .child(highlight_svg)
+                    .child(submit_svg);
+                let input_field = div().h_full().flex_1().min_w_0().child(
+                    Input::new(&self.query_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .size_full()
+                        .px(px(20.))
+                        .py_0()
+                        .font_family("Inter")
+                        .font_normal()
+                        .text_size(rems(1.3))
+                        // The component uses the theme's 68% muted text.
+                        .when(empty, |input| input.opacity(0.45 / 0.68)),
+                );
+                // The original's 80% width excludes its 2 px border.
+                let row = h_flex_dir(cx)
+                    .mx(px(-2.))
+                    .h(px(64.))
+                    .px(px(2.))
+                    .items_center()
+                    .rounded(px(999.))
+                    .border_2()
+                    .border_color(if focused { blue } else { border })
+                    .bg(box_main)
+                    .shadow(vec![
+                        BoxShadow::new(
+                            px(0.),
+                            px(0.),
+                            blue.opacity(if focused { 0.18 } else { 0.08 }),
+                        )
+                        .blur_radius(px(if focused { 30. } else { 20. })),
+                        BoxShadow::new(
+                            px(0.),
+                            px(0.),
+                            blue.opacity(if focused { 0.08 } else { 0.05 }),
+                        )
+                        .blur_radius(px(if focused { 20. } else { 15. }))
+                        .inset(),
+                    ])
+                    .child(submit_button)
+                    .child(input_field);
+                let centered_row = v_flex()
+                    .w(relative(0.8))
+                    .max_w(px(650.))
+                    .mx_auto()
+                    .child(row);
+                toolbar.child(centered_row)
+            })
+    }
+
+    fn render_results_region(
+        &self,
+        palette: &ThemePalette,
+        searching_label: String,
+        no_results_label: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let red = hsla(palette.red_btn);
+
+        let mut cards = Vec::with_capacity(self.results.len());
+        for (idx, item) in self.results.iter().enumerate() {
+            cards.push(self.render_result_card(idx, item, *palette, cx));
+        }
+
+        let scroll_list = v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_2p5()
+            .smooth_y_scrollbar()
+            .when(!self.has_searched && !self.is_searching, |list| {
+                list.items_center()
+                    .justify_center()
+                    .child(self.render_empty_search(palette, cx))
+            })
+            .when(self.is_searching, |list| {
+                let searching_state = v_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_10()
+                    .child(Spinner::new())
+                    .child(div().text_sm().text_color(muted).child(searching_label));
+                list.items_center().justify_center().child(searching_state)
+            })
+            .when(
+                self.has_searched && !self.is_searching && self.results.is_empty(),
+                |list| {
+                    let no_results_state = v_flex()
+                        .items_center()
+                        .gap_2()
+                        .py_10()
+                        .text_color(muted)
+                        .child(Icon::new(LucideIcon::Search).size(px(44.)))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(no_results_label),
+                        );
+                    list.items_center().justify_center().child(no_results_state)
+                },
+            )
+            .children(cards);
+
+        v_flex()
+            .w_full()
+            .max_w(px(980.))
+            .mx_auto()
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .when_some(self.error_message.as_ref(), |col, err| {
+                col.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(red)
+                        .bg(red.opacity(0.1))
+                        .text_xs()
+                        .text_color(red)
+                        .child(err.clone()),
+                )
+            })
+            .child(scroll_list)
+    }
 }
 
 impl Render for SearchView {
@@ -354,24 +567,8 @@ impl Render for SearchView {
             )
         };
 
-        let box_main = palette.surface_color(palette.box_main);
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let red = hsla(palette.red_btn);
-        let blue = hsla(palette.blue_btn);
-        let blue_bottom = hsla(palette.blue_btn_bottom);
-        let border: Hsla = rgb(palette.box_separation)
-            .blend(rgb(palette.blue_btn).opacity(0.20))
-            .into();
-        let query = self.query_input.read(cx);
-        let focused = query.focus_handle(cx).is_focused(window);
-        let empty = query.value().is_empty();
         let material = palette.uses_material_layout();
-
-        let mut cards = Vec::with_capacity(self.results.len());
-        for (idx, item) in self.results.iter().enumerate() {
-            cards.push(self.render_result_card(idx, item, palette, cx));
-        }
 
         v_flex()
             .size_full()
@@ -382,195 +579,13 @@ impl Render for SearchView {
             .pb_5()
             .gap(px(if material { 20. } else { 40. }))
             .text_color(fg)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(1224.))
-                    .px_3()
-                    .mx_auto()
-                    .flex_shrink_0()
-                    .when(material, |toolbar| {
-                        toolbar.child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .max_w(px(580.))
-                                .mx_auto()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div().flex_1().min_w_0().child(Input::new(&self.query_input)),
-                                )
-                                .child(
-                                    Button::new("yt-search-submit")
-                                        .primary()
-                                        .icon(IconName::Search)
-                                        .accessibility_label(search_label.clone())
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| this.run_search(cx))),
-                                ),
-                        )
-                    })
-                    .when(!material, |toolbar| toolbar.child(
-                        v_flex().w(relative(0.8)).max_w(px(650.)).mx_auto().child(
-                            h_flex_dir(cx)
-                                // The original's 80% width excludes its 2 px border.
-                                .mx(px(-2.))
-                                .h(px(64.))
-                                .px(px(2.))
-                                .items_center()
-                                .rounded(px(999.))
-                                .border_2()
-                                .border_color(if focused { blue } else { border })
-                                .bg(box_main)
-                                .shadow(vec![
-                                    BoxShadow::new(
-                                        px(0.),
-                                        px(0.),
-                                        blue.opacity(if focused { 0.18 } else { 0.08 }),
-                                    )
-                                    .blur_radius(px(if focused { 30. } else { 20. })),
-                                    BoxShadow::new(
-                                        px(0.),
-                                        px(0.),
-                                        blue.opacity(if focused { 0.08 } else { 0.05 }),
-                                    )
-                                    .blur_radius(px(if focused { 20. } else { 15. }))
-                                    .inset(),
-                                ])
-                                .child(
-                                    BaseButton::new("yt-search-submit")
-                                        .accessibility_label(search_label)
-                                        .size(px(56.))
-                                        .flex_shrink_0()
-                                        .relative()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .bg(blue_bottom)
-                                        .shadow(vec![
-                                            BoxShadow::new(px(0.), px(0.), blue.opacity(0.40))
-                                                .blur_radius(px(20.)),
-                                            BoxShadow::new(px(-18.), px(8.), blue.opacity(0.18))
-                                                .blur_radius(px(65.))
-                                                .spread_radius(px(16.)),
-                                            BoxShadow::new(px(0.), px(0.), white().opacity(0.15))
-                                                .blur_radius(px(12.))
-                                                .inset(),
-                                        ])
-                                        .cursor_pointer()
-                                        .hover(|style| {
-                                            style.bg(blue_bottom.blend(white().opacity(0.1)))
-                                        })
-                                        .active(|style| style.opacity(0.95))
-                                        .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
-                                        .child(
-                                            svg()
-                                                .absolute()
-                                                .inset_0()
-                                                .size_full()
-                                                .path("svg/search-button-highlight.svg")
-                                                .text_color(blue),
-                                        )
-                                        .child(
-                                            svg()
-                                                .size(px(24.))
-                                                .path("svg/search-submit.svg")
-                                                .text_color(white()),
-                                        ),
-                                )
-                                .child(
-                                    div().h_full().flex_1().min_w_0().child(
-                                        Input::new(&self.query_input)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .focus_bordered(false)
-                                            .size_full()
-                                            .px(px(20.))
-                                            .py_0()
-                                            .font_family("Inter")
-                                            .font_normal()
-                                            .text_size(rems(1.3))
-                                            // The component uses the theme's 68% muted text.
-                                            .when(empty, |input| input.opacity(0.45 / 0.68)),
-                                    ),
-                                ),
-                        ),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(980.))
-                    .mx_auto()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_4()
-                    .when_some(self.error_message.as_ref(), |col, err| {
-                        col.child(
-                            div()
-                                .w_full()
-                                .px_4()
-                                .py_3()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(red)
-                                .bg(red.opacity(0.1))
-                                .text_xs()
-                                .text_color(red)
-                                .child(err.clone()),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .gap_2p5()
-                            .smooth_y_scrollbar()
-                            .when(!self.has_searched && !self.is_searching, |list| {
-                                list.items_center()
-                                    .justify_center()
-                                    .child(self.render_empty_search(&palette, cx))
-                            })
-                            .when(self.is_searching, |list| {
-                                list.items_center().justify_center().child(
-                                    v_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .py_10()
-                                        .child(Spinner::new())
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(muted)
-                                                .child(searching_label),
-                                        ),
-                                )
-                            })
-                            .when(
-                                self.has_searched && !self.is_searching && self.results.is_empty(),
-                                |list| {
-                                    list.items_center().justify_center().child(
-                                        v_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .py_10()
-                                            .text_color(muted)
-                                            .child(Icon::new(LucideIcon::Search).size(px(44.)))
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(fg)
-                                                    .child(no_results_label),
-                                            ),
-                                    )
-                                },
-                            )
-                            .children(cards),
-                    ),
-            )
+            .child(self.render_query_controls(&palette, search_label, window, cx))
+            .child(self.render_results_region(
+                &palette,
+                searching_label,
+                no_results_label,
+                cx,
+            ))
     }
 }
 
