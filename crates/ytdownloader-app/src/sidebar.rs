@@ -19,8 +19,8 @@ pub fn app_sidebar(
     background: Hsla,
     border: Hsla,
     header: impl IntoElement,
-    menu: impl IntoElement,
-    footer: (impl IntoElement, impl IntoElement),
+    menus: (impl IntoElement, impl IntoElement),
+    theme_controls: (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
     let expanded = if collapsed { 0.0 } else { 1.0 };
     Sidebar {
@@ -29,9 +29,10 @@ pub fn app_sidebar(
         background,
         border,
         header: header.into_any_element(),
-        menu: menu.into_any_element(),
-        theme_picker: footer.0.into_any_element(),
-        theme_button: footer.1.into_any_element(),
+        primary_menu: menus.0.into_any_element(),
+        utility_menu: menus.1.into_any_element(),
+        theme_picker: theme_controls.0.into_any_element(),
+        theme_button: theme_controls.1.into_any_element(),
     }
     .with_spring(
         "app-sidebar-width",
@@ -52,7 +53,8 @@ struct Sidebar {
     background: Hsla,
     border: Hsla,
     header: AnyElement,
-    menu: AnyElement,
+    primary_menu: AnyElement,
+    utility_menu: AnyElement,
     theme_picker: AnyElement,
     theme_button: AnyElement,
 }
@@ -67,7 +69,7 @@ impl RenderOnce for Sidebar {
         let width = COLLAPSED_WIDTH + (expanded_width - COLLAPSED_WIDTH) * self.expanded;
         let footer_width = expanded_width - 2.0 * SECTION_PADDING - BORDER_WIDTH;
         let rtl = LayoutDirection::global(cx).is_rtl();
-        let footer = if self.expanded == 0.0 {
+        let theme_control = if self.expanded == 0.0 {
             div()
                 .flex()
                 .w(px(COLLAPSED_INNER_WIDTH))
@@ -88,25 +90,26 @@ impl RenderOnce for Sidebar {
             .pt_4()
             .pb_7()
             .child(self.header);
+        let footer = v_flex()
+            .gap_2()
+            .border_t_1()
+            .border_color(self.border)
+            .pt_2()
+            .child(self.utility_menu)
+            .child(v_flex().min_h(px(48.)).justify_end().child(theme_control));
         let navigation = div()
             .id("sidebar-navigation")
             .flex_1()
             .min_h_0()
-            .px(px(SECTION_PADDING))
             .overflow_y_scroll()
-            .child(self.menu);
-        let appearance = v_flex()
-            .flex_none()
-            .px(px(SECTION_PADDING))
-            .pt_2()
-            .pb_3()
             .child(
                 v_flex()
-                    .min_h(px(58.))
-                    .border_t_1()
-                    .border_color(self.border)
-                    .pt_2()
-                    .justify_end()
+                    .min_h_full()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(SECTION_PADDING))
+                    .pb_3()
+                    .child(self.primary_menu)
                     .child(footer),
             );
 
@@ -123,6 +126,5 @@ impl RenderOnce for Sidebar {
             .border_color(self.border)
             .child(header)
             .child(navigation)
-            .child(appearance)
     }
 }

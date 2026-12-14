@@ -39,8 +39,8 @@ use std::time::Duration;
 use about_view::AboutView;
 use app_state::{AppState, AppStateEvent, h_flex_dir};
 use assets::{AppAssets, AppIcon, register_app_fonts};
-use gpui_kit::base::{Button as BaseButton, LogicalStyledExt as _};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::base::{Button as BaseButton, LayoutDirection, LogicalStyledExt as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -707,7 +707,10 @@ impl MainShell {
             sidebar_background(palette),
             border,
             self.render_sidebar_brand(theme, collapsed, cx),
-            self.render_sidebar_menu(theme, labels, border, cx),
+            (
+                self.render_sidebar_menu(theme, &labels.primary_nav, cx),
+                self.render_sidebar_menu(theme, &labels.utility_nav, cx),
+            ),
             (
                 self.render_theme_picker(theme, labels),
                 self.render_theme_cycle_button(labels, cx),
@@ -739,9 +742,10 @@ impl MainShell {
                         .child(
                             h_flex()
                                 .w(px(sidebar::COLLAPSED_INNER_WIDTH))
+                                .h_8()
                                 .flex_none()
                                 .justify_center()
-                                .child(img("images/icon.png").size_8().rounded_lg()),
+                                .child(img("images/icon.png").size_7().rounded_lg()),
                         )
                         .child(wordmark),
                 ),
@@ -767,20 +771,29 @@ impl MainShell {
         } else {
             labels.t_or("collapseSidebar", "Collapse sidebar")
         };
+        let points_right = collapsed != LayoutDirection::global(cx).is_rtl();
+        let chevron = if points_right {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronLeft
+        };
+        let foreground = theme.sidebar_foreground;
         Button::new("sidebar-collapse-btn")
-            .ghost()
-            .with_size(Size::Size(px(32.)))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(foreground.opacity(0.55))
+                    .hover(foreground.opacity(0.16))
+                    .active(foreground.opacity(0.20)),
+            )
+            .with_size(Size::Size(px(28.)))
+            .rounded(px(4.))
             .cursor_pointer()
             .accessibility_label(action.to_string())
             .tooltip(action.to_string())
             .icon(
-                Icon::new(if collapsed {
-                    AppIcon::SidebarOpen
-                } else {
-                    AppIcon::SidebarClose
-                })
-                .size_5()
-                .text_color(theme.sidebar_foreground.opacity(0.7)),
+                Icon::new(chevron)
+                    .size_5()
+                    .text_color(foreground.opacity(0.7)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |st, _| {
@@ -794,21 +807,14 @@ impl MainShell {
     fn render_sidebar_menu(
         &self,
         theme: &Theme,
-        labels: &ShellLabels,
-        border: gpui_kit::Hsla,
+        items: &[(String, AppIcon, NavPage)],
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let group = |items: &[(String, AppIcon, NavPage)]| {
-            v_flex().w_full().gap_1().children(items.iter().map(|(label, icon, page)| {
-                self.render_nav_item(theme, label, *icon, *page, cx)
-            }))
-        };
-        v_flex()
-            .w_full()
-            .gap_2()
-            .child(group(&labels.primary_nav))
-            .child(div().mx_2().border_t_1().border_color(border))
-            .child(group(&labels.utility_nav))
+        v_flex().w_full().gap_1().children(
+            items
+                .iter()
+                .map(|(label, icon, page)| self.render_nav_item(theme, label, *icon, *page, cx)),
+        )
     }
 
     fn render_nav_item(
@@ -826,7 +832,9 @@ impl MainShell {
         let pressed = foreground.opacity(0.16);
         let focus = theme.ring;
         let label: SharedString = label.to_string().into();
-        let icon_opacity = if self.state.read(cx).config.sidebar_collapsed {
+        let icon_opacity = if active {
+            1.0
+        } else if self.state.read(cx).config.sidebar_collapsed {
             0.8
         } else {
             0.55
@@ -848,8 +856,8 @@ impl MainShell {
             .min_w_0()
             .overflow_hidden()
             .text_size(gpui_kit::rems(0.9375))
-            .font_normal()
-            .when(active, |text| text.font_medium())
+            .font_medium()
+            .when(active, |text| text.font_semibold())
             .truncate()
             .child(label.clone());
 
@@ -868,7 +876,7 @@ impl MainShell {
             .cursor_pointer()
             .when(active, |item| item.bg(selected).text_color(foreground))
             .when(!active, |item| {
-                item.text_color(foreground.opacity(0.85))
+                item.text_color(foreground.opacity(0.7))
                     .hover(move |style| style.bg(hover).text_color(foreground))
                     .active(move |style| style.bg(pressed))
             })
@@ -1958,6 +1966,24 @@ mod ui_tests {
             let standard = measure(window, cx);
             apply_theme(themes::GLASS_THEME_ID, cx);
             assert_eq!(measure(window, cx), standard);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_utility_links_are_grouped_at_the_bottom(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let sidebar = window.find("app-sidebar").bounds();
+            let history = window.find("sidebar-label-History").bounds();
+            let preferences = window.find("sidebar-label-Preferences").bounds();
+            let about = window.find("sidebar-label-About").bounds();
+
+            assert!(preferences.top() > history.bottom() + px(100.));
+            assert!(about.top() > preferences.bottom());
+            assert!(about.bottom() > sidebar.bottom() - px(100.));
+            assert!(about.bottom() < sidebar.bottom());
         })
         .unwrap();
     }
