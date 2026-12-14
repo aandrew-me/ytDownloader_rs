@@ -10,7 +10,7 @@ Follow the [GPUI Code Readability rules](AGENTS.md#gpui-code-readability) for de
 - [x] [Preferences](crates/ytdownloader-app/src/prefs_view.rs) — Extract substantial sections by tab and keep the search and tab selection logic visible where the page is composed. Reuse the existing setting-row and section-card helpers.
 - [x] [App shell](crates/ytdownloader-app/src/main.rs) — Clarify sidebar, active view, and startup or update overlay composition. Keep view activation, focus, and overlay order intact.
 - [x] [Search](crates/ytdownloader-app/src/search_view.rs) — Name the query controls and results region. Reuse the existing result-card helper and preserve loading and empty states.
-- [ ] [History](crates/ytdownloader-app/src/history_view.rs) — Extract the header and its actions from the main render chain. Keep the existing stats and virtualized list helpers in place.
+- [x] [History](crates/ytdownloader-app/src/history_view.rs) — Extract the header and its actions from the main render chain. Keep the existing stats and virtualized list helpers in place.
 - [ ] [Logs](crates/ytdownloader-app/src/logs_view.rs) and [About](crates/ytdownloader-app/src/about_view.rs) — Review the smaller views for deeply nested regions. Keep straightforward elements inline.
 
 ## Verification

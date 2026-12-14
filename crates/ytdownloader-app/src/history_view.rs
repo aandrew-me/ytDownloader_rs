@@ -96,6 +96,95 @@ fn history_row_height_hint(window: &Window) -> gpui_kit::Pixels {
 }
 
 impl HistoryView {
+    fn render_header(
+        &self,
+        palette: ThemePalette,
+        title_label: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let total_count = self.stats.total_downloads;
+        let box_main = palette.surface_color(palette.box_main);
+        let border = palette.surface_border();
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+
+        let export_csv = self.render_export_button(
+            "hist-export-csv",
+            LucideIcon::FileSpreadsheet,
+            "CSV",
+            true,
+            palette,
+            cx,
+        );
+        let export_json = self.render_export_button(
+            "hist-export-json",
+            LucideIcon::FileText,
+            "JSON",
+            false,
+            palette,
+            cx,
+        );
+
+        h_flex_dir(cx)
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_lg().font_semibold().child(title_label))
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(6.))
+                            .bg(box_main)
+                            .border_1()
+                            .border_color(border)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{total_count} items")),
+                    ),
+            )
+            .child(
+                h_flex_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(export_csv)
+                    .child(export_json),
+            )
+    }
+
+    fn render_export_button(
+        &self,
+        id: &'static str,
+        icon: LucideIcon,
+        label: &'static str,
+        as_csv: bool,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let has_any_history = self.stats.total_downloads > 0;
+
+        Button::new(id)
+            .cursor_pointer()
+            .outline()
+            .when(palette.has_frosted_surfaces(), |button| {
+                frosted_history_button(button, cx)
+            })
+            .with_size(Size::Small)
+            .icon(icon)
+            .label(label)
+            .when(!has_any_history, |control| {
+                control.disabled(true).cursor_default()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.export_history(as_csv, cx);
+            }))
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = {
             let st = state.read(cx);
@@ -640,6 +729,95 @@ impl HistoryView {
                     ),
             )
     }
+
+    fn render_history_controls(
+        &self,
+        clear_all_label: String,
+        has_any_history: bool,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let red = hsla(palette.red_btn);
+
+        h_flex_dir(cx)
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div().flex_1().min_w(px(220.)).child(
+                    Input::new(&self.search_input)
+                        .cleanable(true)
+                        .prefix(IconName::Search),
+                ),
+            )
+            .child(
+                div()
+                    .w(px(160.))
+                    .child(Select::new(&self.format_select).cursor_pointer()),
+            )
+            .child(
+                history_action(
+                    Button::new("hist-clear-all"),
+                    red,
+                    HistoryAction::Destructive,
+                    cx,
+                )
+                .with_size(Size::Medium)
+                .icon(Icon::new(AppIcon::Trash))
+                .label(clear_all_label)
+                .when(!has_any_history, |control| {
+                    control
+                        .disabled(true)
+                        .cursor_default()
+                        .bg(if palette.has_frosted_surfaces() {
+                            cx.theme().secondary.opacity(0.45)
+                        } else {
+                            red.opacity(0.20)
+                        })
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
+                })),
+            )
+    }
+
+    fn render_toast(
+        msg: &str,
+        is_err: bool,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let accent = if is_err {
+            hsla(palette.red_btn)
+        } else {
+            hsla(palette.green_btn)
+        };
+
+        h_flex_dir(cx)
+            .w_full()
+            .px_3()
+            .py_2()
+            .items_center()
+            .justify_between()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(accent)
+            .text_xs()
+            .text_color(accent)
+            .child(msg.to_string())
+            .child(
+                Button::new("hist-toast-close")
+                    .cursor_pointer()
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(IconName::Close)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = None;
+                        cx.notify();
+                    })),
+            )
+    }
 }
 
 enum HistoryAction {
@@ -728,12 +906,9 @@ impl Render for HistoryView {
         let total_size = self.stats.total_size;
         let has_any_history = total_count > 0;
 
-        let box_main = palette.surface_color(palette.box_main);
         let border = palette.surface_border();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
-        let red = hsla(palette.red_btn);
-        let green = hsla(palette.green_btn);
 
         let (
             title_label,
@@ -766,70 +941,7 @@ impl Render for HistoryView {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                h_flex_dir(cx)
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().text_lg().font_semibold().child(title_label))
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded(px(6.))
-                                            .bg(box_main)
-                                            .border_1()
-                                            .border_color(border)
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(format!("{total_count} items")),
-                                    ),
-                            )
-                            .child(
-                                h_flex_dir(cx)
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("hist-export-csv")
-                                            .cursor_pointer()
-                                            .outline()
-                                            .when(palette.has_frosted_surfaces(), |button| {
-                                                frosted_history_button(button, cx)
-                                            })
-                                            .with_size(Size::Small)
-                                            .icon(LucideIcon::FileSpreadsheet)
-                                            .label("CSV")
-                                            .when(!has_any_history, |control| {
-                                                control.disabled(true).cursor_default()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_history(true, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("hist-export-json")
-                                            .cursor_pointer()
-                                            .outline()
-                                            .when(palette.has_frosted_surfaces(), |button| {
-                                                frosted_history_button(button, cx)
-                                            })
-                                            .with_size(Size::Small)
-                                            .icon(LucideIcon::FileText)
-                                            .label("JSON")
-                                            .when(!has_any_history, |control| {
-                                                control.disabled(true).cursor_default()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_history(false, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
+                    .child(self.render_header(palette, title_label, cx))
                     .child(
                         h_flex_dir(cx)
                             .w_full()
@@ -851,79 +963,14 @@ impl Render for HistoryView {
                                 palette,
                             )),
                     )
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(220.))
-                                    .child(
-                                        Input::new(&self.search_input)
-                                            .cleanable(true)
-                                            .prefix(IconName::Search),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(160.))
-                                    .child(Select::new(&self.format_select).cursor_pointer()),
-                            )
-                            .child(
-                                history_action(
-                                    Button::new("hist-clear-all"),
-                                    red,
-                                    HistoryAction::Destructive,
-                                    cx,
-                                )
-                                .with_size(Size::Medium)
-                                .icon(Icon::new(AppIcon::Trash))
-                                .label(clear_all_label.clone())
-                                .when(!has_any_history, |control| {
-                                    control
-                                        .disabled(true)
-                                        .cursor_default()
-                                        .bg(if palette.has_frosted_surfaces() {
-                                            cx.theme().secondary.opacity(0.45)
-                                        } else {
-                                            red.opacity(0.20)
-                                        })
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
-                                })),
-                            ),
-                    )
+                    .child(self.render_history_controls(
+                        clear_all_label,
+                        has_any_history,
+                        palette,
+                        cx,
+                    ))
                     .when_some(self.toast.as_ref(), |col, (msg, is_err)| {
-                        let accent = if *is_err { red } else { green };
-                        col.child(
-                            h_flex_dir(cx)
-                                .w_full()
-                                .px_3()
-                                .py_2()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(accent)
-                                .text_xs()
-                                .text_color(accent)
-                                .child(msg.clone())
-                                .child(
-                                    Button::new("hist-toast-close")
-                                        .cursor_pointer()
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .icon(IconName::Close)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toast = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
+                        col.child(Self::render_toast(msg, *is_err, palette, cx))
                     })
                     .child(
                         v_flex()
