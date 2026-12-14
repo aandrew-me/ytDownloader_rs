@@ -81,6 +81,23 @@ pub fn ytdlp_version(path: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Whether `text` has a yt-dlp date version: four digits, dash, two digits, dash, two digits.
+pub fn is_valid_ytdlp_version(text: &str) -> bool {
+    let bytes = text.trim().as_bytes();
+    bytes.len() >= 10
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && matches!(bytes[4], b'-' | b'.')
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && matches!(bytes[7], b'-' | b'.')
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+}
+
+/// Queries `yt-dlp --version` and only accepts a date-shaped version (used for custom binaries).
+pub fn validated_ytdlp_version(path: &Path) -> Option<String> {
+    let version = ytdlp_version(path)?;
+    is_valid_ytdlp_version(&version).then_some(version.trim().to_string())
+}
+
 fn run_version_first_line(path: &Path, arg: &str) -> Option<String> {
     let mut cmd = std::process::Command::new(path);
     cmd.arg(arg)
@@ -162,67 +179,271 @@ pub fn update_ytdlp(binaries: &BinaryPaths) -> Result<String, String> {
     }
 }
 
-/// Checks for and installs an update for the app-managed yt-dlp binary on its configured channel.
-/// Returns the log message and a refreshed version if an update command ran successfully.
+/// Whether `path` is the app-managed binary under `~/.ytDownloader`.
+pub fn is_managed_ytdlp_path(path: &Path) -> bool {
+    let Some(home) = home_dir() else { return false };
+    let managed_dir = home.join(".ytDownloader");
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    path.starts_with(&managed_dir) && matches!(name, "ytdlp" | "ytdlp.exe" | "yt-dlp" | "yt-dlp.exe")
+}
+
+/// Whether `path` resolved from the bundled source should self-update on the configured channel.
+pub fn ytdlp_is_managed(path: &Path, source: &str, env_override: bool) -> bool {
+    !env_override
+        && !matches!(source.trim().to_ascii_lowercase().as_str(), "system" | "custom")
+        && is_managed_ytdlp_path(path)
+}
+
+/// Finds the Homebrew `brew` executable owning a yt-dlp installed from the Cellar, if any.
+pub fn brew_executable_for(path: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let resolved = path.canonicalize().ok()?;
+    let text = resolved.to_string_lossy().replace('\\', "/");
+    let brew = brew_path_for_cellar_launcher(&text)?;
+    brew.is_file().then_some(brew)
+}
+
+fn brew_path_for_cellar_launcher(path: &str) -> Option<PathBuf> {
+    let marker = "/Cellar/yt-dlp/";
+    let (prefix, installed) = path.split_once(marker)?;
+    let (_, executable) = installed.split_once('/')?;
+    matches!(executable, "bin/yt-dlp" | "libexec/bin/yt-dlp")
+        .then(|| Path::new(prefix).join("bin").join("brew"))
+}
+
+fn path_writable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        !metadata.permissions().readonly() && metadata.permissions().mode() & 0o222 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        !metadata.permissions().readonly()
+    }
+}
+/// Whether `yt-dlp --update` could replace the executable (file and its directory must be writable).
+pub fn can_write_ytdlp_update(path: &Path) -> bool {
+    let Ok(resolved) = path.canonicalize() else {
+        return false;
+    };
+    path_writable(&resolved) && resolved.parent().is_some_and(path_writable)
+}
+
+/// A planned yt-dlp self-update command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YtDlpUpdateCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub is_brew: bool,
+}
+
+/// Plans the update command for a resolved binary: brew for Homebrew installs, `--update-to <channel>`
+/// for the managed binary, plain `--update` otherwise (skipped when not writable).
+pub fn ytdlp_update_command(
+    path: &Path,
+    channel: &str,
+    is_managed: bool,
+) -> Option<YtDlpUpdateCommand> {
+    if is_managed {
+        return Some(YtDlpUpdateCommand {
+            program: path.to_path_buf(),
+            args: vec!["--update-to".to_string(), channel.to_string()],
+            is_brew: false,
+        });
+    }
+    if let Some(brew) = brew_executable_for(path) {
+        return Some(YtDlpUpdateCommand {
+            program: brew,
+            args: vec!["upgrade".to_string(), "yt-dlp".to_string()],
+            is_brew: true,
+        });
+    }
+    if !can_write_ytdlp_update(path) {
+        return None;
+    }
+    Some(YtDlpUpdateCommand {
+        program: path.to_path_buf(),
+        args: vec!["--update".to_string()],
+        is_brew: false,
+    })
+}
+
+/// Progress signals emitted while a yt-dlp update runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum YtDlpUpdateEvent {
+    /// The updater started downloading (before this, the check has not changed anything).
+    Started,
+    /// Download progress, 0.0 to 100.0.
+    Percent(f32),
+}
+
+/// Outcome of a yt-dlp auto-update run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoUpdateOutcome {
+    pub message: String,
+    pub version: Option<String>,
+    pub started: bool,
+    pub succeeded: bool,
+    pub skipped: bool,
+}
+
+fn last_percent(text: &str) -> Option<f32> {
+    let bytes = text.as_bytes();
+    let mut found = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'%' || i == 0 {
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+            start -= 1;
+        }
+        if start < i
+            && let Ok(value) = text[start..i].parse::<f32>()
+            && (0.0..=100.0).contains(&value)
+        {
+            found = Some(value);
+        }
+    }
+    found
+}
+
+fn append_update_output_tail(tail: &mut String, chunk: &str) {
+    tail.push_str(chunk);
+    if tail.len() > 8192 {
+        let cut = tail.floor_char_boundary(tail.len() - 4096);
+        tail.drain(..cut);
+    }
+}
+
+/// Checks for and installs an update for the resolved yt-dlp binary, streaming progress via `on_event`.
+/// Managed binaries update to `channel`; Homebrew installs use `brew upgrade`; other binaries use
+/// `--update` when writable.
 pub fn auto_update_ytdlp(
     binaries: &BinaryPaths,
     channel: &str,
-) -> Result<(String, Option<String>), String> {
+    is_managed: bool,
+    mut on_event: impl FnMut(YtDlpUpdateEvent),
+) -> Result<AutoUpdateOutcome, String> {
     let Some(path) = binaries.yt_dlp.as_deref() else {
         return Err("yt-dlp binary not found.".to_string());
     };
-    let mut cmd;
-    #[cfg(target_os = "macos")]
-    {
-        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-            .into_iter()
-            .find(|candidate| Path::new(candidate).exists())
-            .unwrap_or("brew");
-        cmd = std::process::Command::new(brew);
-        cmd.args(["upgrade", "yt-dlp"]);
-        let _ = channel;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let Some(managed_dir) = home_dir().map(|home| home.join(".ytDownloader")) else {
-            return Ok((
-                "Skipped yt-dlp auto-update: home directory is unavailable.".into(),
-                None,
-            ));
-        };
-        if !path.starts_with(&managed_dir) {
-            return Ok((
-                "Skipped yt-dlp auto-update for a system or user-managed binary.".into(),
-                None,
-            ));
-        }
-        cmd = std::process::Command::new(path);
-        cmd.args(["--update-to", channel]);
-    }
-    cmd.stdin(std::process::Stdio::null());
+    let Some(command) = ytdlp_update_command(path, channel, is_managed) else {
+        return Ok(AutoUpdateOutcome {
+            message: format!(
+                "Skipped yt-dlp auto-update because the executable or its directory is not writable: {}",
+                path.display()
+            ),
+            version: None,
+            started: false,
+            succeeded: false,
+            skipped: true,
+        });
+    };
+
+    let mut cmd = std::process::Command::new(&command.program);
+    cmd.args(&command.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to check yt-dlp updates: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let combined = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => format!("{stdout}\n{stderr}"),
-        (false, true) => stdout,
-        (true, false) => stderr,
-        (true, true) => format!("yt-dlp exited with {}", out.status),
-    };
-    if out.status.success() {
-        Ok((combined, ytdlp_version(path)))
-    } else {
-        Err(combined)
-    }
-}
 
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let mut readers = Vec::new();
+    let streams: Vec<Box<dyn std::io::Read + Send>> = [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for stream in streams {
+        let tx = tx.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut buffer = [0u8; 8192];
+            loop {
+                use std::io::Read as _;
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let _ = tx.send(String::from_utf8_lossy(&buffer[..count]).into_owned());
+                    }
+                }
+            }
+        }));
+    }
+    drop(tx);
+
+    let mut combined = String::new();
+    let mut tail = String::new();
+    let mut started = false;
+    let mut did_update = false;
+    let mut last_percent_value: Option<f32> = None;
+    while let Ok(chunk) = rx.recv() {
+        combined.push_str(&chunk);
+        append_update_output_tail(&mut tail, &chunk);
+        let lower = tail.to_ascii_lowercase();
+        let newly_started = if command.is_brew {
+            lower.contains("==> downloading") || lower.contains("==> upgrading")
+        } else {
+            lower.contains("updating to")
+        };
+        if newly_started && !started {
+            started = true;
+            on_event(YtDlpUpdateEvent::Started);
+        }
+        if lower.contains("updated yt-dlp to") {
+            did_update = true;
+        }
+        if started && let Some(percent) = last_percent(&tail) {
+            if last_percent_value != Some(percent) {
+                last_percent_value = Some(percent);
+                on_event(YtDlpUpdateEvent::Percent(percent));
+            }
+            if let Some(pos) = tail.rfind('%') {
+                tail.drain(..=pos);
+            }
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let status = child.wait().map_err(|e| format!("yt-dlp update failed: {e}"))?;
+    let trimmed = combined.trim().to_string();
+    let message = if trimmed.is_empty() {
+        format!("yt-dlp exited with {status}")
+    } else {
+        trimmed
+    };
+    let succeeded = if command.is_brew {
+        status.success()
+    } else {
+        status.success() || did_update
+    };
+    Ok(AutoUpdateOutcome {
+        version: if succeeded { ytdlp_version(path) } else { None },
+        message,
+        started,
+        succeeded,
+        skipped: false,
+    })
+}
 /// Returns the official release URL and target `~/.ytDownloader` binary path for `yt-dlp` on the given channel (`"nightly"`, `"stable"`, `"master"`).
 pub fn ytdlp_download_target_for_channel(channel: &str) -> Option<(&'static str, PathBuf)> {
     if cfg!(target_os = "freebsd") {
@@ -482,22 +703,45 @@ fn resolve_yt_dlp(
     app_dir: Option<&Path>,
     exe_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(p) = env::var_os("YTDOWNLOADER_YTDLP_PATH").map(PathBuf::from)
-        && p.is_file()
-    {
-        return Some(p);
+    let env_path = env::var_os("YTDOWNLOADER_YTDLP_PATH").map(PathBuf::from);
+    resolve_yt_dlp_with_env(source, custom_path, app_dir, exe_dir, env_path.as_deref())
+}
+
+fn resolve_yt_dlp_with_env(
+    source: &str,
+    custom_path: &str,
+    app_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    env_path: Option<&Path>,
+) -> Option<PathBuf> {
+    // An explicit environment override wins; a missing file there resolves nothing.
+    if let Some(p) = env_path {
+        return p.is_file().then(|| p.to_path_buf());
     }
 
-    if source == "system"
-        && let Some(p) = find_yt_dlp_in_path()
-    {
-        return Some(p);
-    }
+    let kind = match source.trim().to_ascii_lowercase().as_str() {
+        "system" => "system",
+        "custom" => "custom",
+        _ => "bundled",
+    };
 
-    if !custom_path.trim().is_empty() {
+    if kind == "custom" {
         let p = PathBuf::from(custom_path.trim());
-        if p.is_file() {
+        return p.is_file().then_some(p);
+    }
+
+    if kind == "system" {
+        if let Some(p) = find_yt_dlp_in_path() {
             return Some(p);
+        }
+        // Homebrew is a fallback for the system source on macOS.
+        if cfg!(target_os = "macos") {
+            for candidate in ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"] {
+                let p = PathBuf::from(candidate);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
         }
     }
 
@@ -520,13 +764,12 @@ fn resolve_yt_dlp(
     }
 
     // FreeBSD also falls back to PATH for settings saved with the bundled source.
-    if source == "system" || cfg!(target_os = "freebsd") {
+    if kind == "system" || cfg!(target_os = "freebsd") {
         find_yt_dlp_in_path()
     } else {
         None
     }
 }
-
 fn resolve_ffmpeg_pair(
     source: &str,
     app_dir: Option<&Path>,
@@ -684,6 +927,136 @@ mod tests {
         let _ = std::fs::remove_file(&dummy);
     }
 
+    #[test]
+    fn custom_source_never_falls_back_and_env_override_is_strict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let managed = dir.path().join(exe_name("ytdlp"));
+        std::fs::write(&managed, b"x").expect("managed");
+        let custom = dir.path().join("my-yt-dlp");
+        std::fs::write(&custom, b"x").expect("custom");
+
+        // Missing custom file resolves nothing, even with a managed binary present.
+        let missing = dir.path().join("gone");
+        assert_eq!(
+            resolve_yt_dlp_with_env("custom", missing.to_str().unwrap(), Some(dir.path()), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_yt_dlp_with_env("custom", custom.to_str().unwrap(), Some(dir.path()), None, None),
+            Some(custom.clone())
+        );
+        // Bundled (and legacy channel-as-source) use the managed binary.
+        for source in ["bundled", "nightly", "stable", ""] {
+            assert_eq!(
+                resolve_yt_dlp_with_env(source, "", Some(dir.path()), None, None),
+                Some(managed.clone()),
+                "source {source}"
+            );
+        }
+        // Env override wins over custom, and a missing env file resolves nothing.
+        assert_eq!(
+            resolve_yt_dlp_with_env("custom", missing.to_str().unwrap(), None, None, Some(&custom)),
+            Some(custom.clone())
+        );
+        assert_eq!(
+            resolve_yt_dlp_with_env("bundled", "", Some(dir.path()), None, Some(&missing)),
+            None
+        );
+    }
+
+    #[test]
+    fn version_validation_requires_date_shape() {
+        assert!(is_valid_ytdlp_version("2026.01.02"));
+        assert!(is_valid_ytdlp_version("2026-01-02"));
+        assert!(!is_valid_ytdlp_version("2026.1.2"));
+        assert!(!is_valid_ytdlp_version("not-a-version"));
+        assert!(!is_valid_ytdlp_version(""));
+    }
+
+    #[test]
+    fn update_command_plans_by_install_kind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(&bin, b"x").expect("bin");
+
+        let managed = ytdlp_update_command(&bin, "stable", true).expect("managed");
+        assert_eq!(managed.args, ["--update-to", "stable"]);
+        assert!(!managed.is_brew);
+
+        let plain = ytdlp_update_command(&bin, "stable", false).expect("plain");
+        assert_eq!(plain.args, ["--update"]);
+
+        // A read-only binary (and/or directory) cannot be self-updated in place.
+        let mut perms = std::fs::metadata(&bin).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&bin, perms).expect("chmod");
+        assert!(!can_write_ytdlp_update(&bin));
+        assert!(ytdlp_update_command(&bin, "stable", false).is_none());
+        let _ = std::fs::metadata(&bin)
+            .map(|m| m.permissions())
+            .map(|mut p| {
+                p.set_readonly(false);
+                let _ = std::fs::set_permissions(&bin, p);
+            });
+    }
+
+    #[test]
+    fn brew_path_recognizes_the_formula_virtualenv_launcher() {
+        assert_eq!(
+            brew_path_for_cellar_launcher("/opt/homebrew/Cellar/yt-dlp/2026.01.01/libexec/bin/yt-dlp"),
+            Some(Path::new("/opt/homebrew").join("bin").join("brew"))
+        );
+        assert_eq!(
+            brew_path_for_cellar_launcher("/opt/homebrew/Cellar/yt-dlp/2026.01.01/libexec/bin/python"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn brew_executable_resolved_from_cellar_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let brew = dir.path().join("bin").join("brew");
+        let cellar_bin = dir
+            .path()
+            .join("Cellar")
+            .join("yt-dlp")
+            .join("2026.01.01")
+            .join("libexec")
+            .join("bin")
+            .join("yt-dlp");
+        std::fs::create_dir_all(brew.parent().unwrap()).expect("brew dir");
+        std::fs::create_dir_all(cellar_bin.parent().unwrap()).expect("cellar dir");
+        std::fs::write(&brew, b"x").expect("brew");
+        std::fs::write(&cellar_bin, b"x").expect("cellar");
+        let keg_link = dir.path().join("Cellar/yt-dlp/2026.01.01/bin/yt-dlp");
+        std::fs::create_dir_all(keg_link.parent().unwrap()).expect("keg bin");
+        std::os::unix::fs::symlink(&cellar_bin, &keg_link).expect("keg symlink");
+        let link = dir.path().join("bin/yt-dlp");
+        std::os::unix::fs::symlink(&keg_link, &link).expect("prefix symlink");
+
+        assert_eq!(brew_executable_for(&link), Some(brew.canonicalize().unwrap()));
+        let command = ytdlp_update_command(&link, "nightly", false).expect("brew plan");
+        assert!(command.is_brew);
+        assert_eq!(command.args, ["upgrade", "yt-dlp"]);
+    }
+
+    #[test]
+    fn updater_handles_utf8_at_the_output_window_boundary() {
+        let mut tail = "é".repeat(4095);
+        append_update_output_tail(&mut tail, "37.5%");
+        assert!(tail.len() <= 4099);
+        assert!(tail.starts_with('é'));
+        assert_eq!(last_percent(&tail), Some(37.5));
+    }
+
+    #[test]
+    fn percent_parsing_takes_last_value() {
+        assert_eq!(last_percent("[download] 37.5% of 10MiB"), Some(37.5));
+        assert_eq!(last_percent("10% then 99%"), Some(99.0));
+        assert_eq!(last_percent("no progress"), None);
+        assert_eq!(last_percent("101%"), None);
+    }
     #[test]
     fn packaged_resource_roots_cover_windows_macos_and_linux_layouts() {
         let exe_dir = Path::new("/opt/bundle/Contents/MacOS");

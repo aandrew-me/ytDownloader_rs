@@ -29,7 +29,10 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
-use ytdownloader_core::binaries::{download_ytdlp_for_channel_with_proxy, update_ytdlp};
+use ytdownloader_core::binaries::{
+    auto_update_ytdlp, download_ytdlp_for_channel_with_proxy, validated_ytdlp_version,
+    ytdlp_is_managed,
+};
 use ytdownloader_core::config::{
     AppConfig, CookieBlock, ParsedProxyUrl, build_proxy_url, config_file_path,
     extract_domains_from_netscape, parse_proxy_url,
@@ -436,6 +439,7 @@ pub struct PrefsView {
 
     // yt-dlp update / channel download & async binary probe
     updating_ytdlp: bool,
+    picking_ytdlp: bool,
     ytdlp_update_status: Option<(String, bool)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -876,6 +880,7 @@ impl PrefsView {
             hotkey_focus,
             recording_hotkey: false,
             updating_ytdlp: false,
+            picking_ytdlp: false,
             ytdlp_update_status: None,
             _subscriptions: subs,
         };
@@ -1360,15 +1365,19 @@ impl PrefsView {
     }
 
     fn switch_ytdlp_channel(&mut self, channel: &str, cx: &mut Context<Self>) {
-        if self.updating_ytdlp {
+        let state = self.state.read(cx);
+        if self.updating_ytdlp
+            || self.picking_ytdlp
+            || state.probing_binaries
+            || state.config.normalized_ytdlp_source() != "bundled"
+            || std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some()
+        {
             return;
         }
-        self.state.update(cx, |st, _| {
-            st.config.ytdlp_channel = channel.to_string();
-            st.save();
-        });
+        let Some(permit) = state.ytdlp_update.try_begin() else {
+            return;
+        };
         self.updating_ytdlp = true;
-        let state = self.state.read(cx);
         let proxy = state.proxy_policy.clone();
         let msg = state
             .translations
@@ -1377,42 +1386,57 @@ impl PrefsView {
         self.ytdlp_update_status = Some((format!("{msg} ({channel})..."), false));
         cx.notify();
 
-        let ch = channel.to_string();
+        let state = self.state.clone();
+        state.update(cx, |_, cx| cx.notify());
+        let channel = channel.to_string();
+        let download_channel = channel.clone();
         let task = cx.background_executor().spawn(async move {
-            download_ytdlp_for_channel_with_proxy(&ch, &proxy, |_| {})
-                .map(|p| p.display().to_string())
+            let result = download_ytdlp_for_channel_with_proxy(&download_channel, &proxy, |_| {});
+            (result, permit)
         });
 
         cx.spawn(async move |this, cx| {
-            let res = task.await;
+            let (res, permit) = task.await;
+            if let Ok(path) = &res {
+                state.update(cx, |st, _| {
+                    st.config.ytdlp_channel = channel;
+                    st.config.ytdlp_path = path.to_string_lossy().into_owned();
+                    st.save();
+                });
+                cx.update(|cx| AppState::probe_binaries_async(&state, None, cx));
+            }
             let _ = this.update(cx, |view, cx| {
                 view.updating_ytdlp = false;
-                match res {
-                    Ok(path) => {
-                        view.state.update(cx, |st, _| {
-                            st.config.ytdlp_path = path.clone();
-                            st.save();
-                        });
-                        view.ytdlp_update_status = Some((path, false));
-                        AppState::probe_binaries_async(&view.state, None, cx);
-                    }
-                    Err(err) => {
-                        view.ytdlp_update_status = Some((err, true));
-                    }
-                }
+                view.ytdlp_update_status = Some(match res {
+                    Ok(path) => (path.display().to_string(), false),
+                    Err(err) => (err, true),
+                });
                 cx.notify();
             });
+            state.update(cx, |_, cx| permit.finish(cx));
         })
         .detach();
     }
 
     fn run_ytdlp_update(&mut self, cx: &mut Context<Self>) {
-        if self.updating_ytdlp {
+        let st = self.state.read(cx);
+        if self.updating_ytdlp
+            || self.picking_ytdlp
+            || st.probing_binaries
+            || st.ytdlp_update.is_running()
+        {
             return;
         }
+        if let Some(error) = st.missing_ytdlp_source_error() {
+            self.ytdlp_update_status = Some((error, true));
+            cx.notify();
+            return;
+        }
+        let Some(permit) = st.ytdlp_update.try_begin() else {
+            return;
+        };
         self.updating_ytdlp = true;
-        let (binaries, channel, proxy, status_msg) = {
-            let st = self.state.read(cx);
+        let (binaries, channel, proxy, status_msg, managed) = {
             let tr = &st.translations;
             let msg = if st.binaries.yt_dlp.is_some() {
                 tr.t_or("updatingYtdlp", "Updating yt-dlp").to_string()
@@ -1420,45 +1444,64 @@ impl PrefsView {
                 tr.t_or("downloadingNecessaryFiles", "Downloading necessary files")
                     .to_string()
             };
+            let managed = st.binaries.yt_dlp.as_ref().is_some_and(|path| {
+                ytdlp_is_managed(
+                    path,
+                    &st.config.ytdlp_source,
+                    std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some(),
+                )
+            });
             (
                 st.binaries.clone(),
                 st.config.ytdlp_channel.clone(),
                 st.proxy_policy.clone(),
                 msg,
+                managed,
             )
         };
         self.ytdlp_update_status = Some((status_msg, false));
         cx.notify();
 
+        let state = self.state.clone();
+        state.update(cx, |_, cx| cx.notify());
         let task = cx.background_executor().spawn(async move {
-            if binaries.yt_dlp.is_some() {
-                update_ytdlp(&binaries)
+            let result = if binaries.yt_dlp.is_some() {
+                match auto_update_ytdlp(&binaries, &channel, managed, |_| {}) {
+                    Ok(outcome) if outcome.succeeded => Ok(outcome.message),
+                    Ok(outcome) => Err(outcome.message),
+                    Err(err) => Err(err),
+                }
             } else {
                 download_ytdlp_for_channel_with_proxy(&channel, &proxy, |_| {})
                     .map(|p| p.display().to_string())
-            }
+            };
+            (result, permit)
         });
 
         cx.spawn(async move |this, cx| {
-            let res = task.await;
+            let (res, permit) = task.await;
+            if res.is_ok() {
+                cx.update(|cx| AppState::probe_binaries_async(&state, None, cx));
+            }
             let _ = this.update(cx, |view, cx| {
                 view.updating_ytdlp = false;
-                match res {
-                    Ok(msg) => {
-                        view.ytdlp_update_status = Some((msg, false));
-                        AppState::probe_binaries_async(&view.state, None, cx);
-                    }
-                    Err(err) => {
-                        view.ytdlp_update_status = Some((err, true));
-                    }
-                }
+                view.ytdlp_update_status = Some(match res {
+                    Ok(msg) => (msg, false),
+                    Err(err) => (err, true),
+                });
                 cx.notify();
             });
+            state.update(cx, |_, cx| permit.finish(cx));
         })
         .detach();
     }
 
     fn pick_ytdlp_binary(&mut self, cx: &mut Context<Self>) {
+        if self.picking_ytdlp || self.updating_ytdlp {
+            return;
+        }
+        self.picking_ytdlp = true;
+        cx.notify();
         let prompt = self
             .state
             .read(cx)
@@ -1472,21 +1515,53 @@ impl PrefsView {
             prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(file) = paths.into_iter().next()
-            {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(file) = picked else {
                 let _ = this.update(cx, |view, cx| {
+                    view.picking_ytdlp = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let check_path = file.clone();
+            let valid = cx
+                .background_executor()
+                .spawn(async move { validated_ytdlp_version(&check_path).is_some() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.picking_ytdlp = false;
+                if valid {
                     view.state.update(cx, |st, _| {
+                        st.config.ytdlp_source = "custom".into();
+                        st.config.ytdlp_custom_path = file.to_string_lossy().into_owned();
                         st.config.ytdlp_path = file.to_string_lossy().into_owned();
                         st.save();
                     });
+                    view.ytdlp_update_status = None;
                     AppState::probe_binaries_async(&view.state, None, cx);
-                });
-            }
+                    view.state.update(cx, |_, cx| {
+                        cx.emit(AppStateEvent::YtDlpSourceChanged);
+                    });
+                } else {
+                    let msg = view
+                        .state
+                        .read(cx)
+                        .translations
+                        .t_or(
+                            "invalidBinarySelected",
+                            "The selected file is not a valid yt-dlp binary. Please choose a valid yt-dlp executable.",
+                        )
+                        .to_string();
+                    view.ytdlp_update_status = Some((msg, true));
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
-
     /// Whether a setting with the given search tags or localized text should be visible.
     fn matches_search(&self, tags: &str, localized: &str) -> bool {
         if self.search_query.is_empty() {
@@ -2999,7 +3074,12 @@ impl PrefsView {
                 tr,
                 cx,
             ));
-        if cfg.ytdlp_source != "system" {
+        let st = self.state.read(cx);
+        let update_disabled =
+            self.picking_ytdlp || st.probing_binaries || st.ytdlp_update.is_running();
+        if cfg.normalized_ytdlp_source() == "bundled"
+            && std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_none()
+        {
             card = card.child(
                 v_flex()
                     .gap_2()
@@ -3014,8 +3094,11 @@ impl PrefsView {
                             )
                             .id(SharedString::from(format!("pref-ytdlp-channel-{id}")))
                             .test_support()
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(theme.primary))
+                            .when(!update_disabled, |choice| {
+                                choice
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(theme.primary))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.switch_ytdlp_channel(id, cx);
                             }))
@@ -3036,17 +3119,8 @@ impl PrefsView {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        Button::new("pref-pick-ytdlp")
-                            .cursor_pointer()
-                            .outline()
-                            .with_size(Size::Small)
-                            .label(tr.t_or("locateBinary", "Browse for yt-dlp...").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pick_ytdlp_binary(cx);
-                            })),
-                    )
-                    .child(
                         Button::new("pref-update-ytdlp")
+                            .disabled(update_disabled)
                             .cursor_pointer()
                             .primary()
                             .with_size(Size::Small)
@@ -3502,11 +3576,18 @@ fn dep_binary_source(
     cx: &mut Context<PrefsView>,
 ) -> gpui_kit::Div {
     let theme = cx.theme().clone();
-    let selected = if current == "system" {
-        "system"
-    } else {
-        "bundled"
+    let selected = match current {
+        "system" => "system",
+        "custom" => "custom",
+        _ => "bundled",
     };
+    let mut options: Vec<(&str, &str)> = vec![
+        ("bundled", tr.t_or("appBundled", "App bundled")),
+        ("system", tr.t_or("systemPath", "System (PATH)")),
+    ];
+    if id == "ytdlp" {
+        options.push(("custom", tr.t_or("proxyCustom", "Custom")));
+    }
     v_flex()
         .gap_1()
         .child(dep_label(tr.t_or("dependencySource", "Source"), cx))
@@ -3517,11 +3598,7 @@ fn dep_binary_source(
                 .rounded(theme.radius_lg)
                 .bg(theme.muted)
                 .children(
-                    [
-                        ("bundled", tr.t_or("appBundled", "App bundled")),
-                        ("system", tr.t_or("systemPath", "System (PATH)")),
-                    ]
-                    .map(|(source, label)| {
+                    options.into_iter().map(|(source, label)| {
                         let active = selected == source;
                         let option_id = format!("pref-{id}-source-{source}");
                         div()
@@ -3544,12 +3621,27 @@ fn dep_binary_source(
                                             .font_semibold()
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        // The yt-dlp source buttons stay inert while the file picker is open.
+                                        if id == "ytdlp"
+                                            && (this.picking_ytdlp || this.updating_ytdlp)
+                                        {
+                                            return;
+                                        }
+                                        if id == "ytdlp" && source == "custom" {
+                                            this.pick_ytdlp_binary(cx);
+                                            return;
+                                        }
                                         if !active {
                                             this.state.update(cx, |st, _| {
                                                 *field(&mut st.config) = source.into();
                                                 st.save();
                                             });
                                             AppState::probe_binaries_async(&this.state, None, cx);
+                                            if id == "ytdlp" {
+                                                this.state.update(cx, |_, cx| {
+                                                    cx.emit(AppStateEvent::YtDlpSourceChanged);
+                                                });
+                                            }
                                         }
                                     })),
                             )
@@ -3767,6 +3859,46 @@ mod tests {
         crate::ui_tests::open_test_window(cx, size(px(width), px(760.)), |window, cx| {
             cx.new(|cx| PrefsView::new(state, window, cx))
         })
+    }
+
+    #[gpui_kit::test]
+    fn manual_yt_dlp_updates_respect_the_shared_slot(cx: &mut TestAppContext) {
+        let (_, prefs) = open_prefs(cx, 1020.);
+        cx.update(|cx| {
+            let state = prefs.read(cx).state.clone();
+            let permit = state.update(cx, |st, _| {
+                st.config.ytdlp_source = "bundled".into();
+                st.ytdlp_update.try_begin().expect("automatic update")
+            });
+            prefs.update(cx, |view, cx| {
+                view.run_ytdlp_update(cx);
+                view.switch_ytdlp_channel("master", cx);
+                assert!(!view.updating_ytdlp);
+                assert!(view.ytdlp_update_status.is_none());
+            });
+            assert_ne!(state.read(cx).config.ytdlp_channel, "master");
+            drop(permit);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn updating_a_missing_custom_binary_reports_the_missing_source(cx: &mut TestAppContext) {
+        let (_, prefs) = open_prefs(cx, 1020.);
+        cx.update(|cx| {
+            let state = prefs.read(cx).state.clone();
+            state.update(cx, |st, _| {
+                st.binaries.yt_dlp = None;
+                st.config.ytdlp_source = "custom".into();
+                st.config.ytdlp_custom_path = "missing-test-yt-dlp".into();
+            });
+            let expected = state.read(cx).missing_ytdlp_source_error().expect("source error");
+            prefs.update(cx, |view, cx| {
+                view.run_ytdlp_update(cx);
+                assert_eq!(view.ytdlp_update_status, Some((expected, true)));
+                assert!(!view.updating_ytdlp);
+            });
+            assert!(!state.read(cx).ytdlp_update.is_running());
+        });
     }
 
     #[gpui_kit::test]
@@ -4044,6 +4176,8 @@ mod tests {
                     AppStateEvent::SetHotkeyPaused(false) => "unpause",
                     AppStateEvent::InstallAppUpdate => "install-update",
                     AppStateEvent::ShowAppUpdate => "show-update",
+                    AppStateEvent::YtDlpSourceChanged => "ytdlp-source-changed",
+                    AppStateEvent::YtDlpUpdateFinished => "ytdlp-update-finished",
                 };
                 events_sub.borrow_mut().push(tag);
             })

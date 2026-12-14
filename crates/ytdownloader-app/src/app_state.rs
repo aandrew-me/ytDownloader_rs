@@ -5,12 +5,15 @@ use std::path::PathBuf;
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
 use gpui_kit::{App, Div, Entity, EventEmitter, Styled as _, div};
 use ytdownloader_core::binaries::{
-    BinaryPaths, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
+    BinaryPaths, YtDlpUpdateEvent, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
 use ytdownloader_core::config::{AppConfig, ProxyPolicy};
 use ytdownloader_core::history::{DownloadHistory, HistoryItem};
 use ytdownloader_core::i18n::{Translations, is_rtl_locale};
 use ytdownloader_core::logs::{LogBuffer, LogLevel, SystemDiagnostics};
+
+pub(crate) const MISSING_YTDLP_OVERRIDE: &str =
+    "YTDOWNLOADER_YTDLP_PATH is set, but no file exists there.";
 
 /// Horizontal flex row that flips to right-to-left when `LayoutDirection::global(cx)` is RTL.
 pub fn h_flex_dir(cx: &App) -> Div {
@@ -69,12 +72,87 @@ fn log_binary_paths(logs: &LogBuffer, binaries: &BinaryPaths) {
     }
 }
 
+/// Tracks exclusive access to write the yt-dlp executable and the self-updater's progress.
+#[derive(Debug, Default)]
+struct YtDlpUpdateGateInner {
+    running: bool,
+    downloading: bool,
+    percent: Option<f32>,
+}
+
+#[derive(Clone, Default)]
+pub struct YtDlpUpdateGate {
+    inner: std::sync::Arc<std::sync::Mutex<YtDlpUpdateGateInner>>,
+}
+
+pub(crate) struct YtDlpUpdatePermit(YtDlpUpdateGate);
+
+impl YtDlpUpdateGate {
+    pub fn is_running(&self) -> bool {
+        self.inner.lock().map(|g| g.running).unwrap_or(false)
+    }
+
+    pub(crate) fn try_begin(&self) -> Option<YtDlpUpdatePermit> {
+        let mut state = self.inner.lock().ok()?;
+        if state.running {
+            return None;
+        }
+        state.running = true;
+        Some(YtDlpUpdatePermit(self.clone()))
+    }
+
+    pub fn snapshot(&self) -> (bool, Option<f32>) {
+        self.inner
+            .lock()
+            .map(|g| (g.downloading, g.percent))
+            .unwrap_or((false, None))
+    }
+}
+
+impl YtDlpUpdatePermit {
+    pub(crate) fn report(&self, event: YtDlpUpdateEvent) {
+        if let Ok(mut state) = self.0.inner.lock() {
+            match event {
+                YtDlpUpdateEvent::Started => state.downloading = true,
+                YtDlpUpdateEvent::Percent(percent) => {
+                    state.percent = Some(percent.clamp(0.0, 100.0));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(self, cx: &mut gpui_kit::Context<AppState>) {
+        drop(self);
+        cx.emit(AppStateEvent::YtDlpUpdateFinished);
+        cx.notify();
+    }
+}
+
+impl Drop for YtDlpUpdatePermit {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.inner.lock() {
+            *state = YtDlpUpdateGateInner::default();
+        }
+    }
+}
+
+/// Waits for exclusive access to the yt-dlp executable to be released.
+pub async fn wait_for_ytdlp_update(state: &Entity<AppState>, cx: &gpui_kit::AsyncApp) {
+    while state.read_with(cx, |st, _| st.ytdlp_update.is_running()) {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(200))
+            .await;
+    }
+}
+
 pub enum AppStateEvent {
     SyncTray,
     SyncHotkey,
     SetHotkeyPaused(bool),
     InstallAppUpdate,
     ShowAppUpdate,
+    YtDlpSourceChanged,
+    YtDlpUpdateFinished,
 }
 
 impl EventEmitter<AppStateEvent> for AppState {}
@@ -94,6 +172,7 @@ pub struct AppState {
     history_loaded: bool,
     pub proxy_policy: ProxyPolicy,
     pub ytdlp_download_progress: Option<f32>,
+    pub ytdlp_update: YtDlpUpdateGate,
     pub ytdlp_download_error: Option<String>,
     pub app_update: crate::updater::Status,
     pub app_update_epoch: u64,
@@ -102,12 +181,30 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn missing_ytdlp_source_error(&self) -> Option<String> {
+        if self.binaries.yt_dlp.is_some() {
+            return None;
+        }
+        if std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some() {
+            return Some(MISSING_YTDLP_OVERRIDE.into());
+        }
+        if self.config.normalized_ytdlp_source() == "custom" {
+            let path = self.config.ytdlp_custom_path.trim();
+            let hint = if path.is_empty() { "yt-dlp" } else { path };
+            return Some(format!(
+                "{}: {hint}",
+                self.translations.t_or("notFound", "Not found")
+            ));
+        }
+        None
+    }
+
     /// Loads settings and paths needed by the first window. Version probes and history run off-thread.
     pub fn load() -> Self {
         let config = AppConfig::load();
         let binaries = BinaryPaths::resolve_for_config(
             &config.ytdlp_source,
-            &config.ytdlp_path,
+            &config.ytdlp_custom_path,
             &config.ffmpeg_source,
         );
         let translations = Translations::load(&config.locale);
@@ -146,6 +243,7 @@ impl AppState {
             history_loaded: false,
             proxy_policy,
             ytdlp_download_progress: None,
+            ytdlp_update: YtDlpUpdateGate::default(),
             ytdlp_download_error: None,
             app_update: Default::default(),
             app_update_epoch: 0,
@@ -180,6 +278,7 @@ impl AppState {
             history_loaded: true,
             proxy_policy: ProxyPolicy::Direct,
             ytdlp_download_progress: None,
+            ytdlp_update: YtDlpUpdateGate::default(),
             ytdlp_download_error: None,
             app_update: Default::default(),
             app_update_epoch: 0,
@@ -230,7 +329,7 @@ impl AppState {
             (
                 st.binary_probe_epoch,
                 st.config.ytdlp_source.clone(),
-                st.config.ytdlp_path.clone(),
+                st.config.ytdlp_custom_path.clone(),
                 st.config.ffmpeg_source.clone(),
             )
         });
@@ -297,7 +396,7 @@ impl AppState {
         self.binary_probe_epoch = self.binary_probe_epoch.wrapping_add(1);
         let binaries = BinaryPaths::resolve_for_config(
             &self.config.ytdlp_source,
-            &self.config.ytdlp_path,
+            &self.config.ytdlp_custom_path,
             &self.config.ffmpeg_source,
         );
         self.apply_probed_binaries(probe_binary_versions(binaries));
@@ -439,6 +538,22 @@ mod tests {
         assert_eq!(st.ytdlp_version.as_deref(), Some("new"));
     }
 
+    #[test]
+    fn ytdlp_update_gate_lifecycle() {
+        let gate = YtDlpUpdateGate::default();
+        assert!(!gate.is_running());
+        let permit = gate.try_begin().expect("update slot");
+        assert!(gate.is_running());
+        assert!(gate.clone().try_begin().is_none());
+        assert_eq!(gate.snapshot(), (false, None));
+        permit.report(YtDlpUpdateEvent::Started);
+        permit.report(YtDlpUpdateEvent::Percent(37.5));
+        assert_eq!(gate.snapshot(), (true, Some(37.5)));
+        drop(permit);
+        assert!(!gate.is_running());
+        assert_eq!(gate.snapshot(), (false, None));
+        assert!(gate.try_begin().is_some());
+    }
     #[test]
     fn session_download_dir_overrides_config_without_changing_it() {
         let mut st = AppState::new_for_test();

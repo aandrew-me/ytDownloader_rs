@@ -20,7 +20,7 @@ use ytdownloader_core::i18n::Translations;
 use ytdownloader_core::logs::LogLevel;
 use ytdownloader_core::playlist::{SearchResultItem, search_youtube};
 
-use crate::app_state::{AppState, h_flex_dir};
+use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::thumbnail_img;
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{ThemePalette, active_palette_or, hsla};
@@ -83,6 +83,10 @@ impl SearchView {
         }
     }
 
+    pub(crate) fn is_searching_now(&self) -> bool {
+        self.is_searching
+    }
+
     fn run_search(&mut self, cx: &mut Context<Self>) {
         if self.is_searching {
             return;
@@ -104,17 +108,18 @@ impl SearchView {
         let cookie_args = st.config.cookie_args();
         let logs = st.logs.clone();
 
-        let task = cx.background_executor().spawn(async move {
-            search_youtube(
-                &binaries,
-                &query,
-                proxy.as_deref(),
-                &cookie_args,
-                Some(&logs),
-            )
-        });
-
+        let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
+            wait_for_ytdlp_update(&state_entity, cx).await;
+            let task = cx.background_executor().spawn(async move {
+                search_youtube(
+                    &binaries,
+                    &query,
+                    proxy.as_deref(),
+                    &cookie_args,
+                    Some(&logs),
+                )
+            });
             let res = task.await;
             let _ = this.update(cx, |view, cx| {
                 view.is_searching = false;
@@ -304,7 +309,12 @@ impl Render for SearchView {
             (
                 active_palette_or(&st.config.theme, cx),
                 tr_or(tr, "youtubeSearch", "YouTube Search").to_string(),
-                tr_or(tr, "searching", "Searching...").to_string(),
+                if st.ytdlp_update.is_running() {
+                    tr_or(tr, "waitingForYtdlpUpdate", "Waiting for yt-dlp update…")
+                        .to_string()
+                } else {
+                    tr_or(tr, "searching", "Searching...").to_string()
+                },
                 tr_or(tr, "noResultsFound", "No results found").to_string(),
             )
         };

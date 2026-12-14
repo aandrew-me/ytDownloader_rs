@@ -39,7 +39,7 @@ use ytdownloader_core::ytdlp::{
     run_download_with_logs, validate_url,
 };
 
-use crate::app_state::{AppState, h_flex_dir};
+use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::paste_button;
@@ -479,6 +479,10 @@ impl PlaylistView {
         batch.into_iter().chain(selective)
     }
 
+    pub(crate) fn is_fetching_selective(&self) -> bool {
+        self.selective_is_fetching
+    }
+
     pub fn has_active_downloads(&self) -> bool {
         self.batch_is_downloading || self.selective_is_downloading
     }
@@ -851,14 +855,30 @@ impl PlaylistView {
         }
 
         let (tx, rx) = async_channel::unbounded::<BatchMsg>();
-        std::thread::spawn(move || {
-            let res = run_batch_playlist(&binaries, &spec, &cancel, Some(&logs), |ev| {
-                let _ = tx.send_blocking(BatchMsg::Event(ev));
-            });
-            let _ = tx.send_blocking(BatchMsg::Finished(res));
-        });
-
+        let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
+            wait_for_ytdlp_update(&state_entity, cx).await;
+            let still_active = this
+                .read_with(cx, |v, _| {
+                    v.batch_is_downloading && v.batch_download_epoch == epoch
+                })
+                .unwrap_or(false);
+            if !still_active {
+                let _ = this.update(cx, |view, cx| {
+                    if view.batch_download_epoch == epoch {
+                        view.batch_is_downloading = false;
+                        view.batch_cancel = None;
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+            std::thread::spawn(move || {
+                let res = run_batch_playlist(&binaries, &spec, &cancel, Some(&logs), |ev| {
+                    let _ = tx.send_blocking(BatchMsg::Event(ev));
+                });
+                let _ = tx.send_blocking(BatchMsg::Finished(res));
+            });
             while let Ok(msg) = rx.recv().await {
                 let mut done = false;
                 let updated = this.update(cx, |view, cx| {
@@ -1010,17 +1030,24 @@ impl PlaylistView {
         let def_q = st.config.preferred_video_quality.to_string();
         let def_a = st.config.preferred_audio_format.clone();
 
-        let task = cx.background_executor().spawn(async move {
-            fetch_playlist_metadata(
-                &binaries,
-                &raw_url,
-                proxy.as_deref(),
-                &cookie_args,
-                Some(&logs),
-            )
-        });
-
+        let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
+            wait_for_ytdlp_update(&state_entity, cx).await;
+            let still_fetching = this
+                .read_with(cx, |v, _| v.selective_is_fetching)
+                .unwrap_or(false);
+            if !still_fetching {
+                return;
+            }
+            let task = cx.background_executor().spawn(async move {
+                fetch_playlist_metadata(
+                    &binaries,
+                    &raw_url,
+                    proxy.as_deref(),
+                    &cookie_args,
+                    Some(&logs),
+                )
+            });
             let res = task.await;
             let _ = this.update(cx, |view, cx| {
                 view.selective_is_fetching = false;
@@ -1167,7 +1194,9 @@ impl PlaylistView {
             .filter_map(|idx| self.selective_entries.get(idx).cloned().map(|r| (idx, r)))
             .collect();
 
+        let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
+            wait_for_ytdlp_update(&state_entity, cx).await;
             let mut any_succeeded = false;
             for (idx, row) in jobs {
                 let cancelled = this
@@ -2807,7 +2836,11 @@ impl PlaylistView {
             "Paste a playlist URL to start downloading.",
         )
         .to_string();
-        let fetching_label = tr_or(tr, "fetchingPlaylist", "Fetching playlist...").to_string();
+        let fetching_label = if self.state.read(cx).ytdlp_update.is_running() {
+            tr_or(tr, "waitingForYtdlpUpdate", "Waiting for yt-dlp update…").to_string()
+        } else {
+            tr_or(tr, "fetchingPlaylist", "Fetching playlist...").to_string()
+        };
 
         v_flex()
             .w_full()

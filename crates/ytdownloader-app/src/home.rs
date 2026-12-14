@@ -45,7 +45,7 @@ use ytdownloader_core::ytdlp::{
     run_download_with_logs,
 };
 
-use crate::app_state::{AppState, h_flex_dir};
+use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::paste_button;
@@ -654,6 +654,35 @@ impl HomeView {
             .map(|entry| entry.percent)
     }
 
+    pub(crate) fn is_fetching_info(&self) -> bool {
+        self.is_fetching
+    }
+
+    fn queue_status_text(&self, cx: &App) -> String {
+        let st = self.state.read(cx);
+        if st.ytdlp_update.is_running() {
+            tr_or(
+                &st.translations,
+                "waitingForYtdlpUpdate",
+                "Waiting for yt-dlp update…",
+            )
+            .to_string()
+        } else {
+            "Queued".to_string()
+        }
+    }
+
+    /// Releases queued downloads after a yt-dlp self-update finishes (or fails).
+    pub(crate) fn on_ytdlp_update_finished(&mut self, cx: &mut Context<Self>) {
+        let label = self.queue_status_text(cx);
+        for entry in &mut self.downloads {
+            if entry.status == DownloadStatus::Queued {
+                entry.status_text = label.clone();
+            }
+        }
+        self.process_queue(cx);
+        cx.notify();
+    }
     pub fn has_active_downloads(&self) -> bool {
         self.is_batch_running
             || self.downloads.iter().any(|entry| {
@@ -1002,12 +1031,22 @@ impl HomeView {
         let logs = snapshot.logs.clone();
         let raw_url = url.clone();
 
-        let task = cx.background_executor().spawn(async move {
-            fetch_metadata_with_opts(&binaries, &url, proxy.as_deref(), &cookie_args, Some(&logs))
-        });
+        let state_entity = self.state.clone();
         let window_handle = window.window_handle();
 
         cx.spawn(async move |this, cx| {
+            wait_for_ytdlp_update(&state_entity, cx).await;
+            let task = cx
+                .background_executor()
+                .spawn(async move {
+                    fetch_metadata_with_opts(
+                        &binaries,
+                        &url,
+                        proxy.as_deref(),
+                        &cookie_args,
+                        Some(&logs),
+                    )
+                });
             let result = task.await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| {
@@ -1620,6 +1659,7 @@ impl HomeView {
         let cookie_args = st.config.cookie_args();
         let logs = st.logs.clone();
         let window_handle = window.window_handle();
+        let state_entity = self.state.clone();
 
         cx.spawn(async move |this, cx| {
             for url in urls {
@@ -1628,6 +1668,13 @@ impl HomeView {
                     break;
                 }
 
+                wait_for_ytdlp_update(&state_entity, cx).await;
+                if this
+                    .read_with(cx, |v, _| v.batch_cancelled)
+                    .unwrap_or(true)
+                {
+                    break;
+                }
                 let bins_c = binaries.clone();
                 let url_c = url.clone();
                 let proxy_c = proxy.clone();
@@ -1744,7 +1791,10 @@ impl HomeView {
             .iter()
             .any(|d| d.is_chapter && d.status == DownloadStatus::Running);
 
-        let can_start_now = active_count < max_active && !(is_chapter && has_active_chapter);
+        let updating_ytdlp = st.ytdlp_update.is_running();
+        let can_start_now = !updating_ytdlp
+            && active_count < max_active
+            && !(is_chapter && has_active_chapter);
 
         self.downloads.insert(
             0,
@@ -1763,6 +1813,13 @@ impl HomeView {
                 height: Rc::default(),
                 status_text: if can_start_now {
                     "Preparing...".into()
+                } else if updating_ytdlp {
+                    tr_or(
+                        &st.translations,
+                        "waitingForYtdlpUpdate",
+                        "Waiting for yt-dlp update…",
+                    )
+                    .to_string()
                 } else {
                     "Queued".into()
                 },
@@ -1845,6 +1902,9 @@ impl HomeView {
     }
 
     fn process_queue(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).ytdlp_update.is_running() {
+            return;
+        }
         let max_active = self.state.read(cx).config.max_active_downloads.max(1);
         loop {
             let active_count = self
@@ -2020,6 +2080,7 @@ impl HomeView {
     }
 
     fn retry_download(&mut self, id: u64, cx: &mut Context<Self>) {
+        let queue_label = self.queue_status_text(cx);
         let Some(entry) = self.downloads.iter_mut().find(|entry| {
             entry.id == id
                 && entry.exit_started_at.is_none()
@@ -2028,7 +2089,7 @@ impl HomeView {
             return;
         };
         entry.status = DownloadStatus::Queued;
-        entry.status_text = "Queued".into();
+        entry.status_text = queue_label;
         entry.percent = 0.;
         self.queued_ids.push_back(id);
         self.process_queue(cx);
@@ -2500,7 +2561,13 @@ impl HomeView {
                 .font_semibold()
                 .text_color(fg.opacity(0.85))
                 .child(loading_spinner(palette))
-                .child(tr_or(tr, "processing", "Processing")),
+                .child(
+                    if self.state.read(cx).ytdlp_update.is_running() {
+                        tr_or(tr, "waitingForYtdlpUpdate", "Waiting for yt-dlp update…")
+                    } else {
+                        tr_or(tr, "processing", "Processing")
+                    },
+                ),
         )
     }
 

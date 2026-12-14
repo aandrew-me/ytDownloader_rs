@@ -51,13 +51,13 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TaskExt as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TaskExt as _,
     TestSupportExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
     prelude::FluentBuilder as _, px, size,
 };
 use ytdownloader_core::binaries::{
-    auto_update_ytdlp, download_ytdlp_for_channel_with_proxy, find_system_yt_dlp,
-    ytdlp_version,
+    auto_update_ytdlp, download_ytdlp_for_channel_with_proxy,
+    find_system_yt_dlp, validated_ytdlp_version, ytdlp_is_managed,
 };
 use ytdownloader_core::config::{acquire_single_instance_lock, user_data_dir};
 use ytdownloader_core::history::DownloadHistory;
@@ -127,13 +127,18 @@ struct MainShell {
     about_view: Option<Entity<AboutView>>,
     theme_select: Entity<SelectState<Vec<ThemeItem>>>,
     system_ytdlp: Option<PathBuf>,
+    _pending_ytdlp_auto_update: Option<Task<()>>,
     taskbar_progress: taskbar_progress::TaskbarProgress,
     subscriptions: Vec<Subscription>,
 }
 
 enum StartupDlEvent {
     Progress(f32),
-    Finished(Result<PathBuf, String>, Option<PathBuf>),
+    Finished(
+        Result<PathBuf, String>,
+        Option<PathBuf>,
+        app_state::YtDlpUpdatePermit,
+    ),
 }
 
 impl MainShell {
@@ -192,7 +197,20 @@ impl MainShell {
     }
 
     fn start_ytdlp_download(&mut self, cx: &mut Context<Self>) {
+        // An invalid YTDOWNLOADER_YTDLP_PATH override is an error, never a download prompt.
+        if self.state.read(cx).binaries.yt_dlp.is_none()
+            && std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some()
+        {
+            self.state.update(cx, |st, _| {
+                st.ytdlp_download_error = Some(app_state::MISSING_YTDLP_OVERRIDE.into());
+            });
+            cx.notify();
+            return;
+        }
         let state = self.state.read(cx);
+        let Some(permit) = state.ytdlp_update.try_begin() else {
+            return;
+        };
         let channel = state.config.ytdlp_channel.clone();
         let proxy = state.proxy_policy.clone();
         self.state.update(cx, |st, _| {
@@ -209,7 +227,7 @@ impl MainShell {
             } else {
                 None
             };
-            let _ = tx.send_blocking(StartupDlEvent::Finished(result, system_fallback));
+            let _ = tx.send_blocking(StartupDlEvent::Finished(result, system_fallback, permit));
         });
         let state_for_progress = self.state.clone();
         cx.spawn(async move |this, cx| {
@@ -222,9 +240,14 @@ impl MainShell {
                                 st.ytdlp_download_progress = Some(progress);
                             });
                         }
-                        StartupDlEvent::Finished(Ok(path), _) => {
+                        StartupDlEvent::Finished(Ok(path), _, permit) => {
                             state_for_progress.update(cx, |st, _| {
+                                if st.config.normalized_ytdlp_source() == "custom" {
+                                    st.config.ytdlp_source = "bundled".into();
+                                }
+                                st.config.ytdlp_path = path.to_string_lossy().into_owned();
                                 st.reload_binaries();
+                                st.save();
                                 st.ytdlp_download_progress = None;
                                 st.ytdlp_download_error = None;
                                 st.logs.push(
@@ -233,8 +256,9 @@ impl MainShell {
                                     format!("Downloaded yt-dlp to {}", path.display()),
                                 );
                             });
+                            state_for_progress.update(cx, |_, cx| permit.finish(cx));
                         }
-                        StartupDlEvent::Finished(Err(error), sys_bin) => {
+                        StartupDlEvent::Finished(Err(error), sys_bin, permit) => {
                             shell.system_ytdlp = sys_bin;
                             state_for_progress.update(cx, |st, _| {
                                 st.logs.push(
@@ -245,6 +269,7 @@ impl MainShell {
                                 st.ytdlp_download_progress = None;
                                 st.ytdlp_download_error = Some(error);
                             });
+                            state_for_progress.update(cx, |_, cx| permit.finish(cx));
                         }
                     }
                     cx.notify();
@@ -257,27 +282,80 @@ impl MainShell {
         .detach();
     }
 
-    fn start_ytdlp_auto_update(&self, cx: &mut Context<Self>) {
+    fn start_ytdlp_auto_update(&mut self, cx: &mut Context<Self>) {
+        // Replacing a pending check keeps the latest request. A subprocess that already
+        // owns the update slot runs to completion before its replacement can start.
+        self._pending_ytdlp_auto_update = Some(cx.spawn(async move |this, cx| {
+            while let Ok(false) = this.update(cx, |shell, cx| shell.try_start_ytdlp_auto_update(cx)) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+        }));
+    }
+
+    fn try_start_ytdlp_auto_update(&self, cx: &mut Context<Self>) -> bool {
+        let st = self.state.read(cx);
+        if st.probing_binaries || st.ytdlp_update.is_running() {
+            return false;
+        }
+        let Some(ytdlp_path) = st.binaries.yt_dlp.clone() else {
+            return true;
+        };
+        let home = self.home.read(cx);
+        let playlist_busy = self.playlist_view.as_ref().is_some_and(|view| {
+            let playlist = view.read(cx);
+            playlist.has_active_downloads() || playlist.is_fetching_selective()
+        });
+        let search_busy = self
+            .search_view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).is_searching_now());
+        if home.has_active_downloads() || home.is_fetching_info() || playlist_busy || search_busy {
+            return false;
+        }
+
+        let gate = st.ytdlp_update.clone();
+        let Some(permit) = gate.try_begin() else {
+            return false;
+        };
         let state = self.state.clone();
-        let binaries = state.read(cx).binaries.clone();
-        let ytdlp_path = binaries.yt_dlp.clone();
-        let channel = state.read(cx).config.ytdlp_channel.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { auto_update_ytdlp(&binaries, &channel) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |_, cx| {
-                state.update(cx, |st, cx| match result {
-                    Ok((message, version)) => {
-                        st.logs.push(
-                            LogLevel::Info,
-                            "binaries",
-                            format!("yt-dlp auto-update: {message}"),
-                        );
-                        if st.binaries.yt_dlp == ytdlp_path && version.is_some() {
-                            st.ytdlp_version = version;
-                            cx.notify();
+        let binaries = st.binaries.clone();
+        let channel = st.config.ytdlp_channel.clone();
+        let env_override = std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some();
+        let is_managed = ytdlp_is_managed(&ytdlp_path, &st.config.ytdlp_source, env_override);
+        state.update(cx, |_, cx| cx.notify());
+
+        let progress_poll = cx.spawn(async move |this, cx| {
+            while gate.is_running() && this.update(cx, |_, cx| cx.notify()).is_ok() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+        });
+
+        cx.spawn(async move |_, cx| {
+            let task = cx.background_executor().spawn(async move {
+                let result = auto_update_ytdlp(&binaries, &channel, is_managed, |event| {
+                    permit.report(event);
+                });
+                (result, permit)
+            });
+            let (result, permit) = task.await;
+            drop(progress_poll);
+            state.update(cx, |st, cx| {
+                match result {
+                    Ok(outcome) => {
+                        let (level, status) = if outcome.skipped || outcome.succeeded {
+                            (LogLevel::Info, "yt-dlp auto-update")
+                        } else {
+                            (LogLevel::Warn, "yt-dlp auto-update failed")
+                        };
+                        st.logs.push(level, "binaries", format!("{status}: {}", outcome.message));
+                        if st.binaries.yt_dlp.as_ref() == Some(&ytdlp_path)
+                            && let Some(version) = outcome.version
+                        {
+                            st.ytdlp_version = Some(version);
                         }
                     }
                     Err(error) => st.logs.push(
@@ -285,13 +363,13 @@ impl MainShell {
                         "binaries",
                         format!("yt-dlp auto-update check failed: {error}"),
                     ),
-                });
-                cx.notify();
+                }
+                permit.finish(cx);
             });
         })
         .detach();
+        true
     }
-
     fn browse_ytdlp_fallback(&mut self, cx: &mut Context<Self>) {
         let prompt = self
             .state
@@ -316,12 +394,13 @@ impl MainShell {
             let check_path = file.clone();
             let valid = cx
                 .background_executor()
-                .spawn(async move { ytdlp_version(&check_path).is_some() })
+                .spawn(async move { validated_ytdlp_version(&check_path).is_some() })
                 .await;
-            let _ = this.update(cx, |_shell, cx| {
+            let _ = this.update(cx, |shell, cx| {
                 state.update(cx, |st, _| {
                     if valid {
-                        st.config.ytdlp_source = "bundled".into();
+                        st.config.ytdlp_source = "custom".into();
+                        st.config.ytdlp_custom_path = file.to_string_lossy().into_owned();
                         st.config.ytdlp_path = file.to_string_lossy().into_owned();
                         st.reload_binaries();
                         st.save();
@@ -337,6 +416,9 @@ impl MainShell {
                         st.ytdlp_download_error = Some(msg);
                     }
                 });
+                if valid {
+                    shell.start_ytdlp_auto_update(cx);
+                }
                 cx.notify();
             });
         })
@@ -354,6 +436,7 @@ impl MainShell {
             st.save();
             st.ytdlp_download_error = None;
         });
+        self.start_ytdlp_auto_update(cx);
         cx.notify();
     }
 
@@ -394,6 +477,16 @@ impl MainShell {
         });
 
         let update_sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let ytdlp_source_sub = cx.subscribe(
+            &state,
+            |this, _, ev: &AppStateEvent, cx| match ev {
+                AppStateEvent::YtDlpSourceChanged => this.start_ytdlp_auto_update(cx),
+                AppStateEvent::YtDlpUpdateFinished => {
+                    this.home.update(cx, |home, cx| home.on_ytdlp_update_finished(cx));
+                }
+                _ => {}
+            },
+        );
         let home_progress_sub = cx.observe_in(&home, window, |this, _, window, cx| {
             this.sync_taskbar_progress(window, cx);
         });
@@ -413,8 +506,9 @@ impl MainShell {
             about_view: None,
             theme_select,
             system_ytdlp: None,
+            _pending_ytdlp_auto_update: None,
             taskbar_progress: Default::default(),
-            subscriptions: vec![sub, playlist_sub, update_sub, home_progress_sub],
+            subscriptions: vec![sub, playlist_sub, update_sub, home_progress_sub, ytdlp_source_sub],
         }
     }
 }
@@ -426,6 +520,7 @@ struct ShellLabels {
     utility_nav: [(String, AppIcon, NavPage); 3],
     app_update: Option<String>,
     downloading_title: String,
+    updating_ytdlp: String,
     downloading_wait: String,
     ytdlp_error_title: String,
     ytdlp_error_hint: String,
@@ -495,6 +590,7 @@ impl ShellLabels {
             downloading_title: tr
                 .t_or("downloadingNecessaryFiles", "Downloading yt-dlp")
                 .to_string(),
+            updating_ytdlp: tr.t_or("updatingYtdlp", "Updating yt-dlp").to_string(),
             downloading_wait: tr
                 .t_or(
                     "downloadingNecessaryFilesWait",
@@ -549,6 +645,46 @@ impl MainShell {
         }
     }
 
+    fn render_ytdlp_update_notice(
+        theme: &Theme,
+        labels: &ShellLabels,
+        percent: Option<f32>,
+    ) -> impl IntoElement {
+        let heading = h_flex()
+            .justify_between()
+            .child(div().child(labels.updating_ytdlp.clone()))
+            .children(percent.map(|value| div().child(format_update_percent(value))));
+        let bar = match percent {
+            Some(value) => {
+                crate::progress_bar::ProgressBar::new("ytdlp-update-progress", value)
+                    .into_any_element()
+            }
+            None => div()
+                .id("ytdlp-update-progress")
+                .test_support()
+                .w_full()
+                .h(px(8.))
+                .rounded(px(4.))
+                .bg(theme.muted)
+                .into_any_element(),
+        };
+        div()
+            .id("ytdlp-update-notice")
+            .test_support()
+            .absolute()
+            .bottom(px(30.))
+            .left(px(30.))
+            .w(px(320.))
+            .p_4()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .text_color(theme.foreground)
+            .shadow_lg()
+            .child(heading)
+            .child(div().mt_2().child(bar))
+    }
     // ── Sidebar ─────────────────────────────────────────────────────────────
 
     fn render_sidebar(
@@ -902,6 +1038,7 @@ impl MainShell {
         error: String,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let offer_recovery = error != app_state::MISSING_YTDLP_OVERRIDE;
         div()
             .id("ytdlp-error-modal")
             .test_support()
@@ -928,13 +1065,15 @@ impl MainShell {
                             .whitespace_normal()
                             .child(labels.ytdlp_error_title.clone()),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .whitespace_normal()
-                            .child(labels.ytdlp_error_hint.clone()),
-                    )
+                    .when(offer_recovery, |modal| {
+                        modal.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .whitespace_normal()
+                                .child(labels.ytdlp_error_hint.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
@@ -946,7 +1085,9 @@ impl MainShell {
                             .whitespace_normal()
                             .child(error),
                     )
-                    .child(self.render_ytdlp_recovery_actions(labels, has_system_ytdlp, cx))
+                    .when(offer_recovery, |modal| {
+                        modal.child(self.render_ytdlp_recovery_actions(labels, has_system_ytdlp, cx))
+                    })
                     .child(self.render_ytdlp_error_footer(labels, cx)),
             )
     }
@@ -1029,6 +1170,14 @@ impl MainShell {
     }
 }
 
+fn format_update_percent(value: f32) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}%")
+    } else {
+        format!("{value:.1}%")
+    }
+}
+
 /// Wraps a startup-overlay action in a testable, full-width slot.
 fn overlay_action_slot(id: &'static str, button: impl IntoElement) -> impl IntoElement {
     div().id(id).test_support().w_full().child(button)
@@ -1038,15 +1187,17 @@ impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_view = self.render_active_page(window, cx);
         let labels = ShellLabels::from_state(self.state.read(cx));
-        let (collapsed, palette, downloading, download_error) = {
+        let (collapsed, palette, downloading, download_error, update_snapshot) = {
             let st = self.state.read(cx);
             (
                 st.config.sidebar_collapsed,
                 themes::active_palette_or(&st.config.theme, cx),
                 st.ytdlp_download_progress,
                 st.ytdlp_download_error.clone(),
+                st.ytdlp_update.snapshot(),
             )
         };
+        let (update_downloading, update_percent) = update_snapshot;
         let show_update_banner =
             !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences;
         let has_system_ytdlp = self.system_ytdlp.is_some();
@@ -1069,6 +1220,13 @@ impl Render for MainShell {
                         cx,
                     )),
             )
+            .when(update_downloading, |el| {
+                el.child(Self::render_ytdlp_update_notice(
+                    &theme,
+                    &labels,
+                    update_percent,
+                ))
+            })
             .when_some(downloading, |el, progress| {
                 el.child(Self::render_ytdlp_download_overlay(
                     &theme, &labels, progress,
@@ -1155,9 +1313,14 @@ fn open_main_window(
         themes::set_window_theme(window, palette);
         let native = NativeWindow::from_window(window);
         let shell = cx.new(|cx| {
-            let missing_ytdlp = state_for_build.read(cx).binaries.yt_dlp.is_none();
-            let mut shell = MainShell::new(state_for_build, window, cx);
-            if missing_ytdlp {
+            let (missing_ytdlp, startup_error) = {
+                let st = state_for_build.read(cx);
+                (st.binaries.yt_dlp.is_none(), st.missing_ytdlp_source_error())
+            };
+            let mut shell = MainShell::new(state_for_build.clone(), window, cx);
+            if let Some(error) = startup_error {
+                state_for_build.update(cx, |st, _| st.ytdlp_download_error = Some(error));
+            } else if missing_ytdlp {
                 shell.start_ytdlp_download(cx);
             } else {
                 shell.start_ytdlp_auto_update(cx);
@@ -1580,6 +1743,7 @@ fn main() {
                 sync_hotkey_with_state(&rt_sync, Some(*paused), cx);
             }
             AppStateEvent::InstallAppUpdate => install_app_update(&rt_sync, cx),
+            AppStateEvent::YtDlpSourceChanged | AppStateEvent::YtDlpUpdateFinished => {}
             AppStateEvent::ShowAppUpdate => {
                 let active = rt_sync.active_window.borrow().clone();
                 if let Some(active) = active {
@@ -2121,6 +2285,48 @@ mod ui_tests {
             cfg.set_window_maximized(true);
             assert_eq!(initial_window_bounds(&cfg, cx), WindowBounds::Maximized(expected));
         });
+    }
+
+    #[gpui_kit::test]
+    fn pending_yt_dlp_update_waits_for_the_latest_source(cx: &mut TestAppContext) {
+        let (_, shell) = open_shell(cx);
+        let (state, permit) = cx.update(|cx| {
+            let state = shell.read(cx).state.clone();
+            let permit = state.update(cx, |st, cx| {
+                st.binaries.yt_dlp = Some("old-test-source-yt-dlp".into());
+                cx.emit(AppStateEvent::YtDlpSourceChanged);
+                st.ytdlp_update.try_begin().expect("another update holds the slot")
+            });
+            (state, permit)
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            state.update(cx, |st, cx| {
+                st.probing_binaries = true;
+                cx.emit(AppStateEvent::YtDlpSourceChanged);
+                permit.finish(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            state.update(cx, |st, _| {
+                assert!(st.logs.snapshot().iter().all(|entry| !entry.message.contains("auto-update")));
+                st.binaries.yt_dlp = Some("new-test-source-yt-dlp".into());
+                st.probing_binaries = false;
+            });
+        });
+
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        let messages = state.read_with(cx, |st, _| {
+            st.logs.snapshot().into_iter()
+                .filter(|entry| entry.message.contains("auto-update"))
+                .map(|entry| entry.message)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("new-test-source-yt-dlp"));
     }
 
     #[gpui_kit::test]

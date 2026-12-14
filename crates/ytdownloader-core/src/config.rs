@@ -85,6 +85,8 @@ pub struct AppConfig {
     pub ytdlp_channel: String,
     #[serde(default)]
     pub ytdlp_path: String,
+    #[serde(default)]
+    pub ytdlp_custom_path: String,
     #[serde(default = "default_ffmpeg_source")]
     pub ffmpeg_source: String,
     #[serde(default = "default_locale")]
@@ -160,7 +162,8 @@ fn default_browser() -> String {
     "chrome".to_string()
 }
 fn default_ytdlp_source() -> String {
-    if cfg!(target_os = "freebsd") {
+    // macOS defaults to the Homebrew/system binary; FreeBSD to the system package.
+    if cfg!(target_os = "macos") || cfg!(target_os = "freebsd") {
         "system".to_string()
     } else {
         "bundled".to_string()
@@ -234,6 +237,7 @@ impl Default for AppConfig {
             ytdlp_source: default_ytdlp_source(),
             ytdlp_channel: default_ytdlp_channel(),
             ytdlp_path: String::new(),
+            ytdlp_custom_path: String::new(),
             ffmpeg_source: default_ffmpeg_source(),
             locale: default_locale(),
             right_to_left: None,
@@ -291,10 +295,7 @@ pub fn cookies_file_path() -> PathBuf {
 
 impl AppConfig {
     pub fn load_from(path: &Path) -> Self {
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        serde_json::from_str::<Self>(&raw).unwrap_or_default()
+        Self::load_from_with_os_locale(path, None)
     }
 
     pub fn load_from_with_os_locale(path: &Path, os_locale: Option<&str>) -> Self {
@@ -305,10 +306,18 @@ impl AppConfig {
             .unwrap_or_default();
         // An explicit saved preference always wins. Detect the OS locale only
         // for a new config or one that predates the locale setting.
-        let has_saved_locale = raw
+        let saved = raw
             .as_deref()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .is_some_and(|value| value.get("locale").is_some_and(|v| v.is_string()));
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let has_saved_locale = saved
+            .as_ref()
+            .and_then(|value| value.get("locale"))
+            .is_some_and(|value| value.is_string());
+        // Current configs always write ytdlpCustomPath, including when it is empty.
+        let has_legacy_binary_path = saved.as_ref().is_some_and(|value| {
+            value.get("ytdlpCustomPath").is_none() && value.get("ytdlpPath").is_some()
+        });
+        config.normalize_ytdlp_source(has_legacy_binary_path);
         if !has_saved_locale && let Some(locale) = os_locale {
             config.locale = crate::i18n::normalize_locale(locale);
         }
@@ -317,6 +326,41 @@ impl AppConfig {
 
     pub fn load() -> Self {
         Self::load_from_with_os_locale(&config_file_path(), sys_locale::get_locale().as_deref())
+    }
+
+    /// Normalizes the yt-dlp source to `bundled` / `system` / `custom` (legacy channel names count as bundled).
+    pub fn normalized_ytdlp_source(&self) -> &'static str {
+        match self.ytdlp_source.trim().to_ascii_lowercase().as_str() {
+            "system" => "system",
+            "custom" => "custom",
+            _ => "bundled",
+        }
+    }
+
+    fn normalize_ytdlp_source(&mut self, has_legacy_binary_path: bool) {
+        let raw = self.ytdlp_source.trim().to_ascii_lowercase();
+        if matches!(raw.as_str(), "nightly" | "stable" | "master") {
+            if self.ytdlp_channel.trim() == "nightly" {
+                self.ytdlp_channel = raw.clone();
+            }
+            self.ytdlp_source = "bundled".to_string();
+        } else {
+            self.ytdlp_source = self.normalized_ytdlp_source().to_string();
+        }
+        // Older Rust builds stored a browse-picked binary in ytdlp_path; move it to the custom source.
+        let stored = self.ytdlp_path.trim().to_string();
+        let is_managed = Path::new(&stored)
+            .components()
+            .any(|c| c.as_os_str() == ".ytDownloader");
+        if has_legacy_binary_path
+            && self.ytdlp_source == "bundled"
+            && self.ytdlp_custom_path.trim().is_empty()
+            && !stored.is_empty()
+            && !is_managed
+        {
+            self.ytdlp_custom_path = stored;
+            self.ytdlp_source = "custom".to_string();
+        }
     }
 
     pub fn zoom_factor(&self) -> f32 {
@@ -846,6 +890,26 @@ mod tests {
         };
         assert_eq!(no_proxy_cfg.effective_proxy(), None);
         assert_eq!(no_proxy_cfg.proxy_policy(), ProxyPolicy::Direct);
+    }
+
+    #[test]
+    fn only_legacy_configs_migrate_the_cached_yt_dlp_path() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("ytdownloader.json");
+        let mut saved = serde_json::json!({
+            "ytdlpSource": "bundled",
+            "ytdlpPath": "tools/yt-dlp",
+        });
+        std::fs::write(&path, saved.to_string()).expect("legacy config");
+        let legacy = AppConfig::load_from_with_os_locale(&path, None);
+        assert_eq!(legacy.ytdlp_source, "custom");
+        assert_eq!(legacy.ytdlp_custom_path, "tools/yt-dlp");
+
+        saved["ytdlpCustomPath"] = serde_json::json!("");
+        std::fs::write(&path, saved.to_string()).expect("current config");
+        let current = AppConfig::load_from_with_os_locale(&path, None);
+        assert_eq!(current.ytdlp_source, "bundled");
+        assert!(current.ytdlp_custom_path.is_empty());
     }
 
     #[test]
