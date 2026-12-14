@@ -241,6 +241,7 @@
 	"searching": "正在搜尋...",
 	"youtubeSearch": "YouTube 搜尋",
 	"noResultsFound": "未找到結果。",
+	"searchHint": "在上方輸入搜尋內容，按 Enter 鍵尋找影片。",
 	"cancel_download": "您確定要取消下載嗎？",
 	"openFile": "開啟檔案",
 	"searchSettings": "搜尋設定...",

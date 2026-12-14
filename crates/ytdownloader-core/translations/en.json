@@ -249,6 +249,7 @@
 	"searching": "Searching...",
 	"youtubeSearch": "YouTube Search",
 	"noResultsFound": "No results found.",
+	"searchHint": "Type a query above and press Enter to find videos.",
 	"cancel_download": "Are you sure you want to cancel the download?",
 	"openFile": "Open file",
 	"searchSettings": "Search settings...",

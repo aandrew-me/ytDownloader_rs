@@ -241,6 +241,7 @@
 	"searching": "Recherche en cours...",
 	"youtubeSearch": "Recherche YouTube",
 	"noResultsFound": "Aucun résultat trouvé.",
+	"searchHint": "Saisissez une recherche ci-dessus et appuyez sur Entrée pour trouver des vidéos.",
 	"cancel_download": "Êtes-vous sûr de vouloir annuler le téléchargement ?",
 	"openFile": "Ouvrir le fichier",
 	"searchSettings": "Paramètres de recherche...",

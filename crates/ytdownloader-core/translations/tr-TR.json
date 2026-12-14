@@ -241,6 +241,7 @@
 	"searching": "Aranıyor...",
 	"youtubeSearch": "YouTube Araması",
 	"noResultsFound": "Sonuç bulunamadı.",
+	"searchHint": "Yukarıya bir arama yazın ve videoları bulmak için Enter'a basın.",
 	"cancel_download": "İndirmeyi iptal etmek istediğinizden emin misiniz?",
 	"openFile": "Dosyayı aç",
 	"searchSettings": "Arama ayarları...",

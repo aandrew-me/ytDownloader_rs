@@ -241,6 +241,7 @@
 	"searching": "Haetaan...",
 	"youtubeSearch": "YouTube-haku",
 	"noResultsFound": "Tuloksia ei löytynyt.",
+	"searchHint": "Kirjoita haku yläpuolelle ja paina Enter löytääksesi videoita.",
 	"cancel_download": "Oletko varma, että haluat peruuttaa latauksen?",
 	"openFile": "Avaa tiedosto",
 	"searchSettings": "Hakuasetukset...",

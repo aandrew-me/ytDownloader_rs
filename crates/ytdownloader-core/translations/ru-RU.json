@@ -241,6 +241,7 @@
 	"searching": "Поиск...",
 	"youtubeSearch": "Поиск YouTube",
 	"noResultsFound": "Результатов не найдено.",
+	"searchHint": "Введите запрос выше и нажмите Enter, чтобы найти видео.",
 	"cancel_download": "Вы уверены, что хотите отменить загрузку?",
 	"openFile": "Открыть файл",
 	"searchSettings": "Настройки поиска...",

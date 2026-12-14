@@ -241,6 +241,7 @@
 	"searching": "検索中...",
 	"youtubeSearch": "YouTube検索",
 	"noResultsFound": "結果が見つかりませんでした。",
+	"searchHint": "上に検索語を入力し、Enter キーを押して動画を検索してください。",
 	"cancel_download": "本当にダウンロードをキャンセルしますか？",
 	"openFile": "ファイルを開く",
 	"searchSettings": "検索設定...",

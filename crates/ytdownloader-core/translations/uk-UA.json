@@ -241,6 +241,7 @@
 	"searching": "Пошук...",
 	"youtubeSearch": "Пошук у YouTube",
 	"noResultsFound": "Результатів не знайдено.",
+	"searchHint": "Введіть запит вище та натисніть Enter, щоб знайти відео.",
 	"cancel_download": "Ви впевнені, що хочете скасувати завантаження?",
 	"openFile": "Відкрити файл",
 	"searchSettings": "Налаштування пошуку...",

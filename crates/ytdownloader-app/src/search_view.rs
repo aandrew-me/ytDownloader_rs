@@ -10,10 +10,10 @@ use gpui_kit::component::{
     Icon, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    Anchor, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
+    Anchor, App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px, relative, rems, rgb, svg,
 };
 use ytdownloader_core::i18n::Translations;
@@ -138,6 +138,41 @@ impl SearchView {
             });
         })
         .detach();
+    }
+
+    fn render_empty_search(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
+        let tr = &self.state.read(cx).translations;
+        let title = tr_or(tr, "youtubeSearch", "YouTube Search").to_string();
+        let hint = tr_or(
+            tr,
+            "searchHint",
+            "Type a query above and press Enter to find videos.",
+        )
+        .to_string();
+        let fg = hsla(palette.text);
+        let muted = fg.opacity(0.68);
+        let material = palette.uses_material_layout();
+
+        v_flex()
+            .id("search-empty-state")
+            .test_support()
+            .items_center()
+            .gap_3()
+            .text_center()
+            .opacity(0.45)
+            .child(
+                div()
+                    .text_color(muted)
+                    .child(Icon::new(LucideIcon::Search).size(rems(if material { 2. } else { 3. }))),
+            )
+            .child(div().text_lg().font_semibold().text_color(fg).child(title))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .max_w(rems(26.))
+                    .child(hint),
+            )
     }
 
     fn render_result_card(
@@ -493,6 +528,11 @@ impl Render for SearchView {
                             .min_h_0()
                             .gap_2p5()
                             .smooth_y_scrollbar()
+                            .when(!self.has_searched && !self.is_searching, |list| {
+                                list.items_center()
+                                    .justify_center()
+                                    .child(self.render_empty_search(&palette, cx))
+                            })
                             .when(self.is_searching, |list| {
                                 list.items_center().justify_center().child(
                                     v_flex()
@@ -531,5 +571,51 @@ impl Render for SearchView {
                             .children(cards),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, px, test::TestWindowExt as _};
+
+    fn result() -> SearchResultItem {
+        SearchResultItem {
+            id: "abc".to_string(),
+            title: "Video".to_string(),
+            channel: "Channel".to_string(),
+            url: "https://www.youtube.com/watch?v=abc".to_string(),
+            thumbnail: String::new(),
+            duration: 60.,
+            duration_string: "1:00".to_string(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn empty_search_shows_centered_hint_until_a_search_runs(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            SearchView::new(state, window, cx)
+        });
+        cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let empty = window.find("search-empty-state").bounds();
+            assert!((empty.center().x - px(400.)).abs() <= px(2.));
+            assert!(
+                (px(300.)..px(500.)).contains(&empty.center().y),
+                "{empty:?}"
+            );
+
+            view.update(cx, |view, cx| {
+                view.has_searched = true;
+                view.results = vec![result()];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("search-empty-state").is_none());
+        });
     }
 }

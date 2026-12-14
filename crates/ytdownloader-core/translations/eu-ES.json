@@ -241,6 +241,7 @@
 	"searching": "Bilatzen...",
 	"youtubeSearch": "YouTube bilaketa",
 	"noResultsFound": "Ez da emaitzarik aurkitu.",
+	"searchHint": "Idatzi bilaketa bat goian eta sakatu Enter bideoak aurkitzeko.",
 	"cancel_download": "Ziur zaude deskarga bertan behera utzi nahi duzula?",
 	"openFile": "Ireki fitxategia",
 	"searchSettings": "Bilaketa ezarpenak...",

@@ -241,6 +241,7 @@
 	"searching": "Keresés...",
 	"youtubeSearch": "YouTube Keresés",
 	"noResultsFound": "Nincs találat.",
+	"searchHint": "Írjon be egy keresést fent, és nyomja meg az Enter billentyűt a videók megtalálásához.",
 	"cancel_download": "Biztosan meg szeretné szakítani a letöltést?",
 	"openFile": "Fájl megnyitása",
 	"searchSettings": "Keresési beállítások...",
