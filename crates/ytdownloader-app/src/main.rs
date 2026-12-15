@@ -1193,6 +1193,21 @@ fn overlay_action_slot(id: &'static str, button: impl IntoElement) -> impl IntoE
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep the sidebar theme name in sync when the theme changes elsewhere
+        // (Preferences select or the collapsed cycle button).
+        let cur_theme = self.state.read(cx).config.theme.clone();
+        let selected = self.theme_select.read(cx).selected_value().cloned();
+        let stale = selected
+            .as_deref()
+            .is_none_or(|v| !v.eq_ignore_ascii_case(&cur_theme));
+        let pos = AVAILABLE_THEMES
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(&cur_theme));
+        if let Some(pos) = pos.filter(|_| stale) {
+            self.theme_select.update(cx, |sel, cx| {
+                sel.set_selected_index(Some(IndexPath::default().row(pos)), window, cx);
+            });
+        }
         let active_view = self.render_active_page(window, cx);
         let labels = ShellLabels::from_state(self.state.read(cx));
         let (collapsed, palette, downloading, download_error, update_snapshot) = {

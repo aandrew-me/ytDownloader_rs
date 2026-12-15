@@ -20,7 +20,7 @@ use gpui_kit::{
     Anchor, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Render, ScrollEvent, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
-    canvas, div, list, prelude::FluentBuilder as _, px, rgb,
+    canvas, div, list, prelude::FluentBuilder as _, px,
 };
 use ytdownloader_core::history::{HistoryItem, HistoryStats, format_display_date, format_duration_short};
 use ytdownloader_core::i18n::Translations;
@@ -30,7 +30,7 @@ use ytdownloader_core::ytdlp::reveal_in_file_manager;
 use crate::app_state::{AppState, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::smooth_scroll::smooth_scroll_listener;
-use crate::themes::{ThemePalette, active_palette_or, frosted_surface_style, hsla};
+use crate::themes::{ThemePalette, active_palette_or, hsla};
 
 #[derive(Clone)]
 struct FormatFilterOption {
@@ -79,10 +79,6 @@ fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
     if val == key { fallback } else { val }
 }
 
-fn white() -> Hsla {
-    rgb(0xffffff).into()
-}
-
 fn is_audio_format(fmt: &str) -> bool {
     matches!(
         fmt.to_ascii_lowercase().as_str(),
@@ -113,17 +109,10 @@ impl HistoryView {
             LucideIcon::FileSpreadsheet,
             "CSV",
             true,
-            palette,
             cx,
         );
-        let export_json = self.render_export_button(
-            "hist-export-json",
-            LucideIcon::FileText,
-            "JSON",
-            false,
-            palette,
-            cx,
-        );
+        let export_json =
+            self.render_export_button("hist-export-json", LucideIcon::FileText, "JSON", false, cx);
 
         h_flex_dir(cx)
             .w_full()
@@ -163,17 +152,11 @@ impl HistoryView {
         icon: LucideIcon,
         label: &'static str,
         as_csv: bool,
-        palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> Button {
         let has_any_history = self.stats.total_downloads > 0;
 
-        Button::new(id)
-            .cursor_pointer()
-            .outline()
-            .when(palette.has_frosted_surfaces(), |button| {
-                frosted_history_button(button, cx)
-            })
+        neutral_history_button(Button::new(id).cursor_pointer(), cx)
             .with_size(Size::Small)
             .icon(icon)
             .label(label)
@@ -770,11 +753,7 @@ impl HistoryView {
                     control
                         .disabled(true)
                         .cursor_default()
-                        .bg(if palette.has_frosted_surfaces() {
-                            cx.theme().secondary.opacity(0.45)
-                        } else {
-                            red.opacity(0.20)
-                        })
+                        .bg(cx.theme().secondary.opacity(0.45))
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
@@ -825,7 +804,7 @@ enum HistoryAction {
     Destructive,
 }
 
-fn frosted_history_button(button: Button, cx: &App) -> Button {
+fn neutral_history_button(button: Button, cx: &App) -> Button {
     let theme = cx.theme();
     button
         .secondary()
@@ -836,20 +815,9 @@ fn frosted_history_button(button: Button, cx: &App) -> Button {
 
 fn history_action(button: Button, color: Hsla, action: HistoryAction, cx: &App) -> Button {
     let button = button.cursor_pointer();
-    if !frosted_surface_style(cx) {
-        return button
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(color)
-                    .foreground(white())
-                    .hover(color.opacity(0.88))
-                    .active(color.opacity(0.76)),
-            )
-            .bg(color);
-    }
 
     match action {
-        HistoryAction::Neutral => frosted_history_button(button, cx),
+        HistoryAction::Neutral => neutral_history_button(button, cx),
         HistoryAction::Destructive => {
             let theme = cx.theme();
             button

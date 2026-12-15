@@ -1610,7 +1610,7 @@ impl PlaylistView {
             .child(self.render_batch_link_row(link_label, url_text, colors, cx))
             .child(self.render_batch_media_tabs(video_label, audio_label, colors, cx))
             .child(self.render_batch_settings(show_video_fmt, download_label, colors, cx))
-            .child(self.render_batch_advanced_toggle(colors, cx))
+            .child(self.render_batch_advanced_toggle(cx))
             .when(
                 self.batch_advanced_open || self.batch_advanced_closing,
                 |card| card.child(self.render_batch_advanced_panel(colors, cx)),
@@ -2024,38 +2024,19 @@ impl PlaylistView {
         )
     }
 
-    fn render_batch_advanced_toggle(
-        &self,
-        colors: PaletteColors,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_batch_advanced_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tr = &self.state.read(cx).translations;
         let more_options = tr_or(tr, "moreOptions", "More options").to_string();
-        let frosted = frosted_surface_style(cx);
         let theme = cx.theme();
-        let border = if frosted {
-            theme.border
-        } else {
-            colors.blue.opacity(0.28)
-        };
-        let button_bg = if !frosted {
-            colors.blue.opacity(0.12)
-        } else if self.batch_advanced_open {
+        let border = theme.border;
+        let button_bg = if self.batch_advanced_open {
             theme.secondary_active
         } else {
             theme.secondary
         };
-        let foreground = if frosted {
-            theme.foreground
-        } else {
-            colors.blue
-        };
-        let hover_bg = if frosted {
-            theme.secondary_hover
-        } else {
-            colors.blue.opacity(0.20)
-        };
-        let hover_border = if frosted { theme.border } else { colors.blue };
+        let foreground = theme.foreground;
+        let hover_bg = theme.secondary_hover;
+        let hover_border = theme.border;
 
         h_flex().w_full().justify_center().child(
             div()
@@ -3312,7 +3293,7 @@ impl PlaylistView {
     ) -> impl IntoElement + use<> {
         let fg = hsla(palette.text);
         let glass = glass_style(cx);
-        let muted = fg.opacity(if glass { 0.92 } else { 0.68 });
+        let muted = if glass { 0.92 } else { 0.68 };
         let toggle = ModeToggle::new(
             "playlist-mode-highlight",
             self.mode == PlaylistMode::Selective,
@@ -3341,9 +3322,9 @@ impl PlaylistView {
                 .cursor_pointer()
                 .text_sm()
                 .font_semibold()
-                .text_color(muted.blend(white().opacity(progress)))
+                .text_color(fg.opacity(muted + (1. - muted) * progress))
                 .when(self.mode != mode, |el| {
-                    el.hover(move |s| s.text_color(fg.blend(white().opacity(progress))))
+                    el.hover(move |s| s.text_color(fg))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.mode = mode;
@@ -3361,12 +3342,7 @@ impl PlaylistView {
             } else {
                 hsla(palette.box_toggle)
             },
-            hsla(if palette.uses_material_layout() || glass {
-                palette.box_toggle_on
-            } else {
-                palette.blue_btn
-            })
-            .alpha(if glass { 0.82 } else { 1.0 }),
+            hsla(palette.box_toggle_on).alpha(if glass { 0.82 } else { 1.0 }),
         )
     }
 

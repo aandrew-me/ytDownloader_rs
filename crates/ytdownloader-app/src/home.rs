@@ -3128,8 +3128,6 @@ impl HomeView {
         };
         let green = hsla(palette.green_btn);
         let green_hover = hsla(palette.green_btn_bottom);
-        let blue = hsla(palette.blue_btn);
-        let blue_hover = hsla(palette.blue_btn_bottom);
 
         let actions = h_flex_dir(cx)
             .w_full()
@@ -3143,7 +3141,7 @@ impl HomeView {
                 green_hover,
                 cx,
             ))
-            .child(self.render_more_options_button(options_id, blue, blue_hover, cx));
+            .child(self.render_more_options_button(options_id, cx));
         let advanced_options = v_flex()
             .w_full()
             .pt_4()
@@ -3192,26 +3190,34 @@ impl HomeView {
             }))
     }
 
-    fn render_more_options_button(
-        &self,
-        id: &'static str,
-        blue: Hsla,
-        blue_hover: Hsla,
-        cx: &Context<Self>,
-    ) -> Button {
+    fn render_more_options_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
         let tr = &self.state.read(cx).translations;
+        let theme = cx.theme();
 
-        media_action_button(id, blue, blue_hover, cx)
-            .when(frosted_surface_style(cx), |button| {
-                let theme = cx.theme();
-                button
-                    .secondary()
-                    .border_color(theme.border)
-                    .bg(if self.advanced_open {
-                        theme.secondary_active
-                    } else {
-                        theme.secondary
-                    })
+        let bg = if self.advanced_open {
+            theme.secondary_active
+        } else {
+            theme.secondary
+        };
+        Button::new(id)
+            .cursor_pointer()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(bg)
+                    .foreground(theme.secondary_foreground)
+                    .hover(bg.blend(theme.secondary_hover.opacity(0.45)))
+                    .active(bg.blend(theme.secondary_active.opacity(0.55))),
+            )
+            .border_1()
+            .border_color(theme.border)
+            .bg(bg)
+            .h(px(50.))
+            .px_4()
+            .rounded(px(10.))
+            .font_family(if frosted_surface_style(cx) {
+                theme.font_family.clone()
+            } else {
+                "Ubuntu".into()
             })
             .aria_expanded(self.advanced_open)
             .accessibility_label(tr_or(tr, "moreOptions", "More options"))

@@ -1593,7 +1593,21 @@ struct DependencyInfo {
 }
 
 impl Render for PrefsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep this select in sync when the theme changes in the sidebar picker.
+        let cur_theme = self.state.read(cx).config.theme.clone();
+        let selected = self.theme_select.read(cx).selected_value().cloned();
+        let stale = selected
+            .as_deref()
+            .is_none_or(|v| !v.eq_ignore_ascii_case(&cur_theme));
+        let pos = AVAILABLE_THEMES
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(&cur_theme));
+        if let Some(pos) = pos.filter(|_| stale) {
+            self.theme_select.update(cx, |sel, cx| {
+                sel.set_selected_index(Some(IndexPath::default().row(pos)), window, cx);
+            });
+        }
         let theme = cx.theme().clone();
         let (cfg, detected_proxy, tr) = {
             let st = self.state.read(cx);

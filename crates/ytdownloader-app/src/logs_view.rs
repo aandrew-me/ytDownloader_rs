@@ -3,7 +3,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _, Theme, WindowExt as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, Theme, WindowExt as _,
+    h_flex,
     v_flex,
 };
 use gpui_kit::{
@@ -16,6 +17,7 @@ use ytdownloader_core::logs::{
 };
 
 use crate::app_state::{AppState, h_flex_dir};
+use crate::assets::AppIcon;
 use crate::smooth_scroll::SmoothScrollElement as _;
 
 pub struct LogsView {
@@ -114,9 +116,10 @@ impl LogsView {
 
         let clear_button = Button::new("clear-logs-btn")
             .cursor_pointer()
-            .ghost()
+            .outline()
+            .danger()
             .with_size(Size::Small)
-            .icon(IconName::Delete)
+            .icon(Icon::new(AppIcon::Trash))
             .label(clear_label)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.read(cx).logs.clear();

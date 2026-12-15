@@ -992,7 +992,7 @@ impl CompressorView {
                     .whitespace_normal()
                     .text_sm()
                     .font_semibold()
-                    .text_color(if active { white() } else { fg })
+                    .text_color(fg)
                     .child(label),
             )
             .child(
@@ -1003,7 +1003,7 @@ impl CompressorView {
                     .min_w_0()
                     .whitespace_normal()
                     .text_xs()
-                    .text_color(if active { white().opacity(0.85) } else { muted })
+                    .text_color(muted)
                     .child(desc),
             )
     }
@@ -1054,7 +1054,7 @@ impl CompressorView {
                     .whitespace_normal()
                     .text_sm()
                     .font_semibold()
-                    .text_color(if active { white() } else { fg })
+                    .text_color(fg)
                     .child(label.clone()),
             )
             .child(
@@ -1066,7 +1066,7 @@ impl CompressorView {
                     .text_center()
                     .whitespace_normal()
                     .text_xs()
-                    .text_color(if active { white().opacity(0.85) } else { muted })
+                    .text_color(muted)
                     .child(desc.clone()),
             )
     }
