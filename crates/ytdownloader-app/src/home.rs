@@ -5186,6 +5186,72 @@ mod tests {
     use super::*;
     use gpui_kit::{MouseButton, TestAppContext, point, test::TestWindowExt as _};
 
+
+    #[gpui_kit::test]
+    fn old_home_batch_epoch_stays_invalid_after_a_new_run(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (win, home) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| HomeView::new(state, window, cx))
+            },
+        );
+        cx.update_window(*win, |_, _, cx| {
+            home.update(cx, |home, cx| {
+                let first = 41;
+                home.is_batch_running = true;
+                home.batch_epoch = first;
+                let pending = CancelHandle::new();
+                home.batch_metadata_cancel = Some(pending.clone());
+                assert!(home.batch_is_current(first));
+                home.stop_batch_downloads(cx);
+                assert!(pending.is_cancelled());
+                assert!(!home.batch_is_current(first));
+                home.batch_epoch = home.batch_epoch.wrapping_add(1);
+                home.is_batch_running = true;
+                assert!(!home.batch_is_current(first));
+                assert!(home.batch_is_current(home.batch_epoch));
+            });
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn large_home_queue_renders_visible_cards_not_all_cards(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (win, home) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| HomeView::new(state, window, cx))
+            },
+        );
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| {
+                for index in 0..250 {
+                    home.push_test_download(&format!("Example {index}"), "", true, cx);
+                }
+            });
+            window.render_frame(cx);
+            let first = 9999_u64 + 249;
+            let last = 9999_u64;
+            assert!(window.try_find(("dl-card", first)).is_some());
+            assert!(window.try_find(("dl-card", last)).is_none());
+            home.update(cx, |home, cx| {
+                let scroll = home.scroll_handle.handle();
+                let bottom = scroll.max_offset().y;
+                assert!(bottom > px(1_000.));
+                scroll.set_offset(gpui_kit::point(px(0.), -bottom));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("dl-card", first)).is_none());
+            assert!(window.try_find(("dl-card", last)).is_some());
+        }).unwrap();
+    }
+
     #[gpui_kit::test]
     fn home_mode_highlight_slides_between_buttons(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

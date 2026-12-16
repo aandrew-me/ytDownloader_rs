@@ -715,7 +715,7 @@ bad json line
             embed_thumbnail: true,
             concurrent_fragments: 4,
             custom_args: "--no-playlist --retries 3".into(),
-            proxy: None,
+            proxy: Some("http://proxy.example.invalid:8080".into()),
             cookie_args: vec![],
         };
         let args = build_batch_playlist_args(&bins, &spec);
@@ -724,6 +724,8 @@ bad json line
         assert!(args.contains(&"--write-subs".to_string()));
         assert!(!args.contains(&"--no-playlist".to_string()));
         assert!(args.contains(&"--retries".to_string()));
+        assert!(args.iter().any(|arg| arg == "--proxy"));
+        assert!(!args.iter().any(|arg| arg == "--no-check-certificate"));
 
         let ev1 = parse_batch_playlist_line("[download] Downloading playlist: Rust Talks")
             .expect("playlist title");

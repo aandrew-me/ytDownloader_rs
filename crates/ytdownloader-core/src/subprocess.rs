@@ -111,10 +111,21 @@ impl CancelHandle {
             registry.exiting = true;
             std::mem::take(&mut registry.active)
         };
-        for state in active.into_iter().filter_map(|state| state.upgrade()) {
+        let active = active.into_iter().filter_map(|state| state.upgrade());
+        #[cfg(unix)]
+        for state in active {
             state.cancelled.store(true, Ordering::Release);
             signal_child(&state);
         }
+        #[cfg(windows)]
+        std::thread::scope(|scope| {
+            // Start the independent taskkill helpers together, within GPUI's
+            // bounded quit window, rather than serially waiting for each one.
+            for state in active {
+                state.cancelled.store(true, Ordering::Release);
+                scope.spawn(move || signal_child(&state));
+            }
+        });
     }
 }
 
@@ -191,6 +202,14 @@ impl Drop for TrackedChild {
             let _ = self.child.kill();
             let _ = self.child.wait();
             *pid = None;
+        }
+        drop(pid);
+        let mut registry = lock(processes());
+        // A completed row may keep its CancelHandle for display. Only active
+        // processes should remain in the process registry.
+        if lock(&self.state.child).is_none() {
+            let state = Arc::downgrade(&self.state);
+            registry.active.retain(|entry| !entry.ptr_eq(&state));
         }
     }
 }

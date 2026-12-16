@@ -210,11 +210,10 @@ pub fn probe_hardware_encoders(binaries: &BinaryPaths) -> HardwareEncoders {
     let Some(ffmpeg) = binaries.ffmpeg.as_deref() else {
         return HardwareEncoders::default();
     };
-    let Ok(out) = new_command(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let Ok(out) = subprocess::capture(
+        new_command(ffmpeg).args(["-hide_banner", "-encoders"]).stdin(Stdio::null()),
+        &CancelHandle::new(),
+    ) else {
         return HardwareEncoders::default();
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -923,6 +922,13 @@ mod tests {
             let probe = probe_media(&bins, &output, true, true, &CancelHandle::new()).expect("ffprobe output");
             assert_eq!(probe.codec(), "h264");
             assert!((probe.duration().expect("duration") - 1.0).abs() < 0.25);
+            let video_size = new_command(Path::new("ffprobe"))
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries",
+                    "stream=width,height", "-of", "csv=p=0:s=x"])
+                .arg(&output)
+                .output()?;
+            assert!(video_size.status.success());
+            assert_eq!(String::from_utf8_lossy(&video_size.stdout).trim(), dimensions);
         }
         assert_eq!(folder.path().read_dir()?.count(), 4);
         Ok(())
