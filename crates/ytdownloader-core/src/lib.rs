@@ -11,3 +11,6 @@ pub mod playlist;
 pub mod updater;
 pub mod utils;
 pub mod ytdlp;
+
+mod subprocess;
+mod subprocess_output;

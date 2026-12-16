@@ -17,12 +17,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Pin the upstream n6.1 LTO archives by content. The dated releases
+        # currently have different builds; update hashes when upgrading tools.
         include:
           - target: windows-x64
+            ffmpeg_sha256: aaebf457a814645c0425097630f303ddb1758cfc2e9f21232057948dc6cf48b1
             os: windows-latest
           - target: linux-x64
+            ffmpeg_sha256: 557f98faab3546518a4bbe29283dc05b1771386238f08504991ea7f6af903a2a
             os: ubuntu-22.04
           - target: linux-arm64
+            ffmpeg_sha256: e666d72d59fa397e940abcbf5c956362e0be8e2c8dca78404cefe6e18ebfab2e
             os: ubuntu-22.04-arm
           - target: macos-arm64
             os: macos-latest
@@ -50,9 +55,12 @@ jobs:
         if: startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
+          sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
+          pkg-config --modversion fontconfig
 
       - name: Download Windows tools
+        env:
+          FFMPEG_SHA256: ${{ matrix.ffmpeg_sha256 }}
         if: matrix.target == 'windows-x64'
         shell: pwsh
         run: |
@@ -72,9 +80,14 @@ jobs:
           New-Item -ItemType Directory -Force "$bin/ffmpeg" | Out-Null
           curl.exe -fsSL --retry 3 'https://nodejs.org/dist/v22.22.3/win-x64/node.exe' -o "$bin/node.exe"
           curl.exe -fsSL --retry 3 'https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-win64-gpl-shared-6.1-lto.zip' -o ffmpeg.zip
+          if ((Get-FileHash -LiteralPath ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) {
+            throw 'FFmpeg archive checksum mismatch'
+          }
           tar.exe -xf ffmpeg.zip -C "$bin/ffmpeg" --strip-components=1
 
       - name: Download Linux tools
+        env:
+          FFMPEG_SHA256: ${{ matrix.ffmpeg_sha256 }}
         if: startsWith(matrix.target, 'linux-')
         shell: bash
         run: |
@@ -85,6 +98,7 @@ jobs:
           curl -fsSL --retry 3 "https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-${nodearch}.tar.xz" -o node.tar.xz
           tar -xJf node.tar.xz -C "$bin" --strip-components=2 "node-v22.22.3-linux-${nodearch}/bin/node"
           curl -fsSL --retry 3 "https://github.com/aandrew-me/FFmpeg-Builds-Custom/releases/download/latest/ffmpeg-n6.1-latest-${ffarch}-gpl-shared-6.1-lto.tar.xz" -o ffmpeg.tar.xz
+          echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum --check --strict -
           tar -xf ffmpeg.tar.xz -C "$bin/ffmpeg" --strip-components=1
           chmod +x "$bin/node" "$bin/ffmpeg/bin/ffmpeg" "$bin/ffmpeg/bin/ffprobe"
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$bin/ffmpeg/bin/ffmpeg"
@@ -129,6 +143,10 @@ jobs:
             macos-*) zip -r "${{ matrix.target }}.zip" "${{ matrix.target }}" ;;
             *) tar -czf "${{ matrix.target }}.tar.gz" "${{ matrix.target }}" ;;
           esac
+
+      - name: Check portable Windows FFmpeg conversion
+        if: matrix.target == 'windows-x64'
+        run: python scripts/smoke_ffmpeg.py dist/windows-x64/ffmpeg/bin
 
       - name: Build native packages
         shell: bash

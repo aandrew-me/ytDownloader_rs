@@ -9,6 +9,7 @@ use reqwest::header::USER_AGENT;
 
 use crate::config::ProxyPolicy;
 use crate::http::{self, Redirects};
+use crate::subprocess::CancelHandle;
 
 const MAX_YTDLP_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -359,11 +360,11 @@ pub fn auto_update_ytdlp(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd
-        .spawn()
+    let mut child = CancelHandle::new()
+        .spawn(&mut cmd)
         .map_err(|e| format!("Failed to check yt-dlp updates: {e}"))?;
 
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(16);
     let mut readers = Vec::new();
     let streams: Vec<Box<dyn std::io::Read + Send>> = [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
@@ -382,7 +383,9 @@ pub fn auto_update_ytdlp(
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        let _ = tx.send(String::from_utf8_lossy(&buffer[..count]).into_owned());
+                        if tx.send(String::from_utf8_lossy(&buffer[..count]).into_owned()).is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -396,7 +399,7 @@ pub fn auto_update_ytdlp(
     let mut did_update = false;
     let mut last_percent_value: Option<f32> = None;
     while let Ok(chunk) = rx.recv() {
-        combined.push_str(&chunk);
+        append_update_output_tail(&mut combined, &chunk);
         append_update_output_tail(&mut tail, &chunk);
         let lower = tail.to_ascii_lowercase();
         let newly_started = if command.is_brew {

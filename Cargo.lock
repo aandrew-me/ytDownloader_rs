@@ -9289,6 +9289,7 @@ name = "ytdownloader-core"
 version = "0.8.0"
 dependencies = [
  "fastcdc",
+ "libc",
  "reqwest 0.13.5",
  "semver",
  "serde",

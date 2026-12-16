@@ -1,17 +1,18 @@
 //! Playlist metadata, batch/selective downloads, and YouTube search (`src/playlist.js` & `searchYoutube` equivalent).
 
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 
 use serde::Deserialize;
 
 use crate::args::{filter_playlist_args, parse_custom_args};
 use crate::binaries::BinaryPaths;
 use crate::logs::{LogBuffer, LogLevel};
+use crate::subprocess;
 use crate::utils::{build_codec_filter, format_time};
 use crate::ytdlp::{
-    CancelHandle, ProgressEvent, YtdlError, check_download_status, download_output_lines,
-    log_download_error, new_command, parse_ytdlp_line, validate_url,
+    CancelHandle, ProgressEvent, YtdlError, check_download_status,
+    log_download_error, new_command, parse_ytdlp_line, process_error, stream_output, validate_url,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -257,14 +258,14 @@ pub fn search_youtube(
         log.push(
             LogLevel::Info,
             "yt-dlp",
-            format!("Search spawned: {} {}", yt_dlp.display(), args.join(" ")),
+            "Searching for videos",
         );
     }
 
-    let output = new_command(yt_dlp)
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()?;
+    let output = subprocess::capture(
+        new_command(yt_dlp).args(&args).stdin(Stdio::null()),
+        &CancelHandle::new(),
+    )?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -362,7 +363,6 @@ pub fn fetch_playlist_metadata(
     ];
     args.extend(cookie_args.iter().cloned());
     if let Some(p) = proxy.filter(|s| !s.trim().is_empty()) {
-        args.push("--no-check-certificate".to_string());
         args.push("--proxy".to_string());
         args.push(p.trim().to_string());
     }
@@ -378,14 +378,14 @@ pub fn fetch_playlist_metadata(
         log.push(
             LogLevel::Info,
             "yt-dlp",
-            format!("Playlist fetch spawned: {} {}", yt_dlp.display(), args.join(" ")),
+            "Fetching playlist metadata",
         );
     }
 
-    let output = new_command(yt_dlp)
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()?;
+    let output = subprocess::capture(
+        new_command(yt_dlp).args(&args).stdin(Stdio::null()),
+        &CancelHandle::new(),
+    )?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -453,7 +453,6 @@ pub fn build_batch_playlist_args(binaries: &BinaryPaths, spec: &BatchPlaylistSpe
     }
     args.extend(spec.cookie_args.iter().cloned());
     if let Some(p) = spec.proxy.as_deref().filter(|s| !s.trim().is_empty()) {
-        args.push("--no-check-certificate".to_string());
         args.push("--proxy".to_string());
         args.push(p.trim().to_string());
     }
@@ -620,69 +619,31 @@ pub fn run_batch_playlist(
         log.push(
             LogLevel::Info,
             "yt-dlp",
-            format!("Playlist download spawned: {} {}", yt_dlp.display(), args.join(" ")),
+            "Starting playlist download",
         );
     }
 
-    let mut child: Child = new_command(yt_dlp)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| log_download_error(logs, err))?;
-
-    cancel.set_pid(child.id());
-
-    let (tx, rx) = std::sync::mpsc::channel::<(bool, String)>();
-    let stdout_handle = child.stdout.take().map(|out| {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || {
-            for line in download_output_lines(out) {
-                if tx_out.send((false, line)).is_err() {
-                    break;
-                }
-            }
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|err| {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            for line in download_output_lines(err) {
-                if !buf.is_empty() {
-                    buf.push('\n');
-                }
-                buf.push_str(&line);
-                if tx_err.send((true, line)).is_err() {
-                    break;
-                }
-            }
-            buf
-        })
-    });
-    drop(tx);
-
-    for (is_err, line) in rx {
+    let mut child = cancel
+        .spawn(new_command(yt_dlp)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()))
+        .map_err(|err| process_error(cancel, err))?;
+    let result = stream_output(&mut child, false, |_, line| {
         if cancel.is_cancelled() {
-            break;
+            return false;
         }
-        if !is_err && let Some(ev) = parse_batch_playlist_line(&line) {
-            on_event(ev);
+        if let Some(event) = parse_batch_playlist_line(line) {
+            on_event(event);
         }
-    }
-
-    let status = child.wait().map_err(|err| log_download_error(logs, err))?;
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
-    let stderr_text = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+        true
+    });
 
     if cancel.is_cancelled() {
         return Err(YtdlError::Cancelled);
     }
+    let (status, stderr_text) = result.map_err(|err| log_download_error(logs, err))?;
     check_download_status(status, &stderr_text, logs)
 }
 
@@ -754,7 +715,7 @@ bad json line
             embed_thumbnail: true,
             concurrent_fragments: 4,
             custom_args: "--no-playlist --retries 3".into(),
-            proxy: None,
+            proxy: Some("http://proxy.example.invalid:8080".into()),
             cookie_args: vec![],
         };
         let args = build_batch_playlist_args(&bins, &spec);
@@ -763,6 +724,8 @@ bad json line
         assert!(args.contains(&"--write-subs".to_string()));
         assert!(!args.contains(&"--no-playlist".to_string()));
         assert!(args.contains(&"--retries".to_string()));
+        assert!(args.iter().any(|arg| arg == "--proxy"));
+        assert!(!args.iter().any(|arg| arg == "--no-check-certificate"));
 
         let ev1 = parse_batch_playlist_line("[download] Downloading playlist: Rust Talks")
             .expect("playlist title");

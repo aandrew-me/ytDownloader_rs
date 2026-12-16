@@ -1,14 +1,18 @@
 //! Download history persistence, filtering, stats, and export (`src/history.js` equivalent).
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::user_data_dir;
+use crate::logs::{LogBuffer, LogLevel};
 
 pub const MAX_HISTORY_ITEMS: usize = 800;
 
@@ -39,6 +43,8 @@ pub struct HistoryItem {
     pub download_date: String,
     #[serde(default)]
     pub timestamp: u64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_unknown_title() -> String {
@@ -63,6 +69,7 @@ impl Default for HistoryItem {
             duration: 0.0,
             download_date: String::new(),
             timestamp: 0,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -154,47 +161,183 @@ fn sanitize_csv_field(value: &str) -> String {
     format!("\"{sanitized}\"")
 }
 
-#[derive(Debug, Clone)]
+fn write_history(path: &Path, items: &[HistoryItem]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    {
+        let mut out = io::BufWriter::new(temp.as_file_mut());
+        serde_json::to_writer(&mut out, items).map_err(io::Error::other)?;
+        out.flush()?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+type Snapshot = Arc<Vec<HistoryItem>>;
+
+/// A single replaceable pending snapshot, never a queue of whole histories.
+/// The writer releases the lock before touching the filesystem.
+#[derive(Debug)]
+struct HistoryWriter {
+    pending: Arc<Mutex<Option<Snapshot>>>,
+    wake: SyncSender<()>,
+    worker: JoinHandle<io::Result<()>>,
+}
+
+impl HistoryWriter {
+    fn start(path: PathBuf, logs: LogBuffer) -> io::Result<Self> {
+        let pending: Arc<Mutex<Option<Snapshot>>> = Arc::default();
+        let latest = pending.clone();
+        let (wake, rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("history-writer".into())
+            .spawn(move || {
+                let mut result = Ok(());
+                while rx.recv().is_ok() {
+                    // Batch bursts of completions without indefinitely deferring a busy queue.
+                    // Closing the channel on quit interrupts the wait and flushes now.
+                    let deadline = Instant::now() + Duration::from_millis(40);
+                    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                        if rx.recv_timeout(remaining).is_err() {
+                            break;
+                        }
+                    }
+                    let next = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(items) = next {
+                        result = write_history(&path, &items);
+                        if let Err(err) = &result {
+                            logs.push(
+                                LogLevel::Error,
+                                "history",
+                                format!("Failed to save history: {err}"),
+                            );
+                        }
+                    }
+                }
+                result
+            })?;
+        Ok(Self {
+            pending,
+            wake,
+            worker,
+        })
+    }
+
+    fn queue(&self, items: &Snapshot) -> io::Result<()> {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(items.clone());
+        match self.wake.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => Ok(()),
+            Err(TrySendError::Disconnected(())) => Err(io::Error::other("history writer stopped")),
+        }
+    }
+
+    fn finish(self) -> io::Result<()> {
+        drop(self.wake);
+        self.worker
+            .join()
+            .map_err(|_| io::Error::other("history writer stopped"))?
+    }
+}
+
+#[derive(Debug)]
 pub struct DownloadHistory {
     path: PathBuf,
-    items: Vec<HistoryItem>,
+    items: Snapshot,
+    load_error: Option<String>,
+    writer: Option<HistoryWriter>,
 }
 
 impl DownloadHistory {
     /// Empty history bound to the default on-disk path; contents load off-thread at startup.
     pub fn empty() -> Self {
+        Self::empty_at(history_file_path())
+    }
+
+    fn empty_at(path: PathBuf) -> Self {
         Self {
-            path: history_file_path(),
-            items: Vec::new(),
+            path,
+            items: Arc::default(),
+            load_error: None,
+            writer: None,
         }
     }
 
     pub fn load_from(path: impl AsRef<Path>) -> Self {
-        let mut history = Self {
-            path: path.as_ref().to_path_buf(),
-            items: Vec::new(),
-        };
+        let mut history = Self::empty_at(path.as_ref().to_path_buf());
         history.reload();
         history
     }
 
     pub fn reload(&mut self) {
-        self.items = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<HistoryItem>>(&raw).ok())
-            .unwrap_or_default();
+        let loaded = self.flush().and_then(|_| match std::fs::read(&self.path) {
+            Ok(raw) => serde_json::from_slice::<Vec<HistoryItem>>(&raw).map_err(io::Error::other),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err),
+        });
+        match loaded {
+            Ok(mut items) => {
+                items.truncate(MAX_HISTORY_ITEMS);
+                self.items = Arc::new(items);
+                self.load_error = None;
+            }
+            Err(err) => {
+                self.load_error = Some(format!(
+                    "Could not read history. Saving is disabled to preserve the original file: {err}"
+                ))
+            }
+        }
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     pub fn load() -> Self {
         Self::load_from(history_file_path())
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+    /// Opt in after startup. Other callers retain synchronous saves.
+    pub fn enable_background_saves(&mut self, logs: LogBuffer) -> io::Result<()> {
+        if self.writer.is_none() && self.load_error.is_none() {
+            self.writer = Some(HistoryWriter::start(self.path.clone(), logs)?);
         }
-        let json = serde_json::to_string_pretty(&self.items).map_err(io::Error::other)?;
-        std::fs::write(&self.path, json)
+        Ok(())
+    }
+
+    /// Drain all pending work on shutdown, including the last coalesced snapshot.
+    pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(writer) = self.writer.take() {
+            writer.finish()?;
+        }
+        Ok(())
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        if let Some(err) = &self.load_error {
+            return Err(io::Error::other(err.clone()));
+        }
+        match &self.writer {
+            Some(writer) => writer.queue(&self.items),
+            None => write_history(&self.path, &self.items),
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut Vec<HistoryItem> {
+        // The edit immediately queues a newer snapshot. Reclaim a not-yet-started
+        // one so only a concurrent write can force a deep copy.
+        if let Some(writer) = &self.writer {
+            writer
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+        }
+        Arc::make_mut(&mut self.items)
     }
 
     pub fn items(&self) -> &[HistoryItem] {
@@ -219,10 +362,9 @@ impl DownloadHistory {
             item.format = default_unknown_format();
         }
 
-        self.items.insert(0, item.clone());
-        if self.items.len() > MAX_HISTORY_ITEMS {
-            self.items.truncate(MAX_HISTORY_ITEMS);
-        }
+        let items = self.items_mut();
+        items.insert(0, item.clone());
+        items.truncate(MAX_HISTORY_ITEMS);
         self.save()?;
         Ok(item)
     }
@@ -237,8 +379,7 @@ impl DownloadHistory {
                 let matches_search = term.is_empty()
                     || item.title.to_ascii_lowercase().contains(&term)
                     || item.url.to_ascii_lowercase().contains(&term);
-                let matches_format =
-                    fmt.is_empty() || item.format.to_ascii_lowercase() == fmt;
+                let matches_format = fmt.is_empty() || item.format.to_ascii_lowercase() == fmt;
                 matches_search && matches_format
             })
             .collect()
@@ -248,13 +389,13 @@ impl DownloadHistory {
         let Some(pos) = self.items.iter().position(|item| item.id == id) else {
             return Ok(false);
         };
-        self.items.remove(pos);
+        self.items_mut().remove(pos);
         self.save()?;
         Ok(true)
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
-        self.items.clear();
+        self.items_mut().clear();
         self.save()
     }
 
@@ -262,7 +403,7 @@ impl DownloadHistory {
         let mut by_format: BTreeMap<String, usize> = BTreeMap::new();
         let mut total_size = 0u64;
 
-        for item in &self.items {
+        for item in self.items.iter() {
             total_size = total_size.saturating_add(item.file_size);
             let fmt = item.format.to_ascii_lowercase();
             *by_format.entry(fmt).or_insert(0) += 1;
@@ -284,7 +425,7 @@ impl DownloadHistory {
     }
 
     pub fn export_json(&self) -> String {
-        serde_json::to_string_pretty(&self.items).unwrap_or_else(|_| "[]".to_string())
+        serde_json::to_string_pretty(self.items()).unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn export_csv(&self) -> String {
@@ -292,7 +433,7 @@ impl DownloadHistory {
             return "No history to export\n".to_string();
         }
         let mut out = String::from("Title,URL,Filename,Format,File Size (bytes),Download Date\n");
-        for item in &self.items {
+        for item in self.items.iter() {
             let size_str = item.file_size.to_string();
             let row = [
                 sanitize_csv_field(&item.title),
@@ -327,7 +468,10 @@ mod tests {
             format_iso_utc(1_700_000_000_123),
             "2023-11-14T22:13:20.123Z"
         );
-        assert_eq!(format_display_date("2023-11-14T22:13:20.123Z"), "2023-11-14");
+        assert_eq!(
+            format_display_date("2023-11-14T22:13:20.123Z"),
+            "2023-11-14"
+        );
         assert_eq!(format_duration_short(45.0), "45s");
         assert_eq!(format_duration_short(125.0), "2m 5s");
         assert_eq!(format_duration_short(3725.0), "1h 2m");
@@ -337,6 +481,7 @@ mod tests {
     fn enforces_max_cap_and_persists_electron_schema() {
         let path = temp_history_path("cap");
         let mut hist = DownloadHistory::load_from(&path);
+        hist.enable_background_saves(LogBuffer::new()).unwrap();
         for i in 0..805 {
             hist.add_download(HistoryItem {
                 id: format!("id-{i}"),
@@ -354,10 +499,64 @@ mod tests {
         assert_eq!(hist.items().len(), MAX_HISTORY_ITEMS);
         assert_eq!(hist.items()[0].id, "id-804");
 
+        hist.flush().unwrap();
         let reloaded = DownloadHistory::load_from(&path);
         assert_eq!(reloaded.items().len(), MAX_HISTORY_ITEMS);
         assert_eq!(reloaded.items()[0].title, "Video 804");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn unreadable_and_corrupt_history_are_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        std::fs::write(&path, b"not-json").unwrap();
+        let mut history = DownloadHistory::load_from(&path);
+        assert!(history.load_error().is_some());
+        history.enable_background_saves(LogBuffer::new()).unwrap();
+        assert!(history.add_download(HistoryItem::default()).is_err());
+        assert!(history.clear().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not-json");
+        let directory = DownloadHistory::load_from(dir.path());
+        assert!(directory.load_error().is_some());
+        assert!(directory.save().is_err());
+    }
+
+    #[test]
+    fn background_updates_preserve_order_and_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        std::fs::write(&path, r#"[{"id":"old","extraField":{"v":1}}]"#).unwrap();
+        let mut history = DownloadHistory::load_from(&path);
+        history.enable_background_saves(LogBuffer::new()).unwrap();
+        let added = history.add_download(HistoryItem::default()).unwrap();
+        history.remove_item(&added.id).unwrap();
+        history.flush().unwrap();
+        let loaded = DownloadHistory::load_from(&path);
+        assert_eq!(loaded.items(), history.items());
+        assert_eq!(loaded.items()[0].extra["extraField"]["v"], 1);
+
+        history.enable_background_saves(LogBuffer::new()).unwrap();
+        history.clear().unwrap();
+        history.add_download(HistoryItem::default()).unwrap();
+        history.flush().unwrap();
+        assert_eq!(DownloadHistory::load_from(&path).items(), history.items());
+        assert_eq!(history.items().len(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_background_write_surfaces_on_flush_and_in_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let logs = LogBuffer::new();
+        let mut history = DownloadHistory::load_from(&path);
+        history.enable_background_saves(logs.clone()).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        history.add_download(HistoryItem::default()).unwrap();
+        assert!(history.flush().is_err());
+        assert!(path.is_dir());
+        assert_eq!(logs.snapshot()[0].level, LogLevel::Error);
     }
 
     #[test]
