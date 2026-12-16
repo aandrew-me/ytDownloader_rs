@@ -120,8 +120,39 @@ pub fn format_logs_text(entries: &[LogEntry]) -> String {
         .join("\n")
 }
 
+
+/// Remove common sensitive material from diagnostic lines. We do not retain
+/// yt-dlp's raw argv, so this is a second layer for messages from subprocesses.
+fn redact_diagnostic(message: &str) -> String {
+    message.lines().map(|line| {
+        let lower = line.to_ascii_lowercase();
+        if [
+            "command-line config", "custom args", "authorization:", "proxy-authorization:",
+            "cookie:", "set-cookie:", "--add-header", "--add-headers", "--proxy",
+            "--cookies", "--password", "--video-password", "--username", "--netrc",
+        ].iter().any(|marker| lower.contains(marker)) {
+            return "[redacted diagnostic line]".to_string();
+        }
+        line.split_whitespace().map(|token| {
+            if token.contains("://") {
+                "[redacted URL]"
+            } else {
+                token
+            }
+        }).collect::<Vec<_>>().join(" ")
+    }).collect::<Vec<_>>().join("\n")
+}
+
+fn tool_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 pub fn build_issue_markdown(diag: &SystemDiagnostics, entries: &[LogEntry]) -> String {
-    let logs_text = format_logs_text(entries);
+    let public_entries = entries.iter().cloned().map(|mut entry| {
+        entry.message = redact_diagnostic(&entry.message).replace("```", "` ` `");
+        entry
+    }).collect::<Vec<_>>();
+    let logs_text = format_logs_text(&public_entries);
     let body_logs = if logs_text.is_empty() {
         "No logs recorded."
     } else {
@@ -132,9 +163,9 @@ pub fn build_issue_markdown(diag: &SystemDiagnostics, entries: &[LogEntry]) -> S
         "### Environment",
         &format!("- **ytDownloader Version:** v{}", diag.version),
         &format!("- **Platform / OS:** {}", diag.platform),
-        &format!("- **yt-dlp Path:** `{}`", diag.yt_dlp_path),
-        &format!("- **FFmpeg Path:** `{}`", diag.ffmpeg_path),
-        &format!("- **JS Runtime:** `{}`", diag.js_runtime_path),
+        &format!("- **yt-dlp:** `{}`", tool_name(&diag.yt_dlp_path)),
+        &format!("- **FFmpeg:** `{}`", tool_name(&diag.ffmpeg_path)),
+        &format!("- **JS Runtime:** `{}`", tool_name(&diag.js_runtime_path)),
         "",
         "### Description",
         "<!-- Please describe the issue and what you were trying to download or do -->",
@@ -144,6 +175,7 @@ pub fn build_issue_markdown(diag: &SystemDiagnostics, entries: &[LogEntry]) -> S
         "2. ",
         "",
         "### Logs",
+        "<!-- Review diagnostic text for private filenames or any remaining sensitive details before posting. -->",
         "```text",
         body_logs,
         "```",
@@ -156,9 +188,9 @@ pub fn build_github_issue_url(diag: &SystemDiagnostics, repo: &str) -> String {
         "### Environment",
         &format!("- **ytDownloader Version:** v{}", diag.version),
         &format!("- **Platform / OS:** {}", diag.platform),
-        &format!("- **yt-dlp Path:** `{}`", diag.yt_dlp_path),
-        &format!("- **FFmpeg Path:** `{}`", diag.ffmpeg_path),
-        &format!("- **JS Runtime:** `{}`", diag.js_runtime_path),
+        &format!("- **yt-dlp:** `{}`", tool_name(&diag.yt_dlp_path)),
+        &format!("- **FFmpeg:** `{}`", tool_name(&diag.ffmpeg_path)),
+        &format!("- **JS Runtime:** `{}`", tool_name(&diag.js_runtime_path)),
         "",
         "### Description",
         "<!-- Please describe the issue and what you were trying to download or do -->",
@@ -168,7 +200,7 @@ pub fn build_github_issue_url(diag: &SystemDiagnostics, repo: &str) -> String {
         "2. ",
         "",
         "### Relevant Logs",
-        "<!-- Full logs & diagnostics were copied to your clipboard. Paste them below (Ctrl+V / Cmd+V) -->",
+        "<!-- Diagnostic text was copied to your clipboard. Review it for private details before pasting. -->",
         "```text",
         "",
         "```",
@@ -214,4 +246,28 @@ mod tests {
         let url = build_github_issue_url(&diag, "aandrew-me/ytDownloader");
         assert!(url.starts_with("https://github.com/aandrew-me/ytDownloader/issues/new?"));
     }
+    #[test]
+    fn public_reports_omit_private_tools_paths_and_secrets() {
+        let diag = SystemDiagnostics {
+            version: "0.8.0".into(),
+            platform: "Windows".into(),
+            yt_dlp_path: r"C:\Users\PrivateUser\yt-dlp.exe".into(),
+            ffmpeg_path: "/home/private-user/bin/ffmpeg".into(),
+            js_runtime_path: "node:/home/private-user/bin/node".into(),
+        };
+        let logs = LogBuffer::new();
+        logs.push(LogLevel::Error, "yt-dlp", "ERROR: request failed: https://alice:secret@example.net/video?token=othersecret");
+        logs.push(LogLevel::Warn, "yt-dlp", "[debug] Command-line config: ['--add-headers', 'X-API-Key: hush']");
+        logs.push(LogLevel::Warn, "yt-dlp", "still useful");
+        let markdown = build_issue_markdown(&diag, &logs.snapshot());
+        let url = build_github_issue_url(&diag, "aandrew-me/ytDownloader_rs");
+        for secret in ["PrivateUser", "private-user", "secret", "hush", "X-API-Key", "example.net"] {
+            assert!(!markdown.contains(secret), "{secret}");
+            assert!(!url.contains(secret), "{secret}");
+        }
+        assert!(markdown.contains("request failed"));
+        assert!(markdown.contains("still useful"));
+        assert!(markdown.contains("yt-dlp.exe"));
+    }
+
 }

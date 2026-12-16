@@ -1,11 +1,9 @@
 //! yt-dlp URL validation, metadata fetching, download execution, and progress parsing.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
@@ -15,6 +13,9 @@ use crate::args::parse_custom_args;
 use crate::binaries::{BinaryPaths, safe_cwd};
 use crate::formats::VideoMetadata;
 use crate::logs::{LogBuffer, LogLevel};
+pub use crate::subprocess::CancelHandle;
+use crate::subprocess::{self, TrackedChild};
+use crate::subprocess_output::{self, DiagnosticTail};
 use crate::utils::{build_codec_filter, time_to_seconds};
 
 #[cfg(windows)]
@@ -107,12 +108,61 @@ pub(crate) fn new_command(program: &Path) -> Command {
     cmd
 }
 
-pub(crate) fn download_output_lines(pipe: impl Read) -> impl Iterator<Item = String> {
-    // ffmpeg and custom tools can still emit non-UTF-8 bytes. Keep draining the pipe.
-    BufReader::new(pipe)
-        .split(b'\n')
-        .map_while(Result::ok)
-        .map(|line| String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line)).into_owned())
+/// Normalize cancellation before spawning as well as after an interrupted child.
+pub(crate) fn process_error(cancel: &CancelHandle, error: io::Error) -> YtdlError {
+    if cancel.is_paused() {
+        YtdlError::Paused
+    } else if cancel.is_cancelled() {
+        YtdlError::Cancelled
+    } else {
+        error.into()
+    }
+}
+
+/// Keep stdout and stderr drained without letting a fast child fill memory. Drop
+/// the receiver before waiting so readers can leave their bounded send on cancel.
+pub(crate) fn stream_output(
+    child: &mut TrackedChild,
+    stderr_progress: bool,
+    mut on_line: impl FnMut(bool, &str) -> bool,
+) -> io::Result<(ExitStatus, String)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(bool, String)>(32);
+    let stdout = child.stdout.take().map(|stdout| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in subprocess_output::lines(stdout) {
+                if tx.send((false, line)).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let stderr = child.stderr.take().map(|stderr| {
+        let tx = stderr_progress.then(|| tx.clone());
+        std::thread::spawn(move || {
+            let mut tail = DiagnosticTail::default();
+            for line in subprocess_output::lines(stderr) {
+                tail.push(&line);
+                if let Some(tx) = &tx && tx.send((true, line)).is_err() {
+                    break;
+                }
+            }
+            tail.into_text()
+        })
+    });
+    drop(tx);
+    for (is_stderr, line) in &rx {
+        if !on_line(is_stderr, &line) {
+            break;
+        }
+    }
+    drop(rx);
+    let status = child.wait()?;
+    if let Some(worker) = stdout {
+        let _ = worker.join();
+    }
+    let stderr = stderr.and_then(|worker| worker.join().ok()).unwrap_or_default();
+    Ok((status, stderr))
 }
 
 /// Fetches video metadata synchronously via `yt-dlp -j --no-playlist`.
@@ -127,6 +177,17 @@ pub fn fetch_metadata_with_opts(
     proxy: Option<&str>,
     cookie_args: &[String],
     logs: Option<&LogBuffer>,
+) -> Result<VideoMetadata, YtdlError> {
+    fetch_metadata_with_cancel(binaries, url, proxy, cookie_args, logs, &CancelHandle::new())
+}
+
+pub fn fetch_metadata_with_cancel(
+    binaries: &BinaryPaths,
+    url: &str,
+    proxy: Option<&str>,
+    cookie_args: &[String],
+    logs: Option<&LogBuffer>,
+    cancel: &CancelHandle,
 ) -> Result<VideoMetadata, YtdlError> {
     let yt_dlp = binaries.yt_dlp.as_deref().ok_or(YtdlError::YtDlpNotFound)?;
     let safe_url = validate_url(url)?;
@@ -156,14 +217,18 @@ pub fn fetch_metadata_with_opts(
         log.push(
             LogLevel::Info,
             "yt-dlp",
-            format!("Spawned: {} {}", yt_dlp.display(), args.join(" ")),
+            "Fetching video metadata",
         );
     }
 
-    let output = new_command(yt_dlp)
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()?;
+    let output = subprocess::capture(
+        new_command(yt_dlp).args(&args).stdin(Stdio::null()),
+        cancel,
+    )
+    .map_err(|error| process_error(cancel, error))?;
+    if cancel.is_cancelled() {
+        return Err(YtdlError::Cancelled);
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -736,73 +801,6 @@ pub fn parse_ffmpeg_trim_line(line: &str, target_duration_secs: Option<f64>) -> 
     }
 }
 
-/// Handle allowing the UI to pause or cancel a running download process tree.
-#[derive(Debug, Clone, Default)]
-pub struct CancelHandle {
-    cancelled: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    pid: Arc<AtomicU32>,
-}
-
-impl CancelHandle {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        let pid = self.pid.load(Ordering::SeqCst);
-        if pid != 0 {
-            kill_process_tree(pid);
-        }
-    }
-
-    pub fn pause(&self) {
-        self.paused.store(true, Ordering::SeqCst);
-        let pid = self.pid.load(Ordering::SeqCst);
-        if pid != 0 {
-            kill_process_tree(pid);
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
-    }
-
-    pub(crate) fn set_pid(&self, pid: u32) {
-        self.pid.store(pid, Ordering::SeqCst);
-        if self.is_cancelled() || self.is_paused() {
-            kill_process_tree(pid);
-        }
-    }
-}
-
-/// Kills a process and its children (`taskkill /T /F` on Windows).
-pub fn kill_process_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/pid", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
 /// Runs a download synchronously, streaming parsed `ProgressEvent`s to `on_progress`.
 pub fn run_download(
     binaries: &BinaryPaths,
@@ -882,76 +880,38 @@ pub fn run_download_with_logs(
         log.push(
             LogLevel::Info,
             "yt-dlp",
-            format!("Download spawned: {} {}", yt_dlp.display(), prepared.args.join(" ")),
+            "Starting download (command arguments omitted)",
         );
     }
 
-    let mut child: Child = new_command(yt_dlp)
-        .args(&prepared.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| log_download_error(logs, err))?;
-
-    cancel.set_pid(child.id());
-
-    let (tx, rx) = std::sync::mpsc::channel::<(bool, String)>();
-    let stdout_handle = child.stdout.take().map(|out| {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || {
-            for line in download_output_lines(out) {
-                if tx_out.send((false, line)).is_err() {
-                    break;
-                }
-            }
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|err| {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            for line in download_output_lines(err) {
-                if !buf.is_empty() {
-                    buf.push('\n');
-                }
-                buf.push_str(&line);
-                if tx_err.send((true, line)).is_err() {
-                    break;
-                }
-            }
-            buf
-        })
-    });
-    drop(tx);
+    let mut child = cancel
+        .spawn(new_command(yt_dlp)
+            .args(&prepared.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()))
+        .map_err(|err| process_error(cancel, err))?;
 
     let is_trim = spec.range_cmd.is_some();
     let target_dur = spec.target_duration_secs;
     let mut detected_path: Option<String> = None;
 
-    for (is_err, line) in rx {
+    let result = stream_output(&mut child, is_trim, |is_err, line| {
         if cancel.is_cancelled() || cancel.is_paused() {
-            break;
+            return false;
         }
         if is_err {
-            if is_trim && let Some(ev) = parse_ffmpeg_trim_line(&line, target_dur) {
+            if let Some(ev) = parse_ffmpeg_trim_line(line, target_dur) {
                 on_progress(ev);
             }
-        } else if let Some(ev) = parse_ytdlp_line(&line) {
-            if let Some(ref p) = ev.detected_path {
-                detected_path = Some(p.clone());
+        } else if let Some(ev) = parse_ytdlp_line(line) {
+            if let Some(ref path) = ev.detected_path {
+                detected_path = Some(path.clone());
             }
             on_progress(ev);
         }
-    }
-
-    let status = child.wait().map_err(|err| log_download_error(logs, err))?;
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
-    let stderr_text = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+        true
+    });
 
     let printed_path = std::fs::read_to_string(&prepared.temp_path_file)
         .ok()
@@ -966,6 +926,7 @@ pub fn run_download_with_logs(
         return Err(YtdlError::Cancelled);
     }
 
+    let (status, stderr_text) = result.map_err(|err| log_download_error(logs, err))?;
     check_download_status(status, &stderr_text, logs)?;
 
     let final_str = printed_path
@@ -1053,7 +1014,7 @@ mod tests {
     fn download_output_continues_after_non_utf8_bytes() {
         let output = b"title: \xcf\xe5\r\nprogress\nlast line";
         assert_eq!(
-            download_output_lines(&output[..]).collect::<Vec<_>>(),
+            subprocess_output::lines(&output[..]).collect::<Vec<_>>(),
             ["title: ��", "progress", "last line"]
         );
     }

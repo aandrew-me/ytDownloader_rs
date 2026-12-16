@@ -1,13 +1,16 @@
 //! FFmpeg/FFprobe video compression engine and hardware encoder probing (`src/compressor.js` equivalent).
 
-use std::io::{BufRead, BufReader};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
+
+use serde::Deserialize;
 
 use crate::binaries::BinaryPaths;
 use crate::logs::{LogBuffer, LogLevel};
 use crate::utils::time_to_seconds;
-use crate::ytdlp::{CancelHandle, ProgressEvent, YtdlError, new_command};
+use crate::subprocess;
+use crate::ytdlp::{CancelHandle, ProgressEvent, YtdlError, new_command, process_error, stream_output};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HardwareEncoders {
@@ -218,61 +221,74 @@ pub fn probe_hardware_encoders(binaries: &BinaryPaths) -> HardwareEncoders {
     parse_available_encoders(&stdout)
 }
 
-/// Probes input media duration in seconds via `ffprobe`.
-pub fn probe_video_duration(binaries: &BinaryPaths, input_path: &Path) -> Option<f64> {
-    let ffprobe = binaries.ffprobe.as_deref()?;
-    let out = new_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(input_path)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|&d| d.is_finite() && d > 0.0)
+#[derive(Default, Deserialize)]
+struct MediaProbe {
+    #[serde(default)]
+    streams: Vec<VideoStreamProbe>,
+    format: Option<FormatProbe>,
 }
 
-/// Probes the primary video stream codec name via `ffprobe` (defaults to `"h264"`).
-pub fn probe_video_codec(binaries: &BinaryPaths, input_path: &Path) -> String {
-    let Some(ffprobe) = binaries.ffprobe.as_deref() else {
-        return "h264".to_string();
-    };
-    let Ok(out) = new_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(input_path)
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return "h264".to_string();
-    };
-    if out.status.success() {
-        let codec = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-        if !codec.is_empty() {
-            return codec;
-        }
+#[derive(Deserialize)]
+struct VideoStreamProbe {
+    codec_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FormatProbe {
+    duration: Option<String>,
+}
+
+impl MediaProbe {
+    fn duration(&self) -> Option<f64> {
+        self.format.as_ref()?.duration.as_deref()?.parse::<f64>().ok()
+            .filter(|&value| value.is_finite() && value > 0.0)
     }
-    "h264".to_string()
+
+    fn codec(&self) -> String {
+        self.streams.first().and_then(|stream| stream.codec_name.as_deref())
+            .filter(|codec| !codec.is_empty())
+            .unwrap_or("h264")
+            .to_ascii_lowercase()
+    }
+}
+
+fn probe_media(
+    binaries: &BinaryPaths,
+    input: &Path,
+    duration: bool,
+    codec: bool,
+    cancel: &CancelHandle,
+) -> Option<MediaProbe> {
+    let entries = match (duration, codec) {
+        (true, true) => "stream=codec_name:format=duration",
+        (true, false) => "format=duration",
+        (false, true) => "stream=codec_name",
+        (false, false) => return None,
+    };
+    let mut command = new_command(binaries.ffprobe.as_deref()?);
+    command.args(["-v", "error"]);
+    if codec {
+        command.args(["-select_streams", "v:0"]);
+    }
+    let output = subprocess::capture(
+        command.args(["-show_entries", entries, "-of", "json"])
+            .arg(input).stdin(Stdio::null()),
+        cancel,
+    ).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Probes input media duration in seconds via ffprobe.
+pub fn probe_video_duration(binaries: &BinaryPaths, input: &Path) -> Option<f64> {
+    probe_media(binaries, input, true, false, &CancelHandle::new())?.duration()
+}
+
+/// Probes the primary video stream codec, falling back to H.264.
+pub fn probe_video_codec(binaries: &BinaryPaths, input: &Path) -> String {
+    probe_media(binaries, input, false, true, &CancelHandle::new()).unwrap_or_default().codec()
 }
 
 fn nvenc_preset(speed: &str) -> &'static str {
@@ -312,7 +328,7 @@ pub fn build_ffmpeg_args(
 ) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".to_string(),
-        "-y".to_string(),
+        "-n".to_string(),
         "-stats".to_string(),
         "-i".to_string(),
         spec.input_path.to_string_lossy().into_owned(),
@@ -677,86 +693,48 @@ pub fn compress_file(
         spec.quality,
         CompressionQuality::TargetSizeMb(_) | CompressionQuality::TargetPercent(_)
     );
-    let mut duration_secs = if needs_duration {
-        probe_video_duration(binaries, &spec.input_path)
-    } else {
-        None
-    };
-
-    let resolved_encoder = if spec.encoder == "auto" {
-        let codec = probe_video_codec(binaries, &spec.input_path);
-        resolve_auto_encoder(&spec.encoder, &codec)
-    } else {
-        spec.encoder.clone()
-    };
-
-    let output_path = generate_output_path(spec);
-    if let Some(parent) = output_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    let args = build_ffmpeg_args(spec, &resolved_encoder, duration_secs, &output_path);
-
-    if let Some(log) = logs {
-        log.push(
-            LogLevel::Info,
-            "ffmpeg",
-            format!("Compress spawned: {} {}", ffmpeg.display(), args.join(" ")),
-        );
-    }
-
-    let mut child: Child = new_command(ffmpeg)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    cancel.set_pid(child.id());
-
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let stderr_handle = child.stderr.take().map(|err| {
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            let reader = BufReader::new(err);
-            // FFmpeg writes stats separated by '\r' on interactive progress updates.
-            for chunk in reader.split(b'\r').map_while(Result::ok) {
-                let text = String::from_utf8_lossy(&chunk);
-                for line in text.lines() {
-                    if !line.trim().is_empty() {
-                        if buf.len() > 30_000 {
-                            let drain_to = buf.len() - 15_000;
-                            buf.drain(..drain_to);
-                        }
-                        buf.push_str(line);
-                        buf.push('\n');
-                        if tx.send(line.to_string()).is_err() {
-                            return buf;
-                        }
-                    }
-                }
-            }
-            buf
-        })
-    });
-
-    for line in rx {
-        if cancel.is_cancelled() {
-            break;
-        }
-        if let Some(ev) = parse_ffmpeg_progress_line(&line, &mut duration_secs) {
-            on_progress(ev);
-        }
-    }
-
-    let status = child.wait()?;
-    let stderr_text = stderr_handle
-        .and_then(|h| h.join().ok())
+    let probe = probe_media(binaries, &spec.input_path, needs_duration, spec.encoder == "auto", cancel)
         .unwrap_or_default();
-
     if cancel.is_cancelled() {
         return Err(YtdlError::Cancelled);
     }
+    let mut duration_secs = probe.duration();
+    let resolved_encoder = resolve_auto_encoder(&spec.encoder, &probe.codec());
+
+    let output_path = generate_output_path(spec);
+    let parent = output_path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let parent = std::path::absolute(parent)?;
+    // Use a private staging directory on the destination volume. An interrupted
+    // conversion must not leave a partial result or replace an existing file.
+    let staging = tempfile::Builder::new().prefix(".yt-compress-").tempdir_in(parent)?;
+    let mut staged = staging.path().join("output");
+    if let Some(ext) = output_path.extension() {
+        staged.set_extension(ext);
+    }
+    let args = build_ffmpeg_args(spec, &resolved_encoder, duration_secs, &staged);
+
+    if let Some(log) = logs {
+        log.push(LogLevel::Info, "ffmpeg", "Starting compression");
+    }
+
+    let mut command = new_command(ffmpeg);
+    command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cancel.spawn(&mut command).map_err(|error| process_error(cancel, error))?;
+    let result = stream_output(&mut child, true, |_, line| {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        if let Some(event) = parse_ffmpeg_progress_line(line, &mut duration_secs) {
+            on_progress(event);
+        }
+        true
+    });
+    if cancel.is_cancelled() {
+        return Err(YtdlError::Cancelled);
+    }
+    let (status, stderr_text) = result?;
 
     if !status.success() {
         let msg = stderr_text.trim();
@@ -770,7 +748,42 @@ pub fn compress_file(
         }));
     }
 
-    Ok(output_path)
+    persist_compressed_output(tempfile::TempPath::try_from_path(staged)?, &output_path, cancel)
+}
+
+fn persist_compressed_output(
+    mut staged: tempfile::TempPath,
+    candidate: &Path,
+    cancel: &CancelHandle,
+) -> Result<PathBuf, YtdlError> {
+    for number in 1..=10_000 {
+        if cancel.is_cancelled() {
+            return Err(YtdlError::Cancelled);
+        }
+        let target = if number == 1 {
+            candidate.to_path_buf()
+        } else {
+            let mut filename = candidate.file_stem().unwrap_or_default().to_owned();
+            filename.push(format!(" ({number})"));
+            if let Some(extension) = candidate.extension() {
+                filename.push(".");
+                filename.push(extension);
+            }
+            candidate.with_file_name(filename)
+        };
+        match staged.persist_noclobber(&target) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                staged = error.path;
+            }
+            Err(error) => {
+                return Err(YtdlError::ProcessFailed(format!(
+                    "Could not save compressed output: {}", error.error
+                )));
+            }
+        }
+    }
+    Err(YtdlError::ProcessFailed("No unique filename available for compressed output".into()))
 }
 
 #[cfg(test)]
@@ -851,4 +864,68 @@ mod tests {
         assert_eq!(ev.percent, Some(25.0));
         assert_eq!(ev.speed.as_deref(), Some("2.5x"));
     }
+    #[test]
+    fn completed_outputs_never_replace_existing_files() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let candidate = folder.path().join("clip_compressed.mp4");
+        std::fs::write(&candidate, b"existing")?;
+        for (contents, name) in [(b"first", "clip_compressed (2).mp4"), (b"other", "clip_compressed (3).mp4")] {
+            let staged = tempfile::NamedTempFile::new_in(folder.path())?.into_temp_path();
+            std::fs::write(&staged, contents)?;
+            let output = persist_compressed_output(staged, &candidate, &CancelHandle::new())?;
+            assert_eq!(output, folder.path().join(name));
+            assert_eq!(std::fs::read(output)?, contents);
+        }
+        let cancelled = CancelHandle::new();
+        cancelled.cancel();
+        let staged = tempfile::NamedTempFile::new_in(folder.path())?.into_temp_path();
+        assert!(matches!(persist_compressed_output(staged, &candidate, &cancelled), Err(YtdlError::Cancelled)));
+        assert_eq!(std::fs::read(candidate)?, b"existing");
+        assert_eq!(folder.path().read_dir()?.count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg and ffprobe on PATH"]
+    fn ffmpeg_round_trip_preserves_two_same_stem_inputs_and_outputs() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let bins = BinaryPaths {
+            ffmpeg: Some(PathBuf::from("ffmpeg")),
+            ffprobe: Some(PathBuf::from("ffprobe")),
+            ..Default::default()
+        };
+        for (container, dimensions, expected) in [
+            ("mp4", "32x32", "clip_compressed.mp4"),
+            ("mkv", "64x64", "clip_compressed (2).mp4"),
+        ] {
+            let input_path = folder.path().join(format!("clip.{container}"));
+            let status = new_command(Path::new("ffmpeg"))
+                .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=size={dimensions}:rate=5"))
+                .args(["-t", "1", "-c:v", "libx264"])
+                .arg(&input_path)
+                .status()?;
+            assert!(status.success());
+            let spec = CompressionSpec {
+                input_size_bytes: std::fs::metadata(&input_path)?.len(),
+                input_path,
+                encoder: "auto".into(),
+                speed: "medium".into(),
+                quality: CompressionQuality::TargetSizeMb(1.0),
+                audio_format: "copy".into(),
+                extension: "mp4".into(),
+                custom_output_dir: None,
+                output_suffix: "_compressed".into(),
+            };
+            let output = compress_file(&bins, &spec, &CancelHandle::new(), None, |_| {})?;
+            assert_eq!(output, folder.path().join(expected));
+            // Exercise the combined codec/duration probe and read both outputs.
+            let probe = probe_media(&bins, &output, true, true, &CancelHandle::new()).expect("ffprobe output");
+            assert_eq!(probe.codec(), "h264");
+            assert!((probe.duration().expect("duration") - 1.0).abs() < 0.25);
+        }
+        assert_eq!(folder.path().read_dir()?.count(), 4);
+        Ok(())
+    }
+
 }
