@@ -70,6 +70,7 @@ pub struct HistoryView {
     filtered_items: Rc<Vec<HistoryItem>>,
     stats: HistoryStats,
     history_dirty: bool,
+    load_warning_shown: bool,
     toast: Option<(String, bool)>,
     _subs: Vec<Subscription>,
 }
@@ -243,6 +244,7 @@ impl HistoryView {
             filtered_items: Rc::default(),
             stats: HistoryStats::default(),
             history_dirty: true,
+            load_warning_shown: false,
             toast: None,
             _subs: vec![search_sub, format_sub, history_sub],
         }
@@ -254,6 +256,12 @@ impl HistoryView {
         }
         self.history_dirty = false;
         let history = &self.state.read(cx).history;
+        if !self.load_warning_shown
+            && let Some(err) = history.load_error()
+        {
+            self.toast = Some((err.to_owned(), true));
+            self.load_warning_shown = true;
+        }
         let search = self.search_input.read(cx).value();
         let format = self.format_select.read(cx).selected_value();
         let items = history.filter(&search, format.map_or("", String::as_str));

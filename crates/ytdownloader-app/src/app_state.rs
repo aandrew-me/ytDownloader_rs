@@ -170,6 +170,7 @@ pub struct AppState {
     binary_probe_epoch: u64,
     pub history: DownloadHistory,
     history_loaded: bool,
+    pending_history: Vec<HistoryItem>,
     pub proxy_policy: ProxyPolicy,
     pub ytdlp_download_progress: Option<f32>,
     pub ytdlp_update: YtDlpUpdateGate,
@@ -241,6 +242,7 @@ impl AppState {
             binary_probe_epoch: 0,
             history,
             history_loaded: false,
+            pending_history: Vec::new(),
             proxy_policy,
             ytdlp_download_progress: None,
             ytdlp_update: YtDlpUpdateGate::default(),
@@ -256,6 +258,39 @@ impl AppState {
         if !self.history_loaded {
             self.history = history;
             self.history_loaded = true;
+            if let Some(err) = self.history.load_error() {
+                self.logs.push(LogLevel::Error, "history", err);
+            } else if let Err(err) = self.history.enable_background_saves(self.logs.clone()) {
+                self.logs.push(
+                    LogLevel::Warn,
+                    "history",
+                    format!("Using synchronous history saves: {err}"),
+                );
+            }
+            self.replay_pending_history();
+        }
+    }
+
+    fn replay_pending_history(&mut self) {
+        for item in std::mem::take(&mut self.pending_history) {
+            self.record_history(item);
+        }
+    }
+
+    pub fn flush_history(&mut self) {
+        // An immediate quit may precede the startup load callback. In that case
+        // merge any early completions before shutdown rather than losing them.
+        if !self.history_loaded && !self.pending_history.is_empty() {
+            self.history.reload();
+            self.history_loaded = true;
+            self.replay_pending_history();
+        }
+        if let Err(err) = self.history.flush() {
+            self.logs.push(
+                LogLevel::Error,
+                "history",
+                format!("Failed to flush download history: {err}"),
+            );
         }
     }
 
@@ -276,6 +311,7 @@ impl AppState {
                 std::env::temp_dir().join("ytdl_app_test_history_nonexistent.json"),
             ),
             history_loaded: true,
+            pending_history: Vec::new(),
             proxy_policy: ProxyPolicy::Direct,
             ytdlp_download_progress: None,
             ytdlp_update: YtDlpUpdateGate::default(),
@@ -292,8 +328,8 @@ impl AppState {
             return;
         }
         if !self.history_loaded {
-            self.history.reload();
-            self.history_loaded = true;
+            self.pending_history.push(item);
+            return;
         }
         if let Err(err) = self.history.add_download(item) {
             self.logs.push(
@@ -511,11 +547,34 @@ mod tests {
             ..Default::default()
         });
         st.apply_loaded_history(loaded);
+        st.flush_history();
 
         let saved = DownloadHistory::load_from(&path);
         assert_eq!(st.history.items(), saved.items());
         let ids: Vec<_> = saved.items().iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["new", "old"]);
+    }
+
+    #[test]
+    fn quitting_before_the_history_load_callback_keeps_early_completions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download_history.json");
+        let mut st = AppState::new_for_test();
+        st.persist = true;
+        st.history = DownloadHistory::load_from(&path);
+        st.history_loaded = false;
+        std::fs::write(&path, r#"[{"id":"old"}]"#).unwrap();
+
+        for id in ["first", "second"] {
+            st.record_history(HistoryItem {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        st.flush_history();
+        let saved = DownloadHistory::load_from(&path);
+        let ids: Vec<_> = saved.items().iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["second", "first", "old"]);
     }
 
     #[test]
