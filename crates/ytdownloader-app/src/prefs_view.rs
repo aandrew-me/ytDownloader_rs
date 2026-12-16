@@ -4023,7 +4023,7 @@ mod tests {
             .unwrap();
         }
 
-        cx.update_window(window.into(), |_, window, cx| {
+        cx.update_window(window.into(), |_, window, _cx| {
             assert_eq!(starting_top - window.find("pref-zoom-select").bounds().top(), px(72.));
         })
         .unwrap();
