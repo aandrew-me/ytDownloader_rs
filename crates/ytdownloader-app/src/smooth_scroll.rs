@@ -335,6 +335,102 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
     }
 }
 
+
+/// Windows rows inside an existing page scrollbar. The spacers keep a single
+/// scroll surface for the controls, queue and footer, even on very large queues.
+#[derive(Clone, Default)]
+pub(crate) struct PageRows {
+    content_top: Rc<Cell<Option<Pixels>>>,
+}
+
+pub(crate) const PAGE_ROWS_THRESHOLD: usize = 24;
+
+pub(crate) struct PageRowWindow {
+    offsets: Vec<Pixels>,
+    pub(crate) range: std::ops::Range<usize>,
+}
+
+impl PageRowWindow {
+    pub(crate) fn before(&self) -> Pixels {
+        self.offsets[self.range.start]
+    }
+
+    pub(crate) fn after(&self) -> Pixels {
+        self.offsets[self.offsets.len() - 1] - self.offsets[self.range.end]
+    }
+}
+
+impl PageRows {
+    pub(crate) fn visible(
+        &self,
+        scroll: &AutoScroll,
+        heights: impl Iterator<Item = Pixels>,
+    ) -> PageRowWindow {
+        let handle = scroll.handle();
+        let top = -handle.offset().y - self.content_top.get().unwrap_or(px(0.));
+        let height = handle.bounds().size.height;
+        // Overscan one screen on either side to cover smooth scrolling,
+        // frame-to-frame layout changes and initial layout before measurement.
+        let overscan = height.max(px(520.));
+        page_row_window(heights, top - overscan, top + height + overscan)
+    }
+
+    pub(crate) fn prepaint(
+        &self,
+        scroll: &AutoScroll,
+        rows: PageRowWindow,
+        reveal: Option<usize>,
+    ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + use<> {
+        let scroll = scroll.clone();
+        let state = self.clone();
+        let old_scroll = scroll.handle().offset().y;
+        let old_height = scroll.handle().bounds().size.height;
+        move |children, window, _| {
+            let Some(spacer) = children.first() else { return };
+            let handle = scroll.handle();
+            let viewport = handle.bounds();
+            let content_top = spacer.top() - viewport.top() - handle.offset().y;
+            let previous = state.content_top.replace(Some(content_top));
+            if previous.is_none_or(|old| (old - content_top).as_f32().abs() > 0.5)
+                || old_scroll != handle.offset().y || old_height != viewport.size.height
+            {
+                window.request_animation_frame();
+            }
+            if let Some(index) = reveal {
+                let row = if rows.range.contains(&index) {
+                    children.get(index - rows.range.start + 1).copied()
+                } else {
+                    rows.offsets.get(index).zip(rows.offsets.get(index + 1))
+                        .map(|(top, bottom)| Bounds::new(
+                            gpui_kit::point(spacer.left(), spacer.top() + *top),
+                            gpui_kit::size(spacer.size.width, *bottom - *top),
+                        ))
+                };
+                if let Some(row) = row {
+                    scroll.reveal(viewport, row, window);
+                }
+            }
+        }
+    }
+}
+
+fn page_row_window(
+    heights: impl Iterator<Item = Pixels>,
+    min: Pixels,
+    max: Pixels,
+) -> PageRowWindow {
+    let offsets = std::iter::once(px(0.))
+        .chain(heights.scan(px(0.), |offset, height| {
+            *offset += height.max(px(0.));
+            Some(*offset)
+        }))
+        .collect::<Vec<_>>();
+    let count = offsets.len() - 1;
+    let start = offsets[1..].partition_point(|bottom| *bottom < min);
+    let end = offsets[..count].partition_point(|top| *top <= max).max(start);
+    PageRowWindow { offsets, range: start..end }
+}
+
 /// Reveal a nested row once its bounds include the scroll offset for this frame.
 pub fn reveal_child(
     scroll: &AutoScroll,
@@ -497,5 +593,24 @@ mod tests {
         let (snapped, done) = advance_scroll(-199.7, -500.0, 200.0, 1.0 / 60.0);
         assert!(!done);
         assert_eq!(snapped, -200.0);
+    }
+}
+
+#[cfg(test)]
+mod page_row_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_spacers_correct_with_variable_height_and_large_queues() {
+        let rows = page_row_window((0..1_000).map(|row| px(if row % 2 == 0 { 96. } else { 124. })),
+            px(50_000.), px(51_000.));
+        assert!(rows.range.start > 400);
+        assert!(rows.range.len() <= 11);
+        assert_eq!(rows.before() + rows.after()
+            + rows.offsets[rows.range.end] - rows.offsets[rows.range.start], px(110_000.));
+        let after = page_row_window([px(80.), px(64.)].into_iter(), px(300.), px(500.));
+        assert!(after.range.is_empty());
+        assert_eq!(after.before(), px(144.));
+        assert_eq!(after.after(), px(0.));
     }
 }

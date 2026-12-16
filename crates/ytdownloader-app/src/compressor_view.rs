@@ -32,6 +32,7 @@ use ytdownloader_core::ytdlp::{CancelHandle, YtdlError, reveal_in_file_manager};
 
 use crate::app_state::{AppState, h_flex_dir};
 use crate::progress_bar::ProgressBar;
+use crate::worker_progress::{ProgressThrottle, WORKER_CHANNEL_CAPACITY};
 use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, active_palette_or, hsla};
 
@@ -114,7 +115,7 @@ pub struct CompressorView {
     custom_output_dir: Option<PathBuf>,
 
     is_compressing: bool,
-    cancelled: bool,
+    run_epoch: u64,
     active_cancel: Option<CancelHandle>,
     jobs: Vec<CompressionJobRow>,
     scroll_handle: AutoScroll,
@@ -429,7 +430,7 @@ impl CompressorView {
             same_folder: true,
             custom_output_dir: None,
             is_compressing: false,
-            cancelled: false,
+            run_epoch: 0,
             active_cancel: None,
             jobs: Vec::new(),
             scroll_handle: AutoScroll::default(),
@@ -599,7 +600,8 @@ impl CompressorView {
             .collect();
         self.is_compressing = true;
         self.pending_job_reveal = None;
-        self.cancelled = false;
+        self.run_epoch = self.run_epoch.wrapping_add(1);
+        let epoch = self.run_epoch;
         self.error_message = None;
         self.show_error_details = false;
         cx.notify();
@@ -610,9 +612,8 @@ impl CompressorView {
 
         cx.spawn(async move |this, cx| {
             for (idx, spec) in specs.into_iter().enumerate() {
-                let cancelled = this.read_with(cx, |v, _| v.cancelled).unwrap_or(true);
-                if cancelled {
-                    break;
+                if !this.read_with(cx, |view, _| view.run_epoch == epoch).unwrap_or(false) {
+                    return;
                 }
 
                 let cancel = CancelHandle::new();
@@ -631,21 +632,27 @@ impl CompressorView {
                     Finished(Result<PathBuf, YtdlError>),
                 }
 
-                let (tx, rx) = async_channel::unbounded::<Msg>();
+                let (tx, rx) = async_channel::bounded::<Msg>(WORKER_CHANNEL_CAPACITY);
                 let bins_c = binaries.clone();
                 let logs_c = logs.clone();
                 std::thread::spawn(move || {
-                    let res = compress_file(&bins_c, &spec, &cancel, Some(&logs_c), |ev| {
-                        let _ = tx.send_blocking(Msg::Progress(ev));
+                    let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
+                    let mut throttle = ProgressThrottle::default();
+                    let res = compress_file(&bins_c, &spec, &cancel, Some(&logs_c), |event| {
+                        throttle.push(event, &send);
                     });
+                    throttle.flush(&send);
                     let _ = tx.send_blocking(Msg::Finished(res));
                 });
 
                 while let Ok(msg) = rx.recv().await {
                     let mut finished = false;
-                    let _ = this.update(cx, |view, cx| {
+                    let updated = this.update(cx, |view, cx| {
+                        if view.run_epoch != epoch {
+                            return false;
+                        }
                         let Some(job) = view.jobs.get_mut(idx) else {
-                            return;
+                            return false;
                         };
                         match msg {
                             Msg::Progress(ev) => {
@@ -696,7 +703,11 @@ impl CompressorView {
                             }
                         }
                         cx.notify();
+                        true
                     });
+                    if !matches!(updated, Ok(true)) {
+                        return;
+                    }
                     if finished {
                         break;
                     }
@@ -704,6 +715,9 @@ impl CompressorView {
             }
 
             let _ = this.update(cx, |view, cx| {
+                if view.run_epoch != epoch {
+                    return;
+                }
                 view.is_compressing = false;
                 view.active_cancel = None;
                 cx.notify();
@@ -713,7 +727,7 @@ impl CompressorView {
     }
 
     fn cancel_compression(&mut self, cx: &mut Context<Self>) {
-        self.cancelled = true;
+        self.run_epoch = self.run_epoch.wrapping_add(1);
         self.is_compressing = false;
         if let Some(cancel) = self.active_cancel.take() {
             cancel.cancel();

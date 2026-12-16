@@ -26,6 +26,7 @@ mod themes;
 mod thumbnail_cache;
 mod tray;
 mod updater;
+mod worker_progress;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod wayland;
 
@@ -62,6 +63,7 @@ use ytdownloader_core::binaries::{
 use ytdownloader_core::config::{acquire_single_instance_lock, user_data_dir};
 use ytdownloader_core::history::DownloadHistory;
 use ytdownloader_core::logs::LogLevel;
+use ytdownloader_core::ytdlp::CancelHandle;
 use compressor_view::CompressorView;
 use history_view::HistoryView;
 use home::{HomeEvent, HomeView};
@@ -151,6 +153,9 @@ impl MainShell {
                 this.switch_page(NavPage::Home, window, cx);
             });
             self.subscriptions.push(subscription);
+            self.subscriptions.push(cx.observe(&view, |this, _, cx| {
+                this.try_close_after_downloads(cx);
+            }));
             view
         })
     }
@@ -160,10 +165,43 @@ impl MainShell {
             let view = cx.new(|cx| PlaylistView::new(self.state.clone(), window, cx));
             let subscription = cx.observe_in(&view, window, |this, _, window, cx| {
                 this.sync_taskbar_progress(window, cx);
+                this.try_close_after_downloads(cx);
             });
             self.subscriptions.push(subscription);
             view
         })
+    }
+
+    fn compressor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<CompressorView> {
+        self.compressor_view.get_or_insert_with(|| {
+            let view = cx.new(|cx| CompressorView::new(self.state.clone(), window, cx));
+            self.subscriptions.push(cx.observe(&view, |this, _, cx| {
+                this.try_close_after_downloads(cx);
+            }));
+            view
+        })
+    }
+
+    fn has_active_work(&self, cx: &gpui_kit::App) -> bool {
+        let home = self.home.read(cx);
+        let state = self.state.read(cx);
+        home.has_active_downloads() || home.is_fetching_info()
+            || self.playlist_view.as_ref().is_some_and(|view| {
+                let playlist = view.read(cx);
+                playlist.has_active_downloads() || playlist.is_fetching_selective()
+            })
+            || self.compressor_view.as_ref()
+                .is_some_and(|view| view.read(cx).has_active_compression())
+            || self.search_view.as_ref().is_some_and(|view| view.read(cx).is_searching_now())
+            || state.ytdlp_update.is_running()
+            || state.ytdlp_download_progress.is_some()
+            || matches!(state.app_update, updater::Status::Downloading(..))
+    }
+
+    fn try_close_after_downloads(&self, cx: &gpui_kit::App) {
+        if self.home.read(cx).wants_close_after_downloads() && !self.has_active_work(cx) {
+            cx.quit();
+        }
     }
 
     fn preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<PrefsView> {
@@ -476,7 +514,10 @@ impl MainShell {
             this.switch_page(NavPage::Playlist, window, cx);
         });
 
-        let update_sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let update_sub = cx.observe(&state, |this, _, cx| {
+            this.try_close_after_downloads(cx);
+            cx.notify();
+        });
         let ytdlp_source_sub = cx.subscribe(
             &state,
             |this, _, ev: &AppStateEvent, cx| match ev {
@@ -489,6 +530,7 @@ impl MainShell {
         );
         let home_progress_sub = cx.observe_in(&home, window, |this, _, window, cx| {
             this.sync_taskbar_progress(window, cx);
+            this.try_close_after_downloads(cx);
         });
         home.update(cx, |h, cx| h.focus(window, cx));
 
@@ -617,13 +659,7 @@ impl MainShell {
             NavPage::Home => self.home.clone().into_any_element(),
             NavPage::Search => self.search(window, cx).clone().into_any_element(),
             NavPage::Playlist => self.playlist(window, cx).clone().into_any_element(),
-            NavPage::Compressor => self
-                .compressor_view
-                .get_or_insert_with(|| {
-                    cx.new(|cx| CompressorView::new(self.state.clone(), window, cx))
-                })
-                .clone()
-                .into_any_element(),
+            NavPage::Compressor => self.compressor(window, cx).clone().into_any_element(),
             NavPage::History => self
                 .history_view
                 .get_or_insert_with(|| {
@@ -1351,6 +1387,7 @@ fn open_main_window(
             shell
         });
 
+        let shell_on_close = shell.clone();
         window.on_window_should_close(cx, move |window, cx| {
             let wb = window.window_bounds();
             let maximized = matches!(wb, WindowBounds::Maximized(_)) || window.is_maximized();
@@ -1382,6 +1419,13 @@ fn open_main_window(
                     false
                 }
                 CloseBehavior::CloseKeepAlive => {
+                    if shell_on_close.read(cx).has_active_work(cx) {
+                        // Closing the Wayland surface would drop the job views.
+                        // Minimize while work is active so their receivers stay alive.
+                        rt_close.tray.borrow_mut().set_enabled(true, labels);
+                        window.minimize_window();
+                        return false;
+                    }
                     // Wayland cannot hide/unhide a `wl_surface` in-place; drop our window handle
                     // while `QuitMode::Explicit` keeps the process and D-Bus tray alive.
                     rt_close.tray.borrow_mut().set_enabled(true, labels);
@@ -1547,18 +1591,7 @@ fn install_app_update(runtime: &TrayAppRuntime, cx: &mut gpui_kit::App) {
     let Some(active) = active else {
         return;
     };
-    let shell = active.shell.read(cx);
-    if shell.home.read(cx).has_active_downloads()
-        || shell
-            .playlist_view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).has_active_downloads())
-        || shell
-            .compressor_view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).has_active_compression())
-        || runtime.state.read(cx).ytdlp_download_progress.is_some()
-    {
+    if active.shell.read(cx).has_active_work(cx) {
         let label = runtime
             .state
             .read(cx)
@@ -1790,11 +1823,15 @@ fn main() {
         }
 
         let rt_quit = runtime.clone();
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
             rt_quit.quitting.store(true, Ordering::Release);
+            let stop_children = cx.background_executor().spawn(async {
+                CancelHandle::cancel_all_for_exit();
+            });
+            rt_quit.state.update(cx, |st, _| st.flush_history());
             rt_quit.hotkey.borrow_mut().shutdown();
             rt_quit.tray.borrow_mut().shutdown();
-            async {}
+            stop_children
         })
         .detach();
 

@@ -44,7 +44,8 @@ use crate::assets::{AppIcon, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::paste_button;
 use crate::progress_bar::ProgressBar;
-use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
+use crate::worker_progress::{ProgressThrottle, WORKER_CHANNEL_CAPACITY};
+use crate::smooth_scroll::{AutoScroll, PAGE_ROWS_THRESHOLD, PageRows, SmoothScrollElement as _, reveal_child};
 use crate::themes::{
     ThemePalette, active_palette_or, frosted_surface_style, glass_style, hsla,
 };
@@ -177,6 +178,7 @@ pub struct PlaylistView {
     batch_completed_count: usize,
     batch_items: Vec<BatchItemCard>,
     page_scroll_handle: AutoScroll,
+    batch_page_rows: PageRows,
     pending_batch_reveal: bool,
 
     batch_video_quality: Entity<SelectState<Vec<SelectOpt>>>,
@@ -584,6 +586,7 @@ impl PlaylistView {
             batch_completed_count: 0,
             batch_items: Vec::new(),
             page_scroll_handle: AutoScroll::default(),
+            batch_page_rows: PageRows::default(),
             pending_batch_reveal: false,
             batch_video_quality,
             batch_video_type,
@@ -835,7 +838,7 @@ impl PlaylistView {
         let cancel = CancelHandle::new();
         self.batch_cancel = Some(cancel.clone());
         self.batch_is_downloading = true;
-        self.batch_download_epoch += 1;
+        self.batch_download_epoch = self.batch_download_epoch.wrapping_add(1);
         let epoch = self.batch_download_epoch;
         self.batch_show_options = false;
         self.batch_error = None;
@@ -854,7 +857,7 @@ impl PlaylistView {
             Finished(Result<(), YtdlError>),
         }
 
-        let (tx, rx) = async_channel::unbounded::<BatchMsg>();
+        let (tx, rx) = async_channel::bounded::<BatchMsg>(WORKER_CHANNEL_CAPACITY);
         let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
             wait_for_ytdlp_update(&state_entity, cx).await;
@@ -874,9 +877,19 @@ impl PlaylistView {
                 return;
             }
             std::thread::spawn(move || {
-                let res = run_batch_playlist(&binaries, &spec, &cancel, Some(&logs), |ev| {
-                    let _ = tx.send_blocking(BatchMsg::Event(ev));
+                let send = |event| { let _ = tx.send_blocking(BatchMsg::Event(event)); };
+                let send_progress = |progress| send(PlaylistBatchEvent::Progress(progress));
+                let mut throttle = ProgressThrottle::default();
+                let res = run_batch_playlist(&binaries, &spec, &cancel, Some(&logs), |event| {
+                    match event {
+                        PlaylistBatchEvent::Progress(progress) => throttle.push(progress, &send_progress),
+                        other => {
+                            throttle.flush(&send_progress);
+                            send(other);
+                        }
+                    }
                 });
+                throttle.flush(&send_progress);
                 let _ = tx.send_blocking(BatchMsg::Finished(res));
             });
             while let Ok(msg) = rx.recv().await {
@@ -1002,10 +1015,14 @@ impl PlaylistView {
     }
 
     fn stop_batch_download(&mut self, cx: &mut Context<Self>) {
+        self.batch_download_epoch = self.batch_download_epoch.wrapping_add(1);
         if let Some(cancel) = self.batch_cancel.take() {
             cancel.cancel();
         }
         self.batch_is_downloading = false;
+        if let Some(current) = self.batch_items.last_mut() && !current.completed {
+            current.status_text = "Cancelled".into();
+        }
         cx.notify();
     }
 
@@ -1257,17 +1274,22 @@ impl PlaylistView {
 
                 enum ItemMsg {
                     Prog(ytdownloader_core::ytdlp::ProgressEvent),
-                    Done(Result<PathBuf, YtdlError>),
+                    Done(Result<(PathBuf, u64), YtdlError>),
                 }
 
-                let (tx, rx) = async_channel::unbounded::<ItemMsg>();
+                let (tx, rx) = async_channel::bounded::<ItemMsg>(WORKER_CHANNEL_CAPACITY);
                 let bins_c = binaries.clone();
                 let logs_c = logs.clone();
                 std::thread::spawn(move || {
-                    let res =
-                        run_download_with_logs(&bins_c, &spec, &cancel, Some(&logs_c), |ev| {
-                            let _ = tx.send_blocking(ItemMsg::Prog(ev));
-                        });
+                    let send = |event| { let _ = tx.send_blocking(ItemMsg::Prog(event)); };
+                    let mut throttle = ProgressThrottle::default();
+                    let res = run_download_with_logs(&bins_c, &spec, &cancel, Some(&logs_c), |event| {
+                        throttle.push(event, &send);
+                    }).map(|path| {
+                        let size = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+                        (path, size)
+                    });
+                    throttle.flush(&send);
                     let _ = tx.send_blocking(ItemMsg::Done(res));
                 });
 
@@ -1300,15 +1322,13 @@ impl PlaylistView {
                                 view.selective_current_percent = 0.0;
                                 view.selective_active_cancel = None;
                                 match res {
-                                    Ok(path) => {
+                                    Ok((path, file_size)) => {
                                         any_succeeded = true;
                                         target.percent = 100.0;
                                         target.status_text = "Completed".into();
                                         target.completed = true;
                                         view.selective_completed_count += 1;
 
-                                        let file_size =
-                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                                         let filename = path
                                             .file_name()
                                             .and_then(|n| n.to_str())
@@ -1566,7 +1586,7 @@ impl PlaylistView {
             })
             .when(
                 self.batch_is_downloading || !self.batch_items.is_empty(),
-                |col| col.child(self.render_batch_progress(colors, reveal, cx)),
+                |col| col.child(self.render_batch_progress(colors, reveal, window, cx)),
             )
     }
 
@@ -2371,6 +2391,7 @@ impl PlaylistView {
         &self,
         colors: PaletteColors,
         reveal: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tr = &self.state.read(cx).translations;
@@ -2439,30 +2460,41 @@ impl PlaylistView {
                 overall_label,
                 colors,
             ))
-            .child(self.render_batch_item_list(reveal, colors, cx))
+            .child(self.render_batch_item_list(reveal, colors, window, cx))
     }
 
     fn render_batch_item_list(
         &self,
         reveal: bool,
         colors: PaletteColors,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        v_flex()
-            .w_full()
-            .gap_2()
-            .when_some(
-                self.batch_items.len().checked_sub(1).filter(|_| reveal),
-                |list, index| {
+        let count = self.batch_items.len();
+        let reveal = count.checked_sub(1).filter(|_| reveal);
+        let list = v_flex().w_full().flex_shrink_0();
+        if count <= PAGE_ROWS_THRESHOLD {
+            return list.gap_2()
+                .when_some(reveal, |list, index| {
                     list.on_children_prepainted(reveal_child(&self.page_scroll_handle, index))
-                },
-            )
-            .children(
-                self.batch_items
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, item)| self.render_batch_item_row(idx, item, colors, cx)),
-            )
+                })
+                .children(self.batch_items.iter().enumerate().map(|(index, item)| {
+                    self.render_batch_item_row(index, item, colors, cx)
+                }));
+        }
+        let gap = rems(0.5).to_pixels(window.rem_size());
+        // The largest child is the 76px thumbnail plus card padding and border.
+        let item_height = px(78.) + rems(1.5).to_pixels(window.rem_size());
+        let row_height = |index: usize| item_height + if index + 1 < count { gap } else { px(0.) };
+        let rows = self.batch_page_rows.visible(&self.page_scroll_handle,
+            (0..count).map(row_height));
+        list.child(div().flex_shrink_0().h(rows.before()))
+            .children(rows.range.clone().map(|index| {
+                div().flex_shrink_0().h(row_height(index))
+                    .child(self.render_batch_item_row(index, &self.batch_items[index], colors, cx))
+            }))
+            .child(div().flex_shrink_0().h(rows.after()))
+            .on_children_prepainted(self.batch_page_rows.prepaint(&self.page_scroll_handle, rows, reveal))
     }
 
     fn render_batch_item_row(

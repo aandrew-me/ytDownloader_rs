@@ -41,7 +41,7 @@ use ytdownloader_core::logs::LogLevel;
 use ytdownloader_core::utils::{format_time, time_to_seconds};
 use ytdownloader_core::ytdlp::{
     CancelHandle, DownloadMode, DownloadSpec, YtdlError, build_download_args,
-    extract_urls_from_text, fetch_metadata_with_opts, format_ytdlp_command, reveal_in_file_manager,
+    extract_urls_from_text, fetch_metadata_with_cancel, fetch_metadata_with_opts, format_ytdlp_command, reveal_in_file_manager,
     run_download_with_logs,
 };
 
@@ -50,7 +50,8 @@ use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
 use crate::paste_button;
 use crate::progress_bar::ProgressBar;
-use crate::smooth_scroll::{AutoScroll, SmoothScrollElement as _, reveal_child};
+use crate::worker_progress::{ProgressThrottle, WORKER_CHANNEL_CAPACITY};
+use crate::smooth_scroll::{AutoScroll, PAGE_ROWS_THRESHOLD, PageRows, SmoothScrollElement as _, reveal_child};
 use crate::themes::{ThemePalette, active_palette_or, frosted_surface_style, glass_style, hsla};
 
 #[derive(Clone)]
@@ -532,6 +533,14 @@ struct DownloadListLayout {
     row_gap: Pixels,
 }
 
+fn download_row_remaining(entry: &DownloadEntry, now: Instant) -> f32 {
+    entry.exit_started_at.map_or(1., |started_at| {
+        let elapsed = now.saturating_duration_since(started_at).as_secs_f32();
+        let t = (elapsed / DOWNLOAD_EXIT.as_secs_f32()).min(1.);
+        1. - t * t * (3. - 2. * t)
+    })
+}
+
 fn download_channel(meta: &VideoMetadata) -> Option<String> {
     [meta.channel.as_ref(), meta.uploader.as_ref()]
         .into_iter()
@@ -629,12 +638,15 @@ pub struct HomeView {
     download_subs_alongside: bool,
     compatible_mode: bool,
     close_on_finish: bool,
+    close_after_success: bool,
 
     // Batch & download queue state
     is_batch_running: bool,
-    batch_cancelled: bool,
+    batch_epoch: u64,
+    batch_metadata_cancel: Option<CancelHandle>,
     downloads: Vec<DownloadEntry>,
     scroll_handle: AutoScroll,
+    download_page_rows: PageRows,
     pending_download_reveal: Option<u64>,
     download_details: Option<DownloadDetails>,
     details_focus: FocusHandle,
@@ -683,6 +695,14 @@ impl HomeView {
         self.process_queue(cx);
         cx.notify();
     }
+    pub(crate) fn wants_close_after_downloads(&self) -> bool {
+        self.close_on_finish && self.close_after_success
+    }
+
+    fn batch_is_current(&self, epoch: u64) -> bool {
+        self.is_batch_running && self.batch_epoch == epoch
+    }
+
     pub fn has_active_downloads(&self) -> bool {
         self.is_batch_running
             || self.downloads.iter().any(|entry| {
@@ -874,10 +894,13 @@ impl HomeView {
             download_subs_alongside: false,
             compatible_mode: false,
             close_on_finish: false,
+            close_after_success: false,
             is_batch_running: false,
-            batch_cancelled: false,
+            batch_epoch: 0,
+            batch_metadata_cancel: None,
             downloads: Vec::new(),
             scroll_handle: AutoScroll::default(),
+            download_page_rows: PageRows::default(),
             pending_download_reveal: None,
             download_details: None,
             details_focus: cx.focus_handle(),
@@ -1634,7 +1657,10 @@ impl HomeView {
         }
 
         self.is_batch_running = true;
-        self.batch_cancelled = false;
+        self.batch_epoch = self.batch_epoch.wrapping_add(1);
+        let epoch = self.batch_epoch;
+        let batch_cancel = CancelHandle::new();
+        self.batch_metadata_cancel = Some(batch_cancel.clone());
         cx.notify();
 
         let quality = self
@@ -1663,32 +1689,30 @@ impl HomeView {
 
         cx.spawn(async move |this, cx| {
             for url in urls {
-                let cancelled = this.read_with(cx, |v, _| v.batch_cancelled).unwrap_or(true);
-                if cancelled {
-                    break;
+                if !this.read_with(cx, |view, _| view.batch_is_current(epoch)).unwrap_or(false) {
+                    return;
                 }
 
                 wait_for_ytdlp_update(&state_entity, cx).await;
-                if this
-                    .read_with(cx, |v, _| v.batch_cancelled)
-                    .unwrap_or(true)
-                {
-                    break;
+                if !this.read_with(cx, |view, _| view.batch_is_current(epoch)).unwrap_or(false) {
+                    return;
                 }
                 let bins_c = binaries.clone();
                 let url_c = url.clone();
                 let proxy_c = proxy.clone();
                 let cookies_c = cookie_args.clone();
                 let logs_c = logs.clone();
+                let cancel_c = batch_cancel.clone();
                 let meta_res = cx
                     .background_executor()
                     .spawn(async move {
-                        fetch_metadata_with_opts(
+                        fetch_metadata_with_cancel(
                             &bins_c,
                             &url_c,
                             proxy_c.as_deref(),
                             &cookies_c,
                             Some(&logs_c),
+                            &cancel_c,
                         )
                     })
                     .await;
@@ -1708,7 +1732,7 @@ impl HomeView {
                 };
 
                 let _ = this.update(cx, |view, cx| {
-                    if view.batch_cancelled {
+                    if !view.batch_is_current(epoch) {
                         return;
                     }
                     let mode = DownloadMode::AutoPreset {
@@ -1732,13 +1756,14 @@ impl HomeView {
 
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| {
-                    let was_cancelled = view.batch_cancelled;
-                    view.is_batch_running = false;
-                    if !was_cancelled {
-                        view.batch_input.update(cx, |ta, cx| {
-                            ta.set_value("", window, cx);
-                        });
+                    if !view.batch_is_current(epoch) {
+                        return;
                     }
+                    view.is_batch_running = false;
+                    view.batch_metadata_cancel = None;
+                    view.batch_input.update(cx, |ta, cx| {
+                        ta.set_value("", window, cx);
+                    });
                     cx.notify();
                 });
             });
@@ -1747,8 +1772,11 @@ impl HomeView {
     }
 
     fn stop_batch_downloads(&mut self, cx: &mut Context<Self>) {
-        self.batch_cancelled = true;
+        self.batch_epoch = self.batch_epoch.wrapping_add(1);
         self.is_batch_running = false;
+        if let Some(cancel) = self.batch_metadata_cancel.take() {
+            cancel.cancel();
+        }
         for d in &self.downloads {
             if d.is_batch && d.status == DownloadStatus::Running {
                 d.cancel.cancel();
@@ -1952,14 +1980,20 @@ impl HomeView {
 
         enum Msg {
             Progress(ytdownloader_core::ytdlp::ProgressEvent),
-            Finished(Result<PathBuf, YtdlError>),
+            Finished(Result<(PathBuf, u64), YtdlError>),
         }
 
-        let (tx, rx) = async_channel::unbounded::<Msg>();
+        let (tx, rx) = async_channel::bounded::<Msg>(WORKER_CHANNEL_CAPACITY);
         std::thread::spawn(move || {
-            let res = run_download_with_logs(&binaries, &spec, &cancel, Some(&logs), |ev| {
-                let _ = tx.send_blocking(Msg::Progress(ev));
+            let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
+            let mut throttle = ProgressThrottle::default();
+            let res = run_download_with_logs(&binaries, &spec, &cancel, Some(&logs), |event| {
+                throttle.push(event, &send);
+            }).map(|path| {
+                let size = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+                (path, size)
             });
+            throttle.flush(&send);
             let _ = tx.send_blocking(Msg::Finished(res));
         });
 
@@ -1993,11 +2027,10 @@ impl HomeView {
                                 done = true;
                                 entry.speed_text.clear();
                                 match res {
-                                    Ok(path) => {
+                                    Ok((path, file_size)) => {
+                                        view.close_after_success |= view.close_on_finish;
                                         entry.percent = 100.0;
                                         entry.status_text = "Completed".into();
-                                        let file_size =
-                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                                         let filename = path
                                             .file_name()
                                             .and_then(|n| n.to_str())
@@ -2051,21 +2084,6 @@ impl HomeView {
                                     }
                                 }
                                 view.process_queue(cx);
-                                if view.close_on_finish
-                                    && !view.downloads.iter().any(|d| {
-                                        d.exit_started_at.is_none()
-                                            && matches!(
-                                                d.status,
-                                                DownloadStatus::Running | DownloadStatus::Queued
-                                            )
-                                    })
-                                    && view.downloads.iter().any(|d| {
-                                        d.exit_started_at.is_none()
-                                            && matches!(d.status, DownloadStatus::Completed(_))
-                                    })
-                                {
-                                    cx.quit();
-                                }
                             }
                         }
                         cx.notify();
@@ -3594,6 +3612,9 @@ impl HomeView {
                     .checked(self.close_on_finish)
                     .on_click(cx.listener(|this, val: &bool, _, cx| {
                         this.close_on_finish = *val;
+                        if !*val {
+                            this.close_after_success = false;
+                        }
                         cx.notify();
                     })),
             );
@@ -4023,9 +4044,6 @@ impl HomeView {
             .max_w(px(960.))
             .mx_auto()
             .px_6()
-            .when_some(reveal, |list, index| {
-                list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
-            })
             .when(show_empty_state, |list| {
                 // Equal spacers center the hint while the bar animates.
                 // The top spacer absorbs the negative margin when space
@@ -4037,10 +4055,33 @@ impl HomeView {
                     .child(div().flex_1())
             })
             .when(!self.downloads.is_empty(), |list| {
-                let rows = self.downloads.iter().enumerate().map(|(index, entry)| {
-                    self.render_download_row(entry, index, layout, palette, window, cx)
-                });
-                list.children(rows).when(layout.has_clearable, |list| {
+                let list = if self.downloads.len() > PAGE_ROWS_THRESHOLD {
+                    let rows = self.download_page_rows.visible(&self.scroll_handle,
+                        self.downloads.iter().enumerate().map(|(index, entry)| {
+                            let estimated_height = if entry.height.get() > px(0.) {
+                                entry.height.get()
+                            } else {
+                                px(106.) + window.rem_size() * 2.
+                            };
+                            (estimated_height + self.download_row_gap(index, layout))
+                                * download_row_remaining(entry, layout.now)
+                        }));
+                    let range = rows.range.clone();
+                    list.child(div().flex_shrink_0().h(rows.before()))
+                        .children(range.map(|index| {
+                            self.render_download_row(&self.downloads[index], index, layout, palette, window, cx)
+                        }))
+                        .child(div().flex_shrink_0().h(rows.after()))
+                        .on_children_prepainted(self.download_page_rows.prepaint(&self.scroll_handle, rows, reveal))
+                } else {
+                    list.when_some(reveal, |list, index| {
+                        list.on_children_prepainted(reveal_child(&self.scroll_handle, index))
+                    })
+                    .children(self.downloads.iter().enumerate().map(|(index, entry)| {
+                        self.render_download_row(entry, index, layout, palette, window, cx)
+                    }))
+                };
+                list.when(layout.has_clearable, |list| {
                     list.child(self.render_clear_downloads(palette, window, cx))
                 })
             })
@@ -4086,6 +4127,14 @@ impl HomeView {
             )))
     }
 
+    fn download_row_gap(&self, index: usize, layout: DownloadListLayout) -> Pixels {
+        if index + 1 < self.downloads.len() || layout.has_clearable {
+            layout.row_gap
+        } else {
+            px(0.)
+        }
+    }
+
     fn render_download_row(
         &self,
         entry: &DownloadEntry,
@@ -4095,19 +4144,13 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let gap = if index + 1 < self.downloads.len() || layout.has_clearable {
-            layout.row_gap
-        } else {
-            px(0.)
-        };
+        let gap = self.download_row_gap(index, layout);
         let card = self.render_download_card(entry, palette, window, cx);
         let row = v_flex().w_full().flex_shrink_0();
 
         match entry.exit_started_at {
-            Some(started_at) => {
-                let elapsed = (layout.now - started_at).as_secs_f32() / DOWNLOAD_EXIT.as_secs_f32();
-                let t = elapsed.min(1.);
-                let remaining = 1. - t * t * (3. - 2. * t);
+            Some(_) => {
+                let remaining = download_row_remaining(entry, layout.now);
                 row.h(entry.height.get() * remaining)
                     .mb(gap * remaining)
                     .overflow_hidden()
@@ -4115,10 +4158,14 @@ impl HomeView {
             }
             None => {
                 let height = entry.height.clone();
+                let windowed = self.downloads.len() > PAGE_ROWS_THRESHOLD;
                 row.mb(gap)
-                    .on_children_prepainted(move |bounds, _, _| {
+                    .on_children_prepainted(move |bounds, window, _| {
                         if let Some(card) = bounds.first() {
-                            height.set(card.size.height);
+                            let old = height.replace(card.size.height);
+                            if windowed && (old - card.size.height).as_f32().abs() > 0.5 {
+                                window.request_animation_frame();
+                            }
                         }
                     })
                     .child(card)
