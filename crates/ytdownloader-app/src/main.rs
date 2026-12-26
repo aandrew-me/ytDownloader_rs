@@ -19,8 +19,11 @@ mod playlist_view;
 mod prefs_view;
 mod progress_bar;
 mod search_view;
+mod select_choice;
 mod sidebar;
 mod smooth_scroll;
+mod subscriptions;
+mod subscriptions_view;
 mod taskbar_progress;
 mod themes;
 mod thumbnail_cache;
@@ -108,6 +111,7 @@ enum NavPage {
     Home,
     Search,
     Playlist,
+    Subscriptions,
     Compressor,
     History,
     Preferences,
@@ -124,6 +128,7 @@ struct MainShell {
     playlist_view: Option<Entity<PlaylistView>>,
     compressor_view: Option<Entity<CompressorView>>,
     history_view: Option<Entity<HistoryView>>,
+    subscriptions_view: Option<Entity<subscriptions_view::SubscriptionsView>>,
     logs_view: Option<Entity<LogsView>>,
     prefs_view: Option<Entity<PrefsView>>,
     about_view: Option<Entity<AboutView>>,
@@ -194,6 +199,7 @@ impl MainShell {
                 .is_some_and(|view| view.read(cx).has_active_compression())
             || self.search_view.as_ref().is_some_and(|view| view.read(cx).is_searching_now())
             || state.ytdlp_update.is_running()
+            || state.feeds.busy()
             || state.ytdlp_download_progress.is_some()
             || matches!(state.app_update, updater::Status::Downloading(..))
     }
@@ -334,7 +340,7 @@ impl MainShell {
 
     fn try_start_ytdlp_auto_update(&self, cx: &mut Context<Self>) -> bool {
         let st = self.state.read(cx);
-        if st.probing_binaries || st.ytdlp_update.is_running() {
+        if st.probing_binaries || st.ytdlp_update.is_running() || st.feeds.busy() {
             return false;
         }
         let Some(ytdlp_path) = st.binaries.yt_dlp.clone() else {
@@ -543,6 +549,7 @@ impl MainShell {
             playlist_view: None,
             compressor_view: None,
             history_view: None,
+            subscriptions_view: None,
             logs_view: None,
             prefs_view: None,
             about_view: None,
@@ -558,7 +565,7 @@ impl MainShell {
 /// Translated strings and navigation entries shared by the shell chrome and startup overlays.
 struct ShellLabels {
     theme_header: String,
-    primary_nav: [(String, AppIcon, NavPage); 5],
+    primary_nav: [(String, AppIcon, NavPage); 6],
     utility_nav: [(String, AppIcon, NavPage); 3],
     app_update: Option<String>,
     downloading_title: String,
@@ -605,6 +612,11 @@ impl ShellLabels {
                     tr.t("downloadPlaylistButton").to_string(),
                     AppIcon::NavPlaylist,
                     NavPage::Playlist,
+                ),
+                (
+                    tr.t("subscriptions").to_string(),
+                    AppIcon::NavSubscriptions,
+                    NavPage::Subscriptions,
                 ),
                 (
                     tr.t("compressor").to_string(),
@@ -659,6 +671,13 @@ impl MainShell {
             NavPage::Home => self.home.clone().into_any_element(),
             NavPage::Search => self.search(window, cx).clone().into_any_element(),
             NavPage::Playlist => self.playlist(window, cx).clone().into_any_element(),
+            NavPage::Subscriptions => self
+                .subscriptions_view
+                .get_or_insert_with(|| {
+                    cx.new(|cx| subscriptions_view::SubscriptionsView::new(self.state.clone(), window, cx))
+                })
+                .clone()
+                .into_any_element(),
             NavPage::Compressor => self.compressor(window, cx).clone().into_any_element(),
             NavPage::History => self
                 .history_view
@@ -1760,6 +1779,7 @@ fn main() {
             let history = history_task.await;
             state_for_history.update(cx, |st, cx| {
                 st.apply_loaded_history(history);
+                subscriptions::start(st, cx);
                 cx.notify();
             });
         })
@@ -1825,8 +1845,12 @@ fn main() {
         let rt_quit = runtime.clone();
         cx.on_app_quit(move |cx| {
             rt_quit.quitting.store(true, Ordering::Release);
-            let stop_children = cx.background_executor().spawn(async {
+            let coordinator = rt_quit.state.update(cx, |st, _| st.feeds.stop());
+            let stop_children = cx.background_executor().spawn(async move {
                 CancelHandle::cancel_all_for_exit();
+                if let Some(thread) = coordinator {
+                    let _ = thread.join();
+                }
             });
             rt_quit.state.update(cx, |st, _| st.flush_history());
             rt_quit.hotkey.borrow_mut().shutdown();
@@ -2020,6 +2044,76 @@ mod ui_tests {
             assert_eq!(measure(window, cx), standard);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn subscriptions_page_opens_form_and_confirms_removal(cx: &mut TestAppContext) {
+        use ytdownloader_core::subscriptions::{Settings, Snapshot, Status};
+        let (window, shell) = open_shell(cx);
+        let expanded = cx.update_window(window.into(), |_, window, cx| {
+            let state = shell.read(cx).state.clone();
+            cx.set_reduce_motion(false);
+            state.update(cx, |st, _| st.feeds.loaded = true);
+            shell.update(cx, |shell, cx| shell.switch_page(NavPage::Subscriptions, window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let form = window.find("subscription-form").bounds();
+            let save = window.find("save-sub").bounds();
+            assert!(form.size.height > px(300.) && save.bottom() <= form.bottom());
+            let height = window.find("first-sub").bounds().top();
+            window.click("new-sub", cx);
+            window.render_frame(cx);
+            height
+        }).unwrap();
+        let mut positions = Vec::new();
+        for _ in 0..24 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                positions.push(window.find("first-sub").bounds().top());
+            }).unwrap();
+        }
+        let collapsed = positions[23];
+        assert!(expanded - collapsed > px(300.), "{positions:?}");
+        assert!(positions.iter().any(|&y| y > collapsed && y < expanded));
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = shell.read(cx).state.clone();
+            state.update(cx, |st, cx| {
+                st.feeds.rows.push(Snapshot {
+                    id: "channel".into(),
+                    url: "https://www.youtube.com/@example".into(),
+                    title: "Channel".into(),
+                    settings: Settings {
+                        directory: st.download_dir().display().to_string(),
+                        name: "Test channel".into(),
+                        interval_minutes: 60,
+                        download_options: Default::default(),
+                    },
+                    first_check_includes_older: Some(true),
+                    enabled: false,
+                    last_checked_at: None,
+                    pending_count: 2,
+                    status: Status::Idle,
+                    missing: Some(Arc::new(vec![])),
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("resume-channel").is_some());
+            window.click("resume-channel", cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.click("cancel", cx);
+            window.render_frame(cx);
+            assert!(!state.read(cx).feeds.rows[0].enabled);
+            window.click("remove-channel", cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.click("cancel", cx);
+            assert_eq!(state.read(cx).feeds.rows.len(), 1);
+        }).unwrap();
     }
 
     #[gpui_kit::test]
@@ -2264,6 +2358,7 @@ mod ui_tests {
         cx.update_window(window.into(), |_, window, cx| {
             let initial = shell.read(cx);
             assert!(initial.search_view.is_none());
+            assert!(initial.subscriptions_view.is_none());
             assert!(initial.playlist_view.is_none());
             assert!(initial.logs_view.is_none());
             assert!(initial.about_view.is_none());
@@ -2274,6 +2369,7 @@ mod ui_tests {
             for page in [
                 NavPage::Search,
                 NavPage::Playlist,
+                NavPage::Subscriptions,
                 NavPage::Logs,
                 NavPage::About,
                 NavPage::Preferences,
@@ -2284,6 +2380,7 @@ mod ui_tests {
                 window.render_frame(cx);
             }
             let opened = shell.read(cx);
+            assert!(opened.subscriptions_view.is_some());
             let search_id = opened.search_view.as_ref().unwrap().entity_id();
             let playlist_id = opened.playlist_view.as_ref().unwrap().entity_id();
             assert!(opened.logs_view.is_some());

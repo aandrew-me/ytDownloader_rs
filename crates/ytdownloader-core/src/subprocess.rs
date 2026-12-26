@@ -214,38 +214,201 @@ impl Drop for TrackedChild {
     }
 }
 
+#[cfg(unix)]
+use std::os::fd::AsRawFd as PipeHandle;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle as PipeHandle;
+
+#[cfg(unix)]
+fn readable(pipe: &impl PipeHandle) -> io::Result<bool> {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: fd is live for this call and poll receives one initialized descriptor.
+    match unsafe { libc::poll(&mut fd, 1, 0) } {
+        -1 => Err(io::Error::last_os_error()),
+        n => Ok(n > 0),
+    }
+}
+
+#[cfg(windows)]
+fn readable(pipe: &impl PipeHandle) -> io::Result<bool> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let mut available = 0;
+    // SAFETY: the owned pipe stays open, and only the byte count is requested.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::BrokenPipe {
+            return Err(err);
+        }
+        // Read the closed pipe normally so ChildStdout/ChildStderr report EOF.
+        return Ok(true);
+    }
+    Ok(available > 0)
+}
+
+// A descendant may inherit either pipe. After reaping the parent, drain buffered
+// data without waiting for that descendant or signalling the now unowned PID.
+struct CapturePipe<'a, P> {
+    pipe: P,
+    cancel: &'a CancelHandle,
+    exited: &'a OnceLock<std::time::Instant>,
+}
+
+impl<P: Read + PipeHandle> Read for CapturePipe<'_, P> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.cancel.is_cancelled() || self.cancel.is_paused() {
+                return Err(io::Error::other("process cancelled"));
+            }
+            let exited = self.exited.get();
+            if exited.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "pipe drain timed out",
+                ));
+            }
+            if readable(&self.pipe)? {
+                return self.pipe.read(buf);
+            }
+            if exited.is_some() {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// Captures metadata output while draining stderr independently and retaining
 /// only a bounded diagnostic tail. Playlist JSON needs a larger stdout budget.
 pub(crate) fn capture(command: &mut Command, cancel: &CancelHandle) -> io::Result<Output> {
-    const MAX_METADATA_BYTES: u64 = 128 * 1024 * 1024;
+    capture_with_limit(command, cancel, 128)
+}
+
+fn capture_with_limit(
+    command: &mut Command,
+    cancel: &CancelHandle,
+    limit_mib: u64,
+) -> io::Result<Output> {
+    let limit = limit_mib * 1024 * 1024;
     let mut child = cancel.spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
-    let stderr = child.stderr.take().map(|stderr| {
-        std::thread::spawn(move || {
+    let exited = OnceLock::new();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing stderr"))?;
+    std::thread::scope(|scope| {
+        let stderr = scope.spawn(|| {
             let mut tail = DiagnosticTail::default();
-            for line in subprocess_output::lines(stderr) {
+            let reader = CapturePipe {
+                pipe: stderr,
+                cancel,
+                exited: &exited,
+            };
+            for line in subprocess_output::lines(reader) {
                 tail.push(&line);
             }
             tail.into_text().into_bytes()
+        });
+        let stdout = scope.spawn(|| {
+            let reader = CapturePipe {
+                pipe: stdout,
+                cancel,
+                exited: &exited,
+            };
+            let mut bytes = Vec::new();
+            let error = match reader.take(limit + 1).read_to_end(&mut bytes) {
+                Ok(len) if len as u64 <= limit => return Ok(bytes),
+                Ok(_) => io::Error::other(format!(
+                    "yt-dlp metadata exceeded the {limit_mib} MiB limit"
+                )),
+                Err(error) => error,
+            };
+            // Keep the original error distinct from user cancellation.
+            if !cancel.is_cancelled() && !cancel.is_paused() {
+                signal_child(&cancel.0);
+            }
+            Err(error)
+        });
+        let status = child.wait();
+        exited.get_or_init(std::time::Instant::now);
+        Ok(Output {
+            status: status?,
+            stdout: stdout
+                .join()
+                .map_err(|_| io::Error::other("stdout reader failed"))??,
+            stderr: stderr
+                .join()
+                .map_err(|_| io::Error::other("stderr reader failed"))?,
         })
-    });
-    let mut stdout = Vec::new();
-    if let Some(pipe) = child.stdout.take() {
-        pipe.take(MAX_METADATA_BYTES + 1).read_to_end(&mut stdout)?;
-    }
-    if stdout.len() as u64 > MAX_METADATA_BYTES {
-        return Err(io::Error::other(
-            "yt-dlp metadata exceeded the 128 MiB limit",
-        ));
-    }
-    let status = child.wait()?;
-    let stderr = stderr
-        .and_then(|worker| worker.join().ok())
-        .unwrap_or_default();
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
     })
+}
+
+#[test]
+fn metadata_limit_preserves_error_and_handle() -> io::Result<()> {
+    let cancel = CancelHandle::new();
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("--list");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let error = capture_with_limit(&mut command, &cancel, 0).expect_err("metadata limit");
+    assert!(!cancel.is_cancelled());
+    assert!(matches!(crate::ytdlp::process_error(&cancel, error),
+        crate::ytdlp::YtdlError::Spawn(e) if e.to_string().contains("metadata exceeded")));
+    assert!(capture(&mut command, &cancel)?.status.success());
+    cancel.cancel();
+    let error = capture(&mut command, &cancel).expect_err("cancelled");
+    assert!(matches!(
+        crate::ytdlp::process_error(&cancel, error),
+        crate::ytdlp::YtdlError::Cancelled
+    ));
+    Ok(())
+}
+
+#[test]
+fn capture_finishes_when_descendant_keeps_pipes_open() -> io::Result<()> {
+    #[cfg(unix)]
+    let mut command = {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5 & echo done; echo diagnostic >&2"]);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("cmd.exe");
+        cmd.creation_flags(0x0800_0000).args([
+            "/d",
+            "/c",
+            "start /b ping -n 6 127.0.0.1 >nul & echo done& echo diagnostic 1>&2",
+        ]);
+        cmd
+    };
+    let cancel = CancelHandle::new();
+    let start = std::time::Instant::now();
+    let output = capture(&mut command, &cancel)?;
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "done");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic"));
+    assert!(lock(&cancel.0.child).is_none());
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

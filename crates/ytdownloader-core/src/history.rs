@@ -141,7 +141,7 @@ pub fn format_duration_short(seconds: f64) -> String {
     }
 }
 
-fn current_epoch_millis() -> u64 {
+pub(crate) fn current_epoch_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -180,18 +180,32 @@ fn write_history(path: &Path, items: &[HistoryItem]) -> io::Result<()> {
 
 type Snapshot = Arc<Vec<HistoryItem>>;
 
+#[derive(Default)]
+struct PendingWrite {
+    items: Option<Snapshot>,
+    confirmations: Vec<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for PendingWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingWrite")
+            .field("confirmations", &self.confirmations.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A single replaceable pending snapshot, never a queue of whole histories.
 /// The writer releases the lock before touching the filesystem.
 #[derive(Debug)]
 struct HistoryWriter {
-    pending: Arc<Mutex<Option<Snapshot>>>,
+    pending: Arc<Mutex<PendingWrite>>,
     wake: SyncSender<()>,
     worker: JoinHandle<io::Result<()>>,
 }
 
 impl HistoryWriter {
     fn start(path: PathBuf, logs: LogBuffer) -> io::Result<Self> {
-        let pending: Arc<Mutex<Option<Snapshot>>> = Arc::default();
+        let pending: Arc<Mutex<PendingWrite>> = Arc::default();
         let latest = pending.clone();
         let (wake, rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
@@ -207,15 +221,28 @@ impl HistoryWriter {
                             break;
                         }
                     }
-                    let next = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(items) = next {
-                        result = write_history(&path, &items);
-                        if let Err(err) = &result {
-                            logs.push(
-                                LogLevel::Error,
-                                "history",
-                                format!("Failed to save history: {err}"),
-                            );
+                    let (items, mut confirmations) = {
+                        let mut pending = latest.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(items) = pending.items.take() else {
+                            continue;
+                        };
+                        (items, std::mem::take(&mut pending.confirmations))
+                    };
+                    result = write_history(&path, &items);
+                    if let Err(err) = &result {
+                        logs.push(
+                            LogLevel::Error,
+                            "history",
+                            format!("Failed to save history: {err}"),
+                        );
+                        latest
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .confirmations
+                            .append(&mut confirmations);
+                    } else {
+                        for confirm in confirmations {
+                            confirm();
                         }
                     }
                 }
@@ -228,8 +255,11 @@ impl HistoryWriter {
         })
     }
 
-    fn queue(&self, items: &Snapshot) -> io::Result<()> {
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(items.clone());
+    fn queue(&self, items: &Snapshot, confirm: Option<Box<dyn FnOnce() + Send>>) -> io::Result<()> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.items = Some(items.clone());
+        pending.confirmations.extend(confirm);
+        drop(pending);
         match self.wake.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => Err(io::Error::other("history writer stopped")),
@@ -322,7 +352,7 @@ impl DownloadHistory {
             return Err(io::Error::other(err.clone()));
         }
         match &self.writer {
-            Some(writer) => writer.queue(&self.items),
+            Some(writer) => writer.queue(&self.items, None),
             None => write_history(&self.path, &self.items),
         }
     }
@@ -335,6 +365,7 @@ impl DownloadHistory {
                 .pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
+                .items
                 .take();
         }
         Arc::make_mut(&mut self.items)
@@ -344,7 +375,36 @@ impl DownloadHistory {
         &self.items
     }
 
-    pub fn add_download(&mut self, mut item: HistoryItem) -> io::Result<HistoryItem> {
+    /// Share a consistent view with background folder scans without copying every entry.
+    pub fn snapshot(&self) -> Arc<Vec<HistoryItem>> {
+        self.items.clone()
+    }
+
+    /// Acknowledge a replayable item only after its snapshot reaches disk.
+    pub fn add_confirmed(
+        &mut self,
+        item: HistoryItem,
+        confirm: impl FnOnce() + Send + 'static,
+    ) -> io::Result<()> {
+        if item.id.is_empty() || !self.items.iter().any(|old| old.id == item.id) {
+            self.insert_download(item);
+        }
+        if let Some(writer) = &self.writer {
+            writer.queue(&self.items, Some(Box::new(confirm)))
+        } else {
+            self.save()?;
+            confirm();
+            Ok(())
+        }
+    }
+
+    pub fn add_download(&mut self, item: HistoryItem) -> io::Result<HistoryItem> {
+        let item = self.insert_download(item);
+        self.save()?;
+        Ok(item)
+    }
+
+    fn insert_download(&mut self, mut item: HistoryItem) -> HistoryItem {
         let now = current_epoch_millis();
         if item.timestamp == 0 {
             item.timestamp = now;
@@ -365,8 +425,7 @@ impl DownloadHistory {
         let items = self.items_mut();
         items.insert(0, item.clone());
         items.truncate(MAX_HISTORY_ITEMS);
-        self.save()?;
-        Ok(item)
+        item
     }
 
     pub fn filter(&self, search_term: &str, format: &str) -> Vec<&HistoryItem> {
