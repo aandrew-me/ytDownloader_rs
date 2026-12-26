@@ -158,6 +158,7 @@ pub enum AppStateEvent {
 impl EventEmitter<AppStateEvent> for AppState {}
 
 pub struct AppState {
+    pub feeds: crate::subscriptions::Feeds,
     pub config: AppConfig,
     pub binaries: BinaryPaths,
     pub translations: Translations,
@@ -230,6 +231,7 @@ impl AppState {
         log_binary_paths(&logs, &binaries);
 
         Self {
+            feeds: Default::default(),
             config,
             binaries,
             translations,
@@ -297,6 +299,7 @@ impl AppState {
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         Self {
+            feeds: Default::default(),
             config: AppConfig::default(),
             binaries: BinaryPaths::default(),
             translations: Translations::load("en"),

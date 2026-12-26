@@ -40,6 +40,7 @@ use ytdownloader_core::config::{
 use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, resolve_locale_code};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
+use crate::select_choice::{ChoiceItem, choice, make_select};
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{
     AVAILABLE_THEMES, apply_zoom, frosted_surface_style, material_style, transition_theme,
@@ -176,30 +177,6 @@ struct CookieBlockEntry {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-struct ChoiceItem {
-    title: SharedString,
-    value: String,
-}
-
-impl SelectItem for ChoiceItem {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut gpui_kit::App) -> impl IntoElement {
-        div()
-            .child(self.title())
-            .child(crate::app_state::select_option_cursor())
-    }
-}
-
-#[derive(Clone)]
 struct LocaleChoice(&'static LocaleEntry);
 
 impl SelectItem for LocaleChoice {
@@ -294,13 +271,6 @@ impl SelectDelegate for LocaleChoices {
     }
 }
 
-fn choice(value: &str, label: &str) -> ChoiceItem {
-    ChoiceItem {
-        title: SharedString::from(label.to_string()),
-        value: value.to_string(),
-    }
-}
-
 fn zoom_items() -> Vec<ChoiceItem> {
     vec![
         choice("0.75", "75%"),
@@ -353,19 +323,6 @@ fn quality_items(tr: &Translations) -> Vec<ChoiceItem> {
         choice("240", "240p"),
         choice("144", "144p"),
     ]
-}
-
-fn make_select(
-    items: Vec<ChoiceItem>,
-    selected_value: &str,
-    window: &mut Window,
-    cx: &mut Context<PrefsView>,
-) -> Entity<SelectState<Vec<ChoiceItem>>> {
-    let idx = items
-        .iter()
-        .position(|i| i.value == selected_value)
-        .map(|i| IndexPath::default().row(i));
-    cx.new(|cx| SelectState::new(items, idx, window, cx))
 }
 
 fn selected_proxy_choice(cfg: &AppConfig) -> String {
@@ -1369,6 +1326,7 @@ impl PrefsView {
         if self.updating_ytdlp
             || self.picking_ytdlp
             || state.probing_binaries
+            || state.feeds.busy()
             || state.config.normalized_ytdlp_source() != "bundled"
             || std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_some()
         {
@@ -1423,6 +1381,7 @@ impl PrefsView {
         if self.updating_ytdlp
             || self.picking_ytdlp
             || st.probing_binaries
+            || st.feeds.busy()
             || st.ytdlp_update.is_running()
         {
             return;
@@ -3089,8 +3048,10 @@ impl PrefsView {
                 cx,
             ));
         let st = self.state.read(cx);
-        let update_disabled =
-            self.picking_ytdlp || st.probing_binaries || st.ytdlp_update.is_running();
+        let update_disabled = self.picking_ytdlp
+            || st.probing_binaries
+            || st.ytdlp_update.is_running()
+            || st.feeds.busy();
         if cfg.normalized_ytdlp_source() == "bundled"
             && std::env::var_os("YTDOWNLOADER_YTDLP_PATH").is_none()
         {

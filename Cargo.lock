@@ -9172,6 +9172,8 @@ version = "0.8.0"
 dependencies = [
  "fastcdc",
  "libc",
+ "percent-encoding",
+ "regex",
  "reqwest 0.13.5",
  "semver",
  "serde",
@@ -9181,7 +9183,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "uuid",
  "windows-registry",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

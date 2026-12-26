@@ -10,12 +10,21 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 - **Searchable format selection** with video quality, codec, and audio format preferences.
 - **Batch and playlist downloads** - paste multiple links, download a playlist range, or select individual playlist items.
 - **In-app YouTube search** to find videos without opening a browser.
+- **Subscriptions** to automatically download new uploads from channels, playlists, and other collections while the app is running.
 - **Time ranges, chapter downloads, and subtitles**, including downloading subtitles separately.
 - **Download controls** to pause, resume, or cancel downloads, with configurable simultaneous downloads and fragment concurrency.
 - **Batch media compression** with quality presets or a target file size, plus automatic detection of supported hardware encoders.
 - **Flexible download settings** with custom filenames, thumbnail embedding, and additional yt-dlp arguments.
 - **System or custom proxies**, browser cookies, and Netscape cookie imports.
 - **No ads or trackers.**
+
+### Subscriptions
+
+Open **Subscriptions**, paste a collection URL, and choose a destination folder. By default, the first check records existing videos and later checks download new uploads. Choose **Download older videos and subscribe** to include the backlog, or use **Scan for missing videos** to pick specific items.
+
+Each subscription has its own check interval and download settings. **Manual after first check** runs one automatic check, which can queue older videos if selected. Later checks require **Check now**. Pausing stops scheduled checks. Videos explicitly queued while paused can still download and retry after a restart.
+
+**Back up** saves subscription settings and tracking data to JSON. **Import** skips matching source and folder pairs and adds subscriptions paused. Check the destination folders before resuming. Resume asks you to confirm whether the first check includes older videos. New-only subscriptions start tracking from their first successful check after import.
 
 ## Screenshots
 
@@ -72,7 +81,7 @@ JavaScript parity tests also run against the original project's `src/utils.js` w
 
 ### Project layout
 
-- `crates/ytdownloader-core` — download orchestration, media formats, playlists, compression, configuration, history, and translations.
+- `crates/ytdownloader-core` — download orchestration, media formats, playlists, subscriptions, compression, configuration, history, and translations.
 - `crates/ytdownloader-app` — GPUI desktop interface, assets, themes, and OS integration.
 
 ## Packaging

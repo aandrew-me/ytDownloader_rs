@@ -1,0 +1,262 @@
+--- a/html/index.html
++++ b/html/index.html
+@@ -1207,9 +1207,6 @@
+                                         </div>
+                                     </form>
+                                     <p id="subsAddError" class="subs-inline-error" role="alert" hidden></p>
+-                                    <ul class="subs-add-hints">
+-                                        <li data-translate="subscriptionsIntervalHint">Each subscription is checked on its own schedule while the app is running. Choose Manual only to check only when you click Check now.</li>
+-                                    </ul>
+                                 </div>
+                             </div>
+                         </div>
+--- a/assets/css/index.css
++++ b/assets/css/index.css
+@@ -7938,17 +7938,6 @@
+ 	background: color-mix(in srgb, currentColor 8%, transparent);
+ }
+ 
+-.subs-add-hints {
+-	display: flex;
+-	flex-direction: column;
+-	gap: 4px;
+-	margin: 12px 0 0;
+-	padding-inline-start: 18px;
+-	font-size: 0.79rem;
+-	line-height: 1.5;
+-	opacity: 0.72;
+-}
+-
+ .subs-list-section,
+ .subs-list {
+ 	display: flex;
+--- a/translations/ar-SA.json
++++ b/translations/ar-SA.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "كل 12 ساعة",
+ 	"interval1440": "كل يوم",
+ 	"interval10080": "كل أسبوع",
+-	"subscriptionsIntervalHint": "بعد الفحص الأول، ينتظر الوضع «يدوي فقط» النقر على «التحقق الآن».",
+ 	"backupSubscriptions": "نسخ احتياطي",
+ 	"importSubscriptions": "استيراد",
+ 	"subscriptionsBackupExported": "تم حفظ النسخة الاحتياطية للاشتراكات.",
+--- a/translations/bn-BD.json
++++ b/translations/bn-BD.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "প্রতি 12 ঘণ্টায়",
+ 	"interval1440": "প্রতিদিন",
+ 	"interval10080": "প্রতি সপ্তাহে",
+-	"subscriptionsIntervalHint": "প্রথম পরীক্ষার পরে, শুধু ম্যানুয়াল অপশনটি 'এখনই পরীক্ষা করুন'-এ ক্লিক করার জন্য অপেক্ষা করে।",
+ 	"backupSubscriptions": "ব্যাকআপ",
+ 	"importSubscriptions": "আমদানি",
+ 	"subscriptionsBackupExported": "সাবস্ক্রিপশন ব্যাকআপ সংরক্ষিত হয়েছে।",
+--- a/translations/de-DE.json
++++ b/translations/de-DE.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Alle 12 Stunden",
+ 	"interval1440": "Täglich",
+ 	"interval10080": "Wöchentlich",
+-	"subscriptionsIntervalHint": "Nach der ersten Prüfung wartet „Nur manuell“ darauf, dass Sie auf „Jetzt prüfen“ klicken.",
+ 	"backupSubscriptions": "Sichern",
+ 	"importSubscriptions": "Importieren",
+ 	"subscriptionsBackupExported": "Abonnement-Backup gespeichert.",
+--- a/translations/el-GR.json
++++ b/translations/el-GR.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Κάθε 12 ώρες",
+ 	"interval1440": "Κάθε μέρα",
+ 	"interval10080": "Κάθε εβδομάδα",
+-	"subscriptionsIntervalHint": "Μετά τον πρώτο έλεγχο, η επιλογή «Μόνο χειροκίνητα» περιμένει να πατήσετε «Έλεγχος τώρα».",
+ 	"backupSubscriptions": "Δημιουργία αντιγράφου",
+ 	"importSubscriptions": "Εισαγωγή",
+ 	"subscriptionsBackupExported": "Το αντίγραφο ασφαλείας των συνδρομών αποθηκεύτηκε.",
+--- a/translations/en.json
++++ b/translations/en.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Every 12 hours",
+ 	"interval1440": "Every day",
+ 	"interval10080": "Every week",
+-	"subscriptionsIntervalHint": "After the first check, Manual only waits for you to click Check now.",
+ 	"backupSubscriptions": "Back up",
+ 	"importSubscriptions": "Import",
+ 	"subscriptionsBackupExported": "Subscription backup saved.",
+--- a/translations/es-ES.json
++++ b/translations/es-ES.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Cada 12 horas",
+ 	"interval1440": "Cada día",
+ 	"interval10080": "Cada semana",
+-	"subscriptionsIntervalHint": "Tras la primera comprobación, «Solo manual» espera a que haga clic en «Comprobar ahora».",
+ 	"backupSubscriptions": "Hacer copia",
+ 	"importSubscriptions": "Importar",
+ 	"subscriptionsBackupExported": "Copia de seguridad de suscripciones guardada.",
+--- a/translations/eu-ES.json
++++ b/translations/eu-ES.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "12 orduro",
+ 	"interval1440": "Egunero",
+ 	"interval10080": "Astero",
+-	"subscriptionsIntervalHint": "Lehen egiaztapenaren ondoren, «Eskuzkoa soilik» aukerak «Egiaztatu orain» sakatzea zain egongo da.",
+ 	"backupSubscriptions": "Segurtasun-kopia",
+ 	"importSubscriptions": "Inportatu",
+ 	"subscriptionsBackupExported": "Harpidetzen segurtasun-kopia gordeta.",
+--- a/translations/fa-IR.json
++++ b/translations/fa-IR.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "هر 12 ساعت",
+ 	"interval1440": "هر روز",
+ 	"interval10080": "هر هفته",
+-	"subscriptionsIntervalHint": "پس از نخستین بررسی، حالت «فقط دستی» منتظر می‌ماند تا روی «بررسی اکنون» کلیک کنید.",
+ 	"backupSubscriptions": "پشتیبان‌گیری",
+ 	"importSubscriptions": "درون‌ریزی",
+ 	"subscriptionsBackupExported": "پشتیبان اشتراک‌ها ذخیره شد.",
+--- a/translations/fi-FI.json
++++ b/translations/fi-FI.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "12 tunnin välein",
+ 	"interval1440": "Joka päivä",
+ 	"interval10080": "Joka viikko",
+-	"subscriptionsIntervalHint": "Ensimmäisen tarkistuksen jälkeen ”Vain manuaalinen” odottaa, että napsautat ”Tarkista nyt”.",
+ 	"backupSubscriptions": "Varmuuskopioi",
+ 	"importSubscriptions": "Tuo",
+ 	"subscriptionsBackupExported": "Tilausten varmuuskopio tallennettu.",
+--- a/translations/fr-FR.json
++++ b/translations/fr-FR.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Toutes les 12 heures",
+ 	"interval1440": "Tous les jours",
+ 	"interval10080": "Toutes les semaines",
+-	"subscriptionsIntervalHint": "Après la première vérification, « Manuel uniquement » attend que vous cliquiez sur « Vérifier maintenant ».",
+ 	"backupSubscriptions": "Sauvegarder",
+ 	"importSubscriptions": "Importer",
+ 	"subscriptionsBackupExported": "Sauvegarde des abonnements enregistrée.",
+--- a/translations/hi-IN.json
++++ b/translations/hi-IN.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "हर 12 घंटे",
+ 	"interval1440": "हर दिन",
+ 	"interval10080": "हर सप्ताह",
+-	"subscriptionsIntervalHint": "पहली जाँच के बाद, 'केवल मैन्युअल' आपके 'अभी जाँचें' पर क्लिक करने का इंतज़ार करता है।",
+ 	"backupSubscriptions": "बैकअप",
+ 	"importSubscriptions": "आयात",
+ 	"subscriptionsBackupExported": "सब्सक्रिप्शन बैकअप सहेजा गया।",
+--- a/translations/hu-HU.json
++++ b/translations/hu-HU.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "12 óránként",
+ 	"interval1440": "Naponta",
+ 	"interval10080": "Hetente",
+-	"subscriptionsIntervalHint": "Az első ellenőrzés után a „Csak manuális” opció arra vár, hogy az „Ellenőrzés most” gombra kattintson.",
+ 	"backupSubscriptions": "Biztonsági mentés",
+ 	"importSubscriptions": "Importálás",
+ 	"subscriptionsBackupExported": "A feliratkozások biztonsági mentése elmentve.",
+--- a/translations/it-IT.json
++++ b/translations/it-IT.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Ogni 12 ore",
+ 	"interval1440": "Ogni giorno",
+ 	"interval10080": "Ogni settimana",
+-	"subscriptionsIntervalHint": "Dopo il primo controllo, l'opzione Solo manuale attende che tu faccia clic su Controlla ora.",
+ 	"backupSubscriptions": "Esegui backup",
+ 	"importSubscriptions": "Importa",
+ 	"subscriptionsBackupExported": "Backup delle iscrizioni salvato.",
+--- a/translations/ja-JP.json
++++ b/translations/ja-JP.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "12時間ごと",
+ 	"interval1440": "毎日",
+ 	"interval10080": "毎週",
+-	"subscriptionsIntervalHint": "初回確認後、「手動のみ」では「今すぐ確認」をクリックするまで待機します。",
+ 	"backupSubscriptions": "バックアップ",
+ 	"importSubscriptions": "インポート",
+ 	"subscriptionsBackupExported": "サブスクリプションのバックアップを保存しました。",
+--- a/translations/ne-NP.json
++++ b/translations/ne-NP.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "हरेक 12 घण्टामा",
+ 	"interval1440": "हरेक दिन",
+ 	"interval10080": "हरेक हप्ता",
+-	"subscriptionsIntervalHint": "पहिलो जाँचपछि, 'म्यानुअल मात्र' ले तपाईंले 'अहिले जाँच गर्नुहोस्' क्लिक गर्ने बेलासम्म पर्खन्छ।",
+ 	"backupSubscriptions": "ब्याकअप गर्नुहोस्",
+ 	"importSubscriptions": "आयात गर्नुहोस्",
+ 	"subscriptionsBackupExported": "सदस्यता ब्याकअप सुरक्षित भयो।",
+--- a/translations/pl-PL.json
++++ b/translations/pl-PL.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Co 12 godzin",
+ 	"interval1440": "Codziennie",
+ 	"interval10080": "Co tydzień",
+-	"subscriptionsIntervalHint": "Po pierwszym sprawdzeniu opcja „Tylko ręcznie” czeka na kliknięcie „Sprawdź teraz”.",
+ 	"backupSubscriptions": "Kopia zapasowa",
+ 	"importSubscriptions": "Importuj",
+ 	"subscriptionsBackupExported": "Zapisano kopię zapasową subskrypcji.",
+--- a/translations/pt-BR.json
++++ b/translations/pt-BR.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "A cada 12 horas",
+ 	"interval1440": "Todos os dias",
+ 	"interval10080": "Todas as semanas",
+-	"subscriptionsIntervalHint": "Após a primeira verificação, a opção Somente manual aguarda você clicar em Verificar agora.",
+ 	"backupSubscriptions": "Fazer backup",
+ 	"importSubscriptions": "Importar",
+ 	"subscriptionsBackupExported": "Backup das inscrições salvo.",
+--- a/translations/ru-RU.json
++++ b/translations/ru-RU.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Каждые 12 часов",
+ 	"interval1440": "Каждый день",
+ 	"interval10080": "Каждую неделю",
+-	"subscriptionsIntervalHint": "После первой проверки режим «Только вручную» ждёт нажатия кнопки «Проверить сейчас».",
+ 	"backupSubscriptions": "Резервная копия",
+ 	"importSubscriptions": "Импорт",
+ 	"subscriptionsBackupExported": "Резервная копия подписок сохранена.",
+--- a/translations/tr-TR.json
++++ b/translations/tr-TR.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Her 12 saatte bir",
+ 	"interval1440": "Her gün",
+ 	"interval10080": "Her hafta",
+-	"subscriptionsIntervalHint": "İlk kontrolden sonra 'Yalnızca manuel' seçeneği, siz 'Şimdi kontrol et' düğmesine tıklayana kadar bekler.",
+ 	"backupSubscriptions": "Yedekle",
+ 	"importSubscriptions": "İçe aktar",
+ 	"subscriptionsBackupExported": "Abonelik yedeği kaydedildi.",
+--- a/translations/uk-UA.json
++++ b/translations/uk-UA.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Кожні 12 годин",
+ 	"interval1440": "Щодня",
+ 	"interval10080": "Щотижня",
+-	"subscriptionsIntervalHint": "Після першої перевірки режим «Лише вручну» чекає, доки ви натиснете «Перевірити зараз».",
+ 	"backupSubscriptions": "Резервна копія",
+ 	"importSubscriptions": "Імпорт",
+ 	"subscriptionsBackupExported": "Резервну копію підписок збережено.",
+--- a/translations/vi-VN.json
++++ b/translations/vi-VN.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "Mỗi 12 giờ",
+ 	"interval1440": "Mỗi ngày",
+ 	"interval10080": "Mỗi tuần",
+-	"subscriptionsIntervalHint": "Sau lần kiểm tra đầu tiên, tùy chọn Chỉ thủ công sẽ chờ bạn nhấn Kiểm tra ngay.",
+ 	"backupSubscriptions": "Sao lưu",
+ 	"importSubscriptions": "Nhập",
+ 	"subscriptionsBackupExported": "Đã lưu bản sao lưu đăng ký.",
+--- a/translations/zh-CN.json
++++ b/translations/zh-CN.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "每 12 小时",
+ 	"interval1440": "每天",
+ 	"interval10080": "每周",
+-	"subscriptionsIntervalHint": "首次检查后，“仅手动”会等待您点击“立即检查”。",
+ 	"backupSubscriptions": "备份",
+ 	"importSubscriptions": "导入",
+ 	"subscriptionsBackupExported": "订阅备份已保存。",
+--- a/translations/zh-TW.json
++++ b/translations/zh-TW.json
+@@ -422,7 +422,6 @@
+ 	"interval720": "每 12 小時",
+ 	"interval1440": "每天",
+ 	"interval10080": "每週",
+-	"subscriptionsIntervalHint": "首次檢查後，「僅手動」會等待您按下「立即檢查」。",
+ 	"backupSubscriptions": "備份",
+ 	"importSubscriptions": "匯入",
+ 	"subscriptionsBackupExported": "已儲存訂閱備份。",
