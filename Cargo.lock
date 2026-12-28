@@ -9139,7 +9139,7 @@ dependencies = [
 
 [[package]]
 name = "ytdownloader-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-channel",
  "cargo-packager-updater",
@@ -9169,7 +9169,7 @@ dependencies = [
 
 [[package]]
 name = "ytdownloader-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fastcdc",
  "jiff 0.2.46",
