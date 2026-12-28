@@ -2043,6 +2043,19 @@ impl HomeView {
                                             .filter(|s| !s.is_empty())
                                             .unwrap_or_else(|| spec_format_hint(&entry.spec.mode));
                                         let history_item = HistoryItem {
+                                            extra: match &entry.spec.mode {
+                                                DownloadMode::Audio { .. }
+                                                | DownloadMode::Extract { .. }
+                                                | DownloadMode::AutoPreset {
+                                                    is_video: false,
+                                                    ..
+                                                } => Some("audio"),
+                                                DownloadMode::Subtitles { .. } => None,
+                                                _ => Some("video"),
+                                            }
+                                            .map(|kind| ("mediaType".into(), kind.into()))
+                                            .into_iter()
+                                            .collect(),
                                             title: entry.title.clone(),
                                             url: entry.spec.url.clone(),
                                             filename,

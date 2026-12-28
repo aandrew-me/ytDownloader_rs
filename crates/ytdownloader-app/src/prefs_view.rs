@@ -40,11 +40,9 @@ use ytdownloader_core::config::{
 use ytdownloader_core::i18n::{AVAILABLE_LOCALES, LocaleEntry, Translations, resolve_locale_code};
 
 use crate::app_state::{AppState, AppStateEvent, h_flex_dir};
-use crate::select_choice::{ChoiceItem, choice, make_select};
+use crate::select_choice::{ChoiceItem, choice, make_select, sync_theme_select, theme_choices};
 use crate::smooth_scroll::SmoothScrollElement as _;
-use crate::themes::{
-    AVAILABLE_THEMES, apply_zoom, frosted_surface_style, material_style, transition_theme,
-};
+use crate::themes::{apply_zoom, material_style};
 use crate::updater::{self, Status as AppUpdateStatus};
 
 const DEFAULT_VIDEO_TEMPLATE: &str = "%(title)s.%(ext)s";
@@ -76,11 +74,11 @@ const TEMPLATE_TAGS: &[(&str, &str)] = &[
 ];
 
 const TEMPLATE_PRESETS: &[(&str, &str)] = &[
-    ("Default", "%(title)s.%(ext)s"),
-    ("Title + ID", "%(title)s [%(id)s].%(ext)s"),
-    ("Uploader - Title", "%(uploader)s - %(title)s.%(ext)s"),
-    ("Date - Title", "%(upload_date)s - %(title)s.%(ext)s"),
-    ("Index - Title", "%(playlist_index)s - %(title)s.%(ext)s"),
+    ("presetDefault", "%(title)s.%(ext)s"),
+    ("presetId", "%(title)s [%(id)s].%(ext)s"),
+    ("presetUploader", "%(uploader)s - %(title)s.%(ext)s"),
+    ("presetDate", "%(upload_date)s - %(title)s.%(ext)s"),
+    ("presetIndex", "%(playlist_index)s - %(title)s.%(ext)s"),
 ];
 
 const YTDLP_CHANNELS: &[(&str, &str, &str, &str, &str)] = &[
@@ -409,13 +407,6 @@ impl PrefsView {
         };
 
         // ----- item lists -----
-        let theme_items: Vec<ChoiceItem> = AVAILABLE_THEMES
-            .iter()
-            .map(|t| ChoiceItem {
-                title: SharedString::from(t.label),
-                value: t.id.to_string(),
-            })
-            .collect();
         let locale_items = LocaleChoices(SearchableVec::new(
             AVAILABLE_LOCALES.iter().map(LocaleChoice).collect::<Vec<_>>(),
         ));
@@ -446,7 +437,7 @@ impl PrefsView {
         ];
 
         // ----- selects -----
-        let theme_select = make_select(theme_items, &cfg.theme, window, cx);
+        let theme_select = make_select(theme_choices(), &cfg.theme, window, cx);
         let locale_index = locale_items.position(&resolve_locale_code(&cfg.locale));
         let locale_select = cx.new(|cx| {
             SelectState::new(locale_items, locale_index, window, cx).searchable(true)
@@ -563,23 +554,24 @@ impl PrefsView {
         // ----- subscriptions -----
         let mut subs = Vec::new();
 
-        subs.push(cx.subscribe(&search_input, |this, entity, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.search_query = entity.read(cx).value().trim().to_lowercase();
-                cx.notify();
-            }
-        }));
+        subs.push(
+            cx.subscribe(&search_input, |this, entity, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.search_query = entity.read(cx).value().trim().to_lowercase();
+                    cx.notify();
+                }
+            }),
+        );
 
-        subs.push(cx.subscribe(&theme_select, |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
-            if let SelectEvent::Confirm(Some(val)) = ev {
-                transition_theme(val, cx);
-                this.state.update(cx, |st, _| {
-                    st.config.theme = val.clone();
-                    st.save();
-                });
-                cx.notify();
-            }
-        }));
+        subs.push(cx.subscribe(
+            &theme_select,
+            |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
+                if let SelectEvent::Confirm(Some(val)) = ev {
+                    this.state.update(cx, |state, cx| state.set_theme(val, cx));
+                    cx.notify();
+                }
+            },
+        ));
         subs.push(cx.subscribe_in(
             &locale_select,
             window,
@@ -933,11 +925,12 @@ impl PrefsView {
 
     fn apply_template_preset(
         &mut self,
+        field: TemplateField,
         preset: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field = self.last_template_field;
+        self.last_template_field = field;
         let input = self.template_input(field).clone();
         input.update(cx, |s, cx| {
             s.focus(window, cx);
@@ -1529,14 +1522,6 @@ impl PrefsView {
         tags.to_lowercase().contains(&self.search_query)
             || localized.to_lowercase().contains(&self.search_query)
     }
-
-    /// Whether a tab (or cross-tab search mode) should show the given tab's content.
-    fn show_tab(&self, tab: PrefsTab) -> bool {
-        if !self.search_query.is_empty() {
-            return true;
-        }
-        self.active_tab == tab
-    }
 }
 
 /// Snapshot of the detected dependency binaries used by the Dependencies tab.
@@ -1553,27 +1538,45 @@ struct DependencyInfo {
 
 impl Render for PrefsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Keep this select in sync when the theme changes in the sidebar picker.
-        let cur_theme = self.state.read(cx).config.theme.clone();
-        let selected = self.theme_select.read(cx).selected_value().cloned();
-        let stale = selected
-            .as_deref()
-            .is_none_or(|v| !v.eq_ignore_ascii_case(&cur_theme));
-        let pos = AVAILABLE_THEMES
-            .iter()
-            .position(|t| t.id.eq_ignore_ascii_case(&cur_theme));
-        if let Some(pos) = pos.filter(|_| stale) {
-            self.theme_select.update(cx, |sel, cx| {
-                sel.set_selected_index(Some(IndexPath::default().row(pos)), window, cx);
-            });
-        }
         let theme = cx.theme().clone();
         let (cfg, detected_proxy, tr) = {
             let st = self.state.read(cx);
             (st.config.clone(), st.proxy_url(), st.translations.clone())
         };
+        sync_theme_select(&self.theme_select, &cfg.theme, window, cx);
         let searching = !self.search_query.is_empty();
         let animate_tab = !searching && self.tab_anim_epoch != 0;
+
+        let mut cards: Vec<gpui_kit::AnyElement> = Vec::new();
+        if searching || self.active_tab == PrefsTab::General {
+            self.render_general_tab(&mut cards, &cfg, &tr, &theme, cx);
+        }
+        if searching || self.active_tab == PrefsTab::Media {
+            self.render_media_tab(&mut cards, &cfg, &tr, cx);
+        }
+        if searching || self.active_tab == PrefsTab::Advanced {
+            self.render_advanced_tab(&mut cards, &cfg, &tr, &theme, detected_proxy.as_deref(), cx);
+        }
+        if searching || self.active_tab == PrefsTab::Dependencies {
+            self.render_dependencies_tab(&mut cards, &cfg, &tr, &theme, cx);
+        }
+        if searching && cards.is_empty() {
+            cards.push(self.render_empty_search(&tr, cx).into_any_element());
+        }
+        let scroll = v_flex()
+            .size_full()
+            .px_8()
+            .py_5()
+            .items_center()
+            .gap_4()
+            .children(cards)
+            .smooth_y_scrollbar()
+            .wheel_line_height(px(24.))
+            .with_animation(
+                ElementId::NamedInteger("prefs-tab-fade".into(), self.tab_anim_epoch),
+                Animation::new(Duration::from_millis(180)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                move |content, t| content.when(animate_tab, |el| el.opacity(0.35 + 0.65 * t)),
+            );
 
         v_flex()
             .size_full()
@@ -1589,51 +1592,46 @@ impl Render for PrefsView {
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .p_5()
-                            .pt_8()
-                            .items_center()
-                            .gap_5()
-                            .when(self.show_tab(PrefsTab::General), |root| {
-                                self.render_general_tab(root, &cfg, &tr, &theme, cx)
-                            })
-                            .when(self.show_tab(PrefsTab::Media), |root| {
-                                self.render_media_tab(root, &cfg, &tr, cx)
-                            })
-                            .when(self.show_tab(PrefsTab::Advanced), |root| {
-                                self.render_advanced_tab(
-                                    root,
-                                    &cfg,
-                                    &tr,
-                                    &theme,
-                                    detected_proxy.as_deref(),
-                                    cx,
-                                )
-                            })
-                            .when(self.show_tab(PrefsTab::Dependencies), |root| {
-                                self.render_dependencies_tab(root, &cfg, &tr, &theme, cx)
-                            })
-                            .smooth_y_scrollbar()
-                            .wheel_line_height(px(24.))
-                            .with_animation(
-                                ElementId::NamedInteger(
-                                    "prefs-tab-fade".into(),
-                                    self.tab_anim_epoch,
-                                ),
-                                Animation::new(Duration::from_millis(180))
-                                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                                move |content, t| {
-                                    content.when(animate_tab, |el| el.opacity(0.35 + 0.65 * t))
-                                },
-                            ),
-                    ),
+                    .child(scroll),
             )
     }
 }
 
 impl PrefsView {
+    fn render_empty_search(
+        &self,
+        tr: &Translations,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let hint = tr
+            .t("settingsEmptyHint")
+            .replace("{query}", self.search_input.read(cx).value().trim());
+        v_flex()
+            .id("settings-empty")
+            .test_support()
+            .items_center()
+            .gap_3()
+            .pt_8()
+            .child(
+                div()
+                    .text_lg()
+                    .font_semibold()
+                    .child(tr.t("noSettingsFound").to_owned()),
+            )
+            .child(div().text_color(cx.theme().muted_foreground).child(hint))
+            .child(
+                Button::new("clear-settings-search")
+                    .outline()
+                    .label(tr.t("clearSettingsSearch").to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search_input.update(cx, |input, cx| {
+                            input.replace_all("", window, cx);
+                            input.focus(window, cx);
+                        });
+                    })),
+            )
+    }
+
     // ── Header ──────────────────────────────────────────────────────────────
 
     fn render_header(
@@ -1650,7 +1648,8 @@ impl PrefsView {
 
         v_flex()
             .w_full()
-            .p_4()
+            .px_8()
+            .pt_6()
             .pb_0()
             .gap_3()
             .child(
@@ -1701,7 +1700,11 @@ impl PrefsView {
                             })
                             .when(searching, |d| d.opacity(0.5))
                             .child(tab.label(tr))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if searching {
+                                    this.search_input
+                                        .update(cx, |input, cx| input.replace_all("", window, cx));
+                                }
                                 if this.active_tab != tab {
                                     this.active_tab = tab;
                                     this.tab_anim_epoch = this.tab_anim_epoch.wrapping_add(1);
@@ -1716,59 +1719,48 @@ impl PrefsView {
 
     fn render_general_tab(
         &self,
-        root: Div,
+        cards: &mut Vec<gpui_kit::AnyElement>,
         cfg: &AppConfig,
         tr: &Translations,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let searching = !self.search_query.is_empty();
-        let mut rows: Vec<Div> = Vec::new();
-
-        if let Some(row) = self.general_download_location_row(cfg, tr, theme, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_config_file_row(tr, theme, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_language_row(tr, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_theme_row(tr, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_zoom_row(tr, theme, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_max_downloads_row(tr, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_fragments_row(tr, theme, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_tray_row(cfg, tr, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_auto_scroll_row(cfg, tr, theme, cx) {
-            rows.push(row);
-        }
-        if let Some(row) = self.general_hotkey_row(cfg, tr, theme, cx) {
-            rows.push(row);
-        }
-
-        let mut out = root;
-        if !rows.is_empty() {
-            let title = if searching {
-                PrefsTab::General.label(tr)
-            } else {
-                String::new()
-            };
-            out = out.child(setting_cards(&title, rows, cx));
+    ) {
+        let groups = [
+            (
+                "navDownloads",
+                vec![
+                    self.general_download_location_row(cfg, tr, theme, cx),
+                    self.general_max_downloads_row(tr, cx),
+                    self.general_fragments_row(tr, theme, cx),
+                ],
+            ),
+            (
+                "interfaceSettings",
+                vec![
+                    self.general_language_row(tr, cx),
+                    self.general_theme_row(tr, cx),
+                    self.general_zoom_row(tr, theme, cx),
+                    self.general_auto_scroll_row(cfg, tr, theme, cx),
+                ],
+            ),
+            (
+                "appBehavior",
+                vec![
+                    self.general_tray_row(cfg, tr, cx),
+                    self.general_hotkey_row(cfg, tr, theme, cx),
+                    self.general_config_file_row(tr, theme, cx),
+                ],
+            ),
+        ];
+        for (key, group) in groups {
+            let rows: Vec<_> = group.into_iter().flatten().collect();
+            if !rows.is_empty() {
+                cards.push(setting_cards(tr.t(key), rows, cx).into_any_element());
+            }
         }
         if let Some(card) = self.render_updates_card(cfg, tr, theme, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
-        out
     }
 
     fn general_download_location_row(
@@ -1782,29 +1774,24 @@ impl PrefsView {
         if !self.matches_search("download location folder browse path", label) {
             return None;
         }
-        let current = tr.t_or("currentDownloadLocation", "Current download location");
-        let button = tr.t_or("selectDownloadLocation", "Select Download Location");
-        Some(
-            section_card(label, cx)
-                .child(div().w_full().border_t_1().border_color(theme.border))
-                .child(setting_row(
-                    current.trim(),
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .font_family("JetBrains Mono")
-                        .whitespace_normal()
-                        .child(cfg.download_path.clone()),
-                    Button::new("pref-pick-dir")
-                        .cursor_pointer()
-                        .icon(IconName::FolderOpen)
-                        .label(button.to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pick_download_folder(cx);
-                        })),
-                    cx,
-                )),
-        )
+        let button = tr.t("changeFolder");
+        Some(setting_row(
+            label,
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .font_family("JetBrains Mono")
+                .whitespace_normal()
+                .child(cfg.download_path.clone()),
+            Button::new("pref-pick-dir")
+                .cursor_pointer()
+                .icon(IconName::FolderOpen)
+                .label(button.to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pick_download_folder(cx);
+                })),
+            cx,
+        ))
     }
 
     fn general_config_file_row(
@@ -1874,12 +1861,8 @@ impl PrefsView {
         ))
     }
 
-    fn general_language_row(
-        &self,
-        tr: &Translations,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let label = tr.t_or("selectLanguage", "Select Language");
+    fn general_language_row(&self, tr: &Translations, cx: &mut Context<Self>) -> Option<Div> {
+        let label = tr.t_or("selectLanguageRelaunch", "Language");
         if !self.matches_search("language locale translation ui", label) {
             return None;
         }
@@ -2191,11 +2174,8 @@ impl PrefsView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let header = tr.t_or("updates", "Updates");
-        let auto_update_label = tr.t_or("disableAutoUpdates", "Disable auto updates");
-        let auto_update_sub = tr.t_or(
-            "updatesSubtitle",
-            "Automatically check for updates on startup",
-        );
+        let auto_update_label = tr.t("updatesSubtitle");
+        let auto_update_sub = format!("ytDownloader v{}", env!("CARGO_PKG_VERSION"));
         let channel_label = tr.t_or("updateChannel", "Update channel");
         let channel_sub = tr.t_or(
             "updateChannelSubtitle",
@@ -2216,21 +2196,18 @@ impl PrefsView {
                         .text_color(theme.muted_foreground)
                         .whitespace_normal()
                         .child(auto_update_sub.to_string()),
-                    div()
-                        .id("pref-auto-update-disabled")
-                        .test_support()
-                        .child(
-                            Switch::new("pref-auto-update-disabled-sw")
-                                .cursor_pointer()
-                                .checked(!cfg.auto_update)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.state.update(cx, |st, _| {
-                                        st.config.auto_update = !*checked;
-                                        st.save();
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
+                    div().id("pref-auto-update-enabled").test_support().child(
+                        Switch::new("pref-auto-update-enabled-sw")
+                            .cursor_pointer()
+                            .checked(cfg.auto_update)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.state.update(cx, |st, _| {
+                                    st.config.auto_update = *checked;
+                                    st.save();
+                                });
+                                cx.notify();
+                            })),
+                    ),
                     cx,
                 )
                 .into_any_element(),
@@ -2276,12 +2253,11 @@ impl PrefsView {
 
     fn render_media_tab(
         &self,
-        root: Div,
+        cards: &mut Vec<gpui_kit::AnyElement>,
         cfg: &AppConfig,
         tr: &Translations,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let searching = !self.search_query.is_empty();
+    ) {
         let mut rows: Vec<Div> = Vec::new();
 
         let quality_label = tr.t_or("preferredVideoQuality", "Preferred video quality");
@@ -2330,7 +2306,10 @@ impl PrefsView {
         if self.matches_search("show more formats webm vp9 av1 bitrates", more_label) {
             rows.push(setting_row(
                 more_label,
-                div(),
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr.t("moreFormatsHint").to_owned()),
                 Switch::new("pref-show-more")
                     .cursor_pointer()
                     .checked(cfg.show_more_formats)
@@ -2364,15 +2343,8 @@ impl PrefsView {
             ));
         }
 
-        if rows.is_empty() {
-            root
-        } else {
-            let title = if searching {
-                PrefsTab::Media.label(tr)
-            } else {
-                String::new()
-            };
-            root.child(setting_cards(&title, rows, cx))
+        if !rows.is_empty() {
+            cards.push(setting_cards(tr.t("mediaDefaults"), rows, cx).into_any_element());
         }
     }
 
@@ -2380,27 +2352,25 @@ impl PrefsView {
 
     fn render_advanced_tab(
         &self,
-        root: Div,
+        cards: &mut Vec<gpui_kit::AnyElement>,
         cfg: &AppConfig,
         tr: &Translations,
         theme: &Theme,
         detected_proxy: Option<&str>,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let mut out = root;
+    ) {
         if let Some(card) = self.render_output_templates_card(tr, theme, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
         if let Some(card) = self.render_cookies_card(cfg, tr, theme, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
         if let Some(card) = self.render_proxy_card(cfg, tr, theme, detected_proxy, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
         if let Some(card) = self.render_custom_args_card(tr, theme, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
-        out
     }
 
     fn render_output_templates_card(
@@ -2421,7 +2391,6 @@ impl PrefsView {
             "playlistFolderNameFormat",
             "Folder name template for playlists",
         );
-        let reset_label = tr.t_or("resetToDefault", "Reset to default");
         let learn_more_label = tr.t_or("learnMore", "Learn more");
 
         let header_match = self.matches_search(
@@ -2469,7 +2438,6 @@ impl PrefsView {
         );
 
         let tags_label = tr.t_or("clickTagToInsert", "Quick insert tags:");
-        let presets_label = tr.t_or("presetTemplates", "Preset templates:");
         card = card.child(
             v_flex()
                 .w_full()
@@ -2489,56 +2457,26 @@ impl PrefsView {
                                 .text_color(theme.muted_foreground)
                                 .child(tags_label.to_string()),
                         )
-                        .child(
-                            h_flex_dir(cx)
-                                .flex_wrap()
-                                .gap_1p5()
-                                .children(TEMPLATE_TAGS.iter().map(|&(tag, _hint)| {
-                                    div()
-                                        .id(SharedString::from(format!("tpl-tag-{tag}")))
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(theme.radius)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .hover(|s| s.bg(theme.accent).text_color(white()))
-                                        .text_sm()
-                                        .font_family("JetBrains Mono")
-                                        .child(tag)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.insert_template_tag(tag, window, cx);
-                                        }))
-                                })),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .text_color(theme.muted_foreground)
-                                .child(presets_label.to_string()),
-                        )
-                        .child(
-                            h_flex_dir(cx)
-                                .flex_wrap()
-                                .gap_1p5()
-                                .children(TEMPLATE_PRESETS.iter().map(|&(name, preset)| {
-                                    Button::new(SharedString::from(format!("tpl-preset-{name}")))
-                                        .cursor_pointer()
-                                        .outline()
-                                        .with_size(Size::XSmall)
-                                        .label(name)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_template_preset(preset, window, cx);
-                                        }))
-                                })),
-                        ),
+                        .child(h_flex_dir(cx).flex_wrap().gap_1p5().children(
+                            TEMPLATE_TAGS.iter().map(|&(tag, _hint)| {
+                                div()
+                                    .id(SharedString::from(format!("tpl-tag-{tag}")))
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme.radius)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .hover(|s| s.bg(theme.accent).text_color(white()))
+                                    .text_sm()
+                                    .font_family("JetBrains Mono")
+                                    .child(tag)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.insert_template_tag(tag, window, cx);
+                                    }))
+                            }),
+                        )),
                 ),
         );
 
@@ -2547,7 +2485,7 @@ impl PrefsView {
                 "audio-tpl",
                 audio_label,
                 &self.audio_filename_input,
-                reset_label,
+                tr,
                 TemplateField::Audio,
                 cx,
             ));
@@ -2557,7 +2495,7 @@ impl PrefsView {
                 "video-tpl",
                 video_label,
                 &self.video_filename_input,
-                reset_label,
+                tr,
                 TemplateField::Video,
                 cx,
             ));
@@ -2567,7 +2505,7 @@ impl PrefsView {
                 "playlist-file-tpl",
                 playlist_file_label,
                 &self.playlist_filename_input,
-                reset_label,
+                tr,
                 TemplateField::PlaylistFile,
                 cx,
             ));
@@ -2577,7 +2515,7 @@ impl PrefsView {
                 "playlist-dir-tpl",
                 playlist_folder_label,
                 &self.playlist_folder_input,
-                reset_label,
+                tr,
                 TemplateField::PlaylistFolder,
                 cx,
             ));
@@ -2931,24 +2869,22 @@ impl PrefsView {
 
     fn render_dependencies_tab(
         &self,
-        root: Div,
+        cards: &mut Vec<gpui_kit::AnyElement>,
         cfg: &AppConfig,
         tr: &Translations,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) {
         let deps = self.dependency_info(cx);
-        let mut out = root;
         if let Some(card) = self.render_ytdlp_card(cfg, tr, theme, &deps, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
         if let Some(card) = self.render_ffmpeg_card(cfg, tr, theme, &deps, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
         if let Some(card) = self.render_js_runtime_card(tr, theme, &deps, cx) {
-            out = out.child(card);
+            cards.push(card.into_any_element());
         }
-        out
     }
 
     fn dependency_info(&self, cx: &App) -> DependencyInfo {
@@ -3323,16 +3259,14 @@ fn section_card(title: &str, cx: &gpui_kit::App) -> gpui_kit::Div {
 
 fn setting_cards(title: &str, rows: Vec<gpui_kit::Div>, cx: &gpui_kit::App) -> gpui_kit::Div {
     let theme = cx.theme();
-    let frosted = frosted_surface_style(cx);
     section_card(title, cx)
-        .p_0()
-        .border_0()
-        .bg(gpui_kit::transparent_black())
-        .gap_5()
+        .gap_1()
+        .rounded(px(12.))
         .children(rows.into_iter().map(|row| {
-            row.bg(theme.secondary).p_5().when(frosted, |row| {
-                row.border_1().border_color(theme.border)
-            })
+            row.px_0()
+                .rounded_none()
+                .border_t_1()
+                .border_color(theme.border)
         }))
 }
 
@@ -3451,10 +3385,11 @@ fn template_row(
     id_prefix: &'static str,
     label: &str,
     input: &Entity<TextareaState>,
-    reset_label: &str,
+    tr: &Translations,
     field: TemplateField,
     cx: &mut Context<PrefsView>,
 ) -> impl IntoElement {
+    let reset_label = tr.t("resetTemplate");
     input.update(cx, |state, cx| {
         let value = state.value().to_string();
         let decorations = template_tag_decorations(&value, cx.theme());
@@ -3518,6 +3453,22 @@ fn template_row(
                 })
                 .child(editor),
         )
+        .when(field != TemplateField::PlaylistFolder, |row| {
+            row.child(
+                h_flex_dir(cx)
+                    .flex_wrap()
+                    .gap_1()
+                    .children(TEMPLATE_PRESETS.iter().map(|&(key, preset)| {
+                        Button::new(SharedString::from(format!("{id_prefix}-{key}")))
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .label(tr.t(key).to_owned())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_template_preset(field, preset, window, cx);
+                            }))
+                    })),
+            )
+        })
 }
 
 fn labeled_input(label: String, input: Input, cx: &gpui_kit::App) -> impl IntoElement {
@@ -4035,6 +3986,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn clearing_unmatched_search_restores_selected_tab(cx: &mut TestAppContext) {
+        let (window, view) = open_prefs(cx, 1020.);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("prefs-tab-dependencies", cx);
+            let input = view.read(cx).search_input.clone();
+            input.update(cx, |field, cx| field.replace_all("zz-no-match", window, cx));
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("settings-empty").is_some());
+            window.click("clear-settings-search", cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let input = view.read(cx).search_input.clone();
+            assert!(input.read(cx).value().is_empty());
+            assert!(window.try_find("pref-js-runtime-card").is_some());
+            input.update(cx, |field, cx| field.replace_all("zz-no-match", window, cx));
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("settings-empty").is_some());
+            window.click("prefs-tab-general", cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(view.read(cx).search_query.is_empty());
+            assert!(window.try_find("pref-zoom-select").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn renders_all_tabs_learn_more_buttons_and_new_controls(cx: &mut TestAppContext) {
         let (window, view) = open_prefs(cx, 1020.);
 
@@ -4049,7 +4038,7 @@ mod tests {
             assert!(window.try_find("pref-auto-scroll").is_some());
             assert!(window.try_find("pref-global-hotkey").is_some());
             assert!(window.try_find("pref-hotkey-recorder").is_some());
-            assert!(window.try_find("pref-auto-update-disabled").is_some());
+            assert!(window.try_find("pref-auto-update-enabled").is_some());
             assert!(window.try_find("pref-update-channel").is_some());
             assert!(window.try_find("pref-check-updates").is_some());
 

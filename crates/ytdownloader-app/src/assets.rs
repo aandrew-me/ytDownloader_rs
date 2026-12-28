@@ -50,7 +50,7 @@ pub fn register_app_fonts(cx: &App) {
     ]);
 }
 
-/// App icon roles backed by bundled Lucide icons and original artwork.
+/// App icon roles backed by embedded artwork.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppIcon {
     NavHome,
@@ -62,6 +62,9 @@ pub enum AppIcon {
     NavPreferences,
     NavLogs,
     NavAbout,
+    NavCollapseLeft,
+    NavCollapseRight,
+    NavTheme,
     Bolt,
     Folder,
     Video,
@@ -74,15 +77,18 @@ pub enum AppIcon {
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         match self {
-            Self::NavHome => "icons/house.svg",
-            Self::NavSearch => "icons/search.svg",
-            Self::NavPlaylist => "icons/list-video.svg",
-            Self::NavSubscriptions => "icons/rss.svg",
-            Self::NavCompressor => "icons/minimize-2.svg",
-            Self::NavHistory => "icons/rotate-ccw-clock.svg",
-            Self::NavPreferences => "icons/settings-2.svg",
-            Self::NavLogs => "icons/file-text.svg",
-            Self::NavAbout => "icons/info.svg",
+            Self::NavHome => "svg/nav-home.svg",
+            Self::NavSearch => "svg/nav-search.svg",
+            Self::NavPlaylist => "svg/nav-playlist.svg",
+            Self::NavSubscriptions => "svg/nav-subscriptions.svg",
+            Self::NavCompressor => "svg/nav-compressor.svg",
+            Self::NavHistory => "svg/nav-history.svg",
+            Self::NavPreferences => "svg/nav-preferences.svg",
+            Self::NavLogs => "svg/nav-logs.svg",
+            Self::NavAbout => "svg/nav-about.svg",
+            Self::NavCollapseLeft => "svg/nav-collapse-left.svg",
+            Self::NavCollapseRight => "svg/nav-collapse-right.svg",
+            Self::NavTheme => "svg/nav-theme.svg",
             Self::Bolt => "svg/bolt.svg",
             Self::Folder => "svg/folder.svg",
             Self::Video => "svg/video.svg",
@@ -113,6 +119,54 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"#,
     ),
     // Original inline SVGs from html/index.html
+    (
+        "svg/nav-collapse-left.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 6-6 6 6 6m6-12-6 6 6 6"/></svg>"#,
+    ),
+    (
+        "svg/nav-collapse-right.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(180 12 12)"><path d="m12 6-6 6 6 6m6-12-6 6 6 6"/></g></svg>"#,
+    ),
+    (
+        "svg/nav-home.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>"#,
+    ),
+    (
+        "svg/nav-search.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"#,
+    ),
+    (
+        "svg/nav-playlist.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h9M3 17h6"/><path d="m15 12 6 4-6 4z"/></svg>"#,
+    ),
+    (
+        "svg/nav-subscriptions.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8M5 6h14"/><rect x="3" y="9" width="18" height="12" rx="2"/><path d="m10 12 5 3-5 3z"/></svg>"#,
+    ),
+    (
+        "svg/nav-history.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v5h5M3.6 9a9 9 0 1 1 .8 8M12 7v5l3.5 2"/></svg>"#,
+    ),
+    (
+        "svg/nav-compressor.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 6 6M9 4v5H4m17-6-6 6m0-5v5h5M3 21l6-6m0 5v-5H4m17 6-6-6m0 5v-5h5"/></svg>"#,
+    ),
+    (
+        "svg/nav-preferences.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>"#,
+    ),
+    (
+        "svg/nav-logs.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>"#,
+    ),
+    (
+        "svg/nav-about.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>"#,
+    ),
+    (
+        "svg/nav-theme.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 1 0 0 20c2 0 2.8-1.7 1.8-3.2S13.5 15 16 15h2a4 4 0 0 0 4-4c0-5-4.5-9-10-9Z"/><path d="M6.5 12h.2M9 7.5h.2M14 6.5h.2M17.5 10h.2" stroke-width="2.8"/></svg>"#,
+    ),
     (
         "svg/bolt.svg",
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>"#,

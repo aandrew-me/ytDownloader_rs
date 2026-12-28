@@ -1,26 +1,23 @@
-//! YouTube Search view (`html/index.html` `#view-search` & `src/renderer.js` `searchYoutube` equivalent).
+//! YouTube Search view (`html/index.html` `#view-search` & `src/search.js` `searchYoutube` equivalent).
 
+use crate::select_choice::filter_menu;
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    Icon, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
-};
+use gpui_kit::component::{Icon, IconName, Sizable as _, Size, StyledExt as _, v_flex};
 use gpui_kit::{
-    Anchor, App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
-    Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, px, relative, rems, rgb, svg,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    rems,
 };
-use ytdownloader_core::i18n::Translations;
 use ytdownloader_core::logs::LogLevel;
-use ytdownloader_core::playlist::{SearchResultItem, search_youtube};
+use ytdownloader_core::playlist::{SEARCH_PAGE_SIZE, SearchResultItem, search_youtube_page_with_cancel};
+use ytdownloader_core::ytdlp::CancelHandle;
 
-use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
+use crate::app_state::{AppState, copy_url, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::thumbnail_img;
 use crate::smooth_scroll::SmoothScrollElement as _;
 use crate::themes::{ThemePalette, active_palette_or, hsla};
@@ -36,39 +33,39 @@ pub struct SearchView {
     state: Entity<AppState>,
     query_input: Entity<InputState>,
     results: Vec<SearchResultItem>,
-    has_searched: bool,
-    is_searching: bool,
+    request: u64,
+    submitted: String,
+    offset: usize,
+    more: bool,
+    duration: usize,
+    order: usize,
+    active: Option<CancelHandle>,
+    workers: usize,
+    remember: bool,
+    remember_request: bool,
+    history_error: bool,
     error_message: Option<String>,
-    _subs: Vec<Subscription>,
-}
-
-fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
-    let val = tr.t(key);
-    if val == key { fallback } else { val }
-}
-
-fn white() -> Hsla {
-    rgb(0xffffff).into()
+    show_details: bool,
+    _query_subscription: Subscription,
 }
 
 impl SearchView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = {
-            let st = state.read(cx);
-            tr_or(
-                &st.translations,
-                "searchPlaceholder",
-                "Search on YouTube...",
-            )
-            .to_string()
-        };
+        let placeholder = state
+            .read(cx)
+            .translations
+            .t("searchPlaceholder")
+            .to_owned();
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
             &query_input,
             window,
             |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::PressEnter { .. } => this.run_search(cx),
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::Change if this.query_input.read(cx).value().is_empty() => {
+                    this.run_search(cx)
+                }
+                _ => cx.notify(),
             },
         );
 
@@ -76,32 +73,60 @@ impl SearchView {
             state,
             query_input,
             results: Vec::new(),
-            has_searched: false,
-            is_searching: false,
+            request: 0,
+            submitted: String::new(),
+            offset: 0,
+            more: false,
+            duration: 0,
+            order: 0,
+            active: None,
+            workers: 0,
+            remember: false,
+            remember_request: false,
+            history_error: false,
             error_message: None,
-            _subs: vec![sub],
+            show_details: false,
+            _query_subscription: sub,
         }
     }
 
     pub(crate) fn is_searching_now(&self) -> bool {
-        self.is_searching
+        self.active.is_some() || self.workers != 0
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
-        if self.is_searching {
-            return;
+        if let Some(cancel) = self.active.take() {
+            cancel.cancel();
         }
-        let query = self.query_input.read(cx).value().trim().to_string();
-        if query.is_empty() {
-            return;
-        }
-
-        self.is_searching = true;
-        self.has_searched = true;
-        self.error_message = None;
+        self.remember_request = self.remember;
+        self.submitted = self.query_input.read(cx).value().trim().to_owned();
+        self.offset = 0;
+        self.duration = 0;
+        self.order = 0;
+        self.more = false;
         self.results.clear();
-        cx.notify();
+        self.error_message = None;
+        if self.submitted.is_empty() {
+            self.request = self.request.wrapping_add(1);
+            cx.notify();
+            return;
+        }
+        self.fetch_page(cx);
+    }
 
+    fn fetch_page(&mut self, cx: &mut Context<Self>) {
+        if self.active.is_some() || self.submitted.is_empty() {
+            return;
+        }
+        self.request = self.request.wrapping_add(1);
+        let request = self.request;
+        let query = self.submitted.clone();
+        let offset = self.offset;
+        self.show_details = false;
+        let cancel = CancelHandle::new();
+        self.active = Some(cancel.clone());
+        self.error_message = None;
+        cx.notify();
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
         let proxy = st.proxy_url();
@@ -111,44 +136,85 @@ impl SearchView {
         let state_entity = self.state.clone();
         cx.spawn(async move |this, cx| {
             wait_for_ytdlp_update(&state_entity, cx).await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            // Superseded children still hold the executable until capture returns.
+            let current = this.update(cx, |view, _| {
+                if view.request != request {
+                    return false;
+                }
+                view.workers += 1;
+                true
+            });
+            if !matches!(current, Ok(true)) {
+                return;
+            }
             let task = cx.background_executor().spawn(async move {
-                search_youtube(
+                search_youtube_page_with_cancel(
                     &binaries,
                     &query,
+                    offset,
                     proxy.as_deref(),
                     &cookie_args,
                     Some(&logs),
+                    &cancel,
                 )
             });
             let res = task.await;
             let _ = this.update(cx, |view, cx| {
-                view.is_searching = false;
-                match res {
-                    Ok(items) => view.results = items,
-                    Err(err) => {
-                        let msg = err.to_string();
-                        view.state
-                            .read(cx)
-                            .logs
-                            .push(LogLevel::Error, "search", &msg);
-                        view.error_message = Some(msg);
-                    }
-                }
-                cx.notify();
+                view.workers -= 1;
+                view.apply_page(request, res, cx);
             });
         })
         .detach();
     }
 
+    fn apply_page(
+        &mut self,
+        request: u64,
+        res: Result<Vec<SearchResultItem>, ytdownloader_core::ytdlp::YtdlError>,
+        cx: &mut Context<Self>,
+    ) {
+        if request != self.request {
+            return;
+        }
+        self.active = None;
+        match res {
+            Ok(items) => {
+                if self.offset == 0 && self.remember_request {
+                    let query = self.submitted.clone();
+                    self.edit_recent(cx, |recent| {
+                        recent.retain(|q| q != &query);
+                        recent.insert(0, query);
+                        recent.truncate(8);
+                    });
+                }
+                self.more = items.len() == SEARCH_PAGE_SIZE;
+                self.offset += items.len();
+                for item in items {
+                    if !self.results.iter().any(|existing| existing.url == item.url) {
+                        self.results.push(item);
+                    }
+                }
+            }
+            Err(err) => {
+                self.more = true;
+                let msg = err.to_string();
+                self.state
+                    .read(cx)
+                    .logs
+                    .push(LogLevel::Error, "search", &msg);
+                self.error_message = Some(msg);
+            }
+        }
+        cx.notify();
+    }
+
     fn render_empty_search(&self, palette: &ThemePalette, cx: &App) -> impl IntoElement {
         let tr = &self.state.read(cx).translations;
-        let title = tr_or(tr, "youtubeSearch", "YouTube Search").to_string();
-        let hint = tr_or(
-            tr,
-            "searchHint",
-            "Type a query above and press Enter to find videos.",
-        )
-        .to_string();
+
+        let hint = tr.t("searchHint").to_owned();
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let material = palette.uses_material_layout();
@@ -161,11 +227,10 @@ impl SearchView {
             .text_center()
             .opacity(0.45)
             .child(
-                div()
-                    .text_color(muted)
-                    .child(Icon::new(LucideIcon::Search).size(rems(if material { 2. } else { 3. }))),
+                div().text_color(muted).child(
+                    Icon::new(LucideIcon::Search).size(rems(if material { 2. } else { 3. })),
+                ),
             )
-            .child(div().text_lg().font_semibold().text_color(fg).child(title))
             .child(
                 div()
                     .text_sm()
@@ -177,10 +242,9 @@ impl SearchView {
 
     fn render_result_card(
         &self,
-        row_idx: usize,
         item: &SearchResultItem,
         palette: ThemePalette,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let box_main = palette.surface_color(palette.box_main);
         let box_toggle = palette.surface_color(palette.box_toggle);
@@ -188,23 +252,113 @@ impl SearchView {
         let fg = hsla(palette.text);
         let muted = fg.opacity(0.68);
         let blue = hsla(palette.blue_btn);
-        let green = hsla(palette.green_btn);
-        let material = palette.uses_material_layout();
-
-        let (open_label, copy_label) = {
-            let tr = &self.state.read(cx).translations;
-            (
-                tr_or(tr, "open", "Open").to_string(),
-                tr_or(tr, "copyUrl", "Copy URL").to_string(),
+        let tr = &self.state.read(cx).translations;
+        let mut metadata = Vec::new();
+        if !item.channel.is_empty() {
+            metadata.push(item.channel.clone());
+        }
+        if let Some(views) = item.view_count {
+            metadata.push(format!("{} {views}", tr.t("searchViews")));
+        }
+        if item.published > 0
+            && let Ok(time) = jiff::Timestamp::from_second(item.published)
+        {
+            let zone = if item.date_only {
+                jiff::tz::TimeZone::UTC
+            } else {
+                jiff::tz::TimeZone::system()
+            };
+            metadata.push(time.to_zoned(zone).date().to_string());
+        }
+        let duration = div()
+            .absolute()
+            .bottom_1()
+            .right_1()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .bg(gpui_kit::black().opacity(0.78))
+            .text_xs()
+            .font_semibold()
+            .text_color(gpui_kit::white())
+            .child(item.duration_string.clone());
+        let thumbnail = div()
+            .w(px(120.))
+            .h(px(68.))
+            .flex_shrink_0()
+            .relative()
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(box_toggle)
+            .child(thumbnail_img(&item.thumbnail))
+            .when(!item.duration_string.is_empty(), |tile| {
+                tile.child(duration)
+            });
+        let info = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(fg)
+                    .truncate()
+                    .child(item.title.clone()),
             )
-        };
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .truncate()
+                    .child(metadata.join(" · ")),
+            );
 
-        let url_open = item.url.clone();
-        let url_copy = item.url.clone();
-        let url_card = item.url.clone();
+        let url = SharedString::from(item.url.clone());
+        let download_url = url.clone();
+        let download = Button::new("search-open")
+            .when(palette.uses_material_layout(), |button| button.primary())
+            .when(!palette.uses_material_layout(), |button| button.success())
+            .with_size(Size::Small)
+            .icon(LucideIcon::Download)
+            .tooltip(tr.t("download").to_owned())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SearchEvent::OpenVideoUrl(download_url.to_string()));
+            }));
+        let youtube = url.clone();
+        let open = Button::new("youtube")
+            .ghost()
+            .icon(LucideIcon::ExternalLink)
+            .tooltip(tr.t("searchOpenYoutube").to_owned())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                if crate::assets::is_http_url(&youtube) {
+                    cx.open_url(&youtube);
+                }
+            }));
+        let link = url.clone();
+        let copy = Button::new("search-copy")
+            .primary()
+            .with_size(Size::Small)
+            .icon(IconName::Copy)
+            .tooltip(tr.t("copyUrl").to_owned())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                let tr = this.state.read(cx).translations.clone();
+                copy_url(&link, &tr, window, cx);
+            }));
+        let actions = h_flex_dir(cx)
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .child(download)
+            .child(open)
+            .child(copy);
 
         h_flex_dir(cx)
-            .id(("search-res", row_idx))
+            .id(url.clone())
+            .flex_shrink_0()
             .cursor_pointer()
             .w_full()
             .px_4()
@@ -217,375 +371,378 @@ impl SearchView {
             .bg(box_main)
             .hover(|s| s.border_color(blue))
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(SearchEvent::OpenVideoUrl(url_card.clone()));
+                cx.emit(SearchEvent::OpenVideoUrl(url.to_string()));
             }))
-            .child(
-                div()
-                    .w(px(120.))
-                    .h(px(68.))
-                    .flex_shrink_0()
-                    .relative()
-                    .overflow_hidden()
-                    .rounded(px(8.))
-                    .bg(box_toggle)
-                    .child(thumbnail_img(&item.thumbnail))
-                    .when(!item.duration_string.is_empty(), |tile| {
-                        tile.child(
-                            div()
-                                .absolute()
-                                .bottom(px(4.))
-                                .right(px(4.))
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(4.))
-                                .bg(gpui_kit::black().opacity(0.78))
-                                .text_size(px(10.))
-                                .font_semibold()
-                                .text_color(gpui_kit::white())
-                                .child(item.duration_string.clone()),
-                        )
-                    }),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg)
-                            .truncate()
-                            .child(item.title.clone()),
-                    )
-                    .when(!item.channel.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .truncate()
-                                .child(item.channel.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted.opacity(0.8))
-                            .truncate()
-                            .child(item.url.clone()),
-                    ),
-            )
-            .child(
-                h_flex_dir(cx)
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new(("search-open", row_idx))
-                            .cursor_pointer()
-                            .when(material, |button| button.primary())
-                            .when(!material, |button| {
-                                button
-                                    .custom(
-                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                            .color(green)
-                                            .foreground(white())
-                                            .hover(green.opacity(0.88))
-                                            .active(green.opacity(0.76)),
-                                    )
-                                    .bg(green)
-                            })
-                            .with_size(Size::Small)
-                            .icon(LucideIcon::Download)
-                            .label(open_label)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SearchEvent::OpenVideoUrl(url_open.clone()));
-                            })),
-                    )
-                    .child(
-                        Button::new(("search-copy", row_idx))
-                            .cursor_pointer()
-                            .custom(
-                                gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                    .color(blue)
-                                    .foreground(white())
-                                    .hover(blue.opacity(0.88))
-                                    .active(blue.opacity(0.76)),
-                            )
-                            .bg(blue)
-                            .with_size(Size::Small)
-                            .icon(IconName::Copy)
-                            .label(copy_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()));
-                                let msg = tr_or(
-                                    &this.state.read(cx).translations,
-                                    "urlCopiedToClipboard",
-                                    "URL copied to clipboard",
-                                )
-                                .to_string();
-                                window.push_notification(
-                                    Notification::success(msg).placement(Anchor::BottomLeft),
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
+            .child(thumbnail)
+            .child(info)
+            .child(actions)
     }
 
     fn render_query_controls(
         &self,
         palette: &ThemePalette,
-        search_label: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let box_main = palette.surface_color(palette.box_main);
-        let blue = hsla(palette.blue_btn);
-        let blue_bottom = hsla(palette.blue_btn_bottom);
-        let border: Hsla = rgb(palette.box_separation)
-            .blend(rgb(palette.blue_btn).opacity(0.20))
-            .into();
-        let query = self.query_input.read(cx);
-        let focused = query.focus_handle(cx).is_focused(window);
-        let empty = query.value().is_empty();
-        let material = palette.uses_material_layout();
-
-        v_flex()
+        let tr = &self.state.read(cx).translations;
+        let focused = self
+            .query_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let border = if focused {
+            hsla(palette.blue_btn)
+        } else {
+            palette.surface_border()
+        };
+        let row = h_flex_dir(cx)
             .w_full()
-            .max_w(px(1224.))
-            .px_3()
-            .mx_auto()
-            .flex_shrink_0()
-            .when(material, |toolbar| {
-                let input_field = div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.query_input));
-                let submit_button = Button::new("yt-search-submit")
-                    .primary()
-                    .icon(IconName::Search)
-                    .accessibility_label(search_label.clone())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)));
-                let row = h_flex_dir(cx)
-                    .w_full()
-                    .max_w(px(580.))
-                    .mx_auto()
-                    .items_center()
-                    .gap_2()
-                    .child(input_field)
-                    .child(submit_button);
-                toolbar.child(row)
-            })
-            .when(!material, |toolbar| {
-                let highlight_svg = svg()
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .path("svg/search-button-highlight.svg")
-                    .text_color(blue);
-                let submit_svg = svg()
-                    .size(px(24.))
-                    .path("svg/search-submit.svg")
-                    .text_color(white());
-                let submit_button = BaseButton::new("yt-search-submit")
-                    .accessibility_label(search_label)
-                    .size(px(56.))
-                    .flex_shrink_0()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(blue_bottom)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), blue.opacity(0.40)).blur_radius(px(20.)),
-                        BoxShadow::new(px(-18.), px(8.), blue.opacity(0.18))
-                            .blur_radius(px(65.))
-                            .spread_radius(px(16.)),
-                        BoxShadow::new(px(0.), px(0.), white().opacity(0.15))
-                            .blur_radius(px(12.))
-                            .inset(),
-                    ])
-                    .cursor_pointer()
-                    .hover(|style| style.bg(blue_bottom.blend(white().opacity(0.1))))
-                    .active(|style| style.opacity(0.95))
-                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
-                    .child(highlight_svg)
-                    .child(submit_svg);
-                let input_field = div().h_full().flex_1().min_w_0().child(
+            .items_center()
+            .p_1()
+            .gap_2()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .bg(palette.surface_color(palette.box_main))
+            .child(
+                div().flex_1().min_w_0().child(
                     Input::new(&self.query_input)
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false)
-                        .size_full()
-                        .px(px(20.))
-                        .py_0()
-                        .font_family("Inter")
-                        .font_normal()
-                        .text_size(rems(1.3))
-                        // The component uses the theme's 68% muted text.
-                        .when(empty, |input| input.opacity(0.45 / 0.68)),
-                );
-                // The original's 80% width excludes its 2 px border.
-                let row = h_flex_dir(cx)
-                    .mx(px(-2.))
-                    .h(px(64.))
-                    .px(px(2.))
-                    .items_center()
-                    .rounded(px(999.))
-                    .border_2()
-                    .border_color(if focused { blue } else { border })
-                    .bg(box_main)
-                    .shadow(vec![
-                        BoxShadow::new(
-                            px(0.),
-                            px(0.),
-                            blue.opacity(if focused { 0.18 } else { 0.08 }),
+                        .cleanable(true)
+                        .prefix(IconName::Search),
+                ),
+            )
+            .child(
+                Button::new("yt-search-submit")
+                    .primary()
+                    .px_5()
+                    .label(tr.t("navSearch").to_string())
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx))),
+            );
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_semibold()
+                    .child(tr.t("youtubeSearch").to_owned()),
+            )
+            .child(row)
+            .child(
+                Checkbox::new("remember-searches")
+                    .label(tr.t("searchRemember").to_owned())
+                    .checked(self.remember)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.remember = *checked;
+                        cx.notify();
+                    })),
+            )
+            .when(self.history_error, |col| {
+                col.child(
+                    div()
+                        .text_sm()
+                        .text_color(hsla(palette.red_btn))
+                        .child(tr.t("searchSaveFailed").to_owned()),
+                )
+            })
+    }
+
+    fn recent_queries(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let st = self.state.read(cx);
+        let tr = &st.translations;
+        let header = h_flex_dir(cx)
+            .justify_between()
+            .items_center()
+            .child(div().font_semibold().child(tr.t("searchRecent").to_owned()))
+            .child(
+                Button::new("clear-recent")
+                    .ghost()
+                    .label(tr.t("searchClear").to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_recent(None, cx))),
+            );
+        v_flex().gap_1().child(header).children(
+            st.config
+                .recent_youtube_searches
+                .iter()
+                .enumerate()
+                .map(|(i, term)| {
+                    let query = term.clone();
+                    h_flex_dir(cx)
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            gpui_kit::base::Button::new(("reuse", i))
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .py_2()
+                                .gap_2()
+                                .items_center()
+                                .accessibility_label(term.clone())
+                                .child(Icon::new(crate::assets::AppIcon::NavHistory))
+                                .child(div().flex_1().min_w_0().truncate().child(term.clone()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.query_input.update(cx, |input, cx| {
+                                        input.set_value(query.clone(), window, cx)
+                                    });
+                                    this.run_search(cx);
+                                })),
                         )
-                        .blur_radius(px(if focused { 30. } else { 20. })),
-                        BoxShadow::new(
-                            px(0.),
-                            px(0.),
-                            blue.opacity(if focused { 0.08 } else { 0.05 }),
+                        .child(
+                            Button::new(("remove-query", i))
+                                .ghost()
+                                .icon(IconName::Close)
+                                .accessibility_label(tr.t("delete").to_owned())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_recent(Some(i), cx)
+                                })),
                         )
-                        .blur_radius(px(if focused { 20. } else { 15. }))
-                        .inset(),
-                    ])
-                    .child(submit_button)
-                    .child(input_field);
-                let centered_row = v_flex()
-                    .w(relative(0.8))
-                    .max_w(px(650.))
-                    .mx_auto()
-                    .child(row);
-                toolbar.child(centered_row)
+                }),
+        )
+    }
+
+    fn remove_recent(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.edit_recent(cx, |recent| {
+            match index {
+                Some(i) if i < recent.len() => {
+                    recent.remove(i);
+                }
+                None => recent.clear(),
+                _ => (),
+            }
+        });
+        cx.notify();
+    }
+
+    fn edit_recent(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Vec<String>)) {
+        self.history_error = self.state.update(cx, |state, _| {
+            let previous = state.config.recent_youtube_searches.clone();
+            edit(&mut state.config.recent_youtube_searches);
+            if previous != state.config.recent_youtube_searches && state.try_save().is_err() {
+                state.config.recent_youtube_searches = previous;
+                return true;
+            }
+            false
+        });
+    }
+
+    fn visible_results(&self) -> Vec<&SearchResultItem> {
+        let mut items: Vec<_> = self
+            .results
+            .iter()
+            .filter(|item| match self.duration {
+                1 => item.duration > 0. && item.duration < 240.,
+                2 => (240.0..=1200.0).contains(&item.duration),
+                3 => item.duration > 1200.,
+                _ => true,
+            })
+            .collect();
+        match self.order {
+            1 => items.sort_by_key(|item| std::cmp::Reverse(item.published)),
+            2 => items.sort_by_key(|item| std::cmp::Reverse(item.view_count)),
+            _ => {}
+        }
+        items
+    }
+
+    fn render_filters(&self, visible: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let count = if self.duration == 0 {
+            visible.to_string()
+        } else {
+            format!("{} / {}", visible, self.results.len())
+        };
+        h_flex_dir(cx)
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .child(format!("{}  {count}", tr.t("searchResultsLabel"))),
+            )
+            .child(filter_menu(
+                Button::new("duration"),
+                tr.t("duration"),
+                vec![
+                    tr.t("duration").into(),
+                    "< 4:00".into(),
+                    "4:00 – 20:00".into(),
+                    "> 20:00".into(),
+                ],
+                self.duration,
+                |view, i, _| view.duration = i,
+                cx,
+            ))
+            .child(filter_menu(
+                Button::new("order"),
+                tr.t("searchSort"),
+                ["searchRelevance", "searchNewest", "searchViews"]
+                    .map(|k| tr.t(k).to_owned())
+                    .into(),
+                self.order,
+                |view, i, _| view.order = i,
+                cx,
+            ))
+    }
+
+    fn render_error(
+        &self,
+        message: &str,
+        palette: &ThemePalette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let red = hsla(palette.red_btn);
+        let details = Button::new("search-error-details")
+            .ghost()
+            .label(tr.t("errorDetails").to_owned())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_details = !this.show_details;
+                cx.notify();
+            }));
+        let summary = h_flex_dir(cx)
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(tr.t("errorSearch").to_owned()),
+            )
+            .child(details);
+        v_flex()
+            .gap_2()
+            .w_full()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(red)
+            .bg(red.opacity(0.1))
+            .text_sm()
+            .child(summary)
+            .when(self.show_details, |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .whitespace_normal()
+                        .child(message.to_owned()),
+                )
             })
     }
 
     fn render_results_region(
         &self,
         palette: &ThemePalette,
-        searching_label: String,
-        no_results_label: String,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-        let red = hsla(palette.red_btn);
-
-        let mut cards = Vec::with_capacity(self.results.len());
-        for (idx, item) in self.results.iter().enumerate() {
-            cards.push(self.render_result_card(idx, item, *palette, cx));
-        }
-
-        let scroll_list = v_flex()
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let state = self.state.read(cx);
+        let tr = &state.translations;
+        let list = v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
             .gap_2p5()
-            .smooth_y_scrollbar()
-            .when(!self.has_searched && !self.is_searching, |list| {
+            .smooth_y_scrollbar();
+        if self.submitted.is_empty() {
+            return if state.config.recent_youtube_searches.is_empty() {
                 list.items_center()
                     .justify_center()
                     .child(self.render_empty_search(palette, cx))
-            })
-            .when(self.is_searching, |list| {
-                let searching_state = v_flex()
+            } else {
+                list.child(self.recent_queries(cx))
+            }
+            .into_any_element();
+        }
+
+        let visible = self.visible_results();
+        let count = visible.len();
+        let cards = visible
+            .into_iter()
+            .map(|item| self.render_result_card(item, *palette, cx));
+        let mut list = list.children(cards);
+        if self.active.is_some() {
+            let key = if state.ytdlp_update.is_running() {
+                "waitingForYtdlpUpdate"
+            } else {
+                "searching"
+            };
+            list = list.child(
+                v_flex()
                     .items_center()
                     .gap_2()
                     .py_10()
                     .child(Spinner::new())
-                    .child(div().text_sm().text_color(muted).child(searching_label));
-                list.items_center().justify_center().child(searching_state)
-            })
-            .when(
-                self.has_searched && !self.is_searching && self.results.is_empty(),
-                |list| {
-                    let no_results_state = v_flex()
+                    .child(div().text_sm().child(tr.t(key).to_owned())),
+            );
+        } else {
+            if count == 0 && self.error_message.is_none() {
+                list = list.child(
+                    v_flex()
                         .items_center()
                         .gap_2()
                         .py_10()
-                        .text_color(muted)
                         .child(Icon::new(LucideIcon::Search).size(px(44.)))
                         .child(
                             div()
-                                .text_base()
                                 .font_semibold()
-                                .text_color(fg)
-                                .child(no_results_label),
-                        );
-                    list.items_center().justify_center().child(no_results_state)
-                },
-            )
-            .children(cards);
+                                .child(tr.t("noResultsFound").to_owned()),
+                        ),
+                );
+            }
+            if self.more {
+                list = list.child(
+                    Button::new("load-more")
+                        .outline()
+                        .label(if self.error_message.is_some() {
+                            tr.t("retry").to_owned()
+                        } else {
+                            tr.t("searchLoadMore").to_owned()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.fetch_page(cx))),
+                );
+            }
+        }
 
         v_flex()
             .w_full()
-            .max_w(px(980.))
-            .mx_auto()
             .flex_1()
             .min_h_0()
             .gap_4()
-            .when_some(self.error_message.as_ref(), |col, err| {
-                col.child(
-                    div()
-                        .w_full()
-                        .px_4()
-                        .py_3()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(red)
-                        .bg(red.opacity(0.1))
-                        .text_xs()
-                        .text_color(red)
-                        .child(err.clone()),
-                )
+            .when_some(self.error_message.as_deref(), |col, err| {
+                col.child(self.render_error(err, palette, cx))
             })
-            .child(scroll_list)
+            .when(!self.results.is_empty(), |col| {
+                col.child(self.render_filters(count, cx))
+            })
+            .child(list)
+            .into_any_element()
     }
 }
 
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (palette, search_label, searching_label, no_results_label) = {
-            let st = self.state.read(cx);
-            let tr = &st.translations;
-            (
-                active_palette_or(&st.config.theme, cx),
-                tr_or(tr, "youtubeSearch", "YouTube Search").to_string(),
-                if st.ytdlp_update.is_running() {
-                    tr_or(tr, "waitingForYtdlpUpdate", "Waiting for yt-dlp update…")
-                        .to_string()
-                } else {
-                    tr_or(tr, "searching", "Searching...").to_string()
-                },
-                tr_or(tr, "noResultsFound", "No results found").to_string(),
-            )
-        };
-
+        let palette = active_palette_or(&self.state.read(cx).config.theme, cx);
         let fg = hsla(palette.text);
-        let material = palette.uses_material_layout();
-
         v_flex()
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .px_5()
-            .pt(px(if material { 24. } else { 64. }))
+            .px_8()
+            .pt_6()
+            .max_w(px(1044.))
+            .mx_auto()
             .pb_5()
-            .gap(px(if material { 20. } else { 40. }))
+            .gap_4()
             .text_color(fg)
-            .child(self.render_query_controls(&palette, search_label, window, cx))
-            .child(self.render_results_region(
-                &palette,
-                searching_label,
-                no_results_label,
-                cx,
-            ))
+            .child(self.render_query_controls(&palette, window, cx))
+            .child(self.render_results_region(&palette, cx))
     }
 }
 
@@ -603,6 +760,7 @@ mod tests {
             thumbnail: String::new(),
             duration: 60.,
             duration_string: "1:00".to_string(),
+            ..Default::default()
         }
     }
 
@@ -625,12 +783,98 @@ mod tests {
             );
 
             view.update(cx, |view, cx| {
-                view.has_searched = true;
+                view.submitted = "sample".into();
                 view.results = vec![result()];
                 cx.notify();
             });
             window.render_frame(cx);
             assert!(window.try_find("search-empty-state").is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn filters_duration_and_sorts_without_changing_relevance(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            SearchView::new(state, window, cx)
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.results = [239., 240., 1200., 1201.]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, duration)| SearchResultItem {
+                        duration,
+                        published: i as i64,
+                        view_count: Some([1, 4, 3, 2][i]),
+                        ..result()
+                    })
+                    .collect();
+                for (filter, count) in [(1, 1), (2, 2), (3, 1), (0, 4)] {
+                    view.duration = filter;
+                    assert_eq!(view.visible_results().len(), count);
+                }
+                for (order, first) in [(1, 1201.), (2, 240.), (0, 239.)] {
+                    view.order = order;
+                    assert_eq!(view.visible_results()[0].duration, first);
+                }
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pagination_counts_duplicates_and_clear_discards_pending_results(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| AppState::new_for_test());
+            SearchView::new(state, window, cx)
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.submitted = "sample".into();
+                view.apply_page(0, Err(ytdownloader_core::ytdlp::YtdlError::YtDlpNotFound), cx);
+                assert!(view.more);
+                assert_eq!(view.offset, 0);
+                let page = (0..SEARCH_PAGE_SIZE)
+                    .map(|i| SearchResultItem {
+                        url: format!("https://www.youtube.com/watch?v=sample{i}"),
+                        ..result()
+                    })
+                    .collect();
+                view.apply_page(0, Ok(page), cx);
+                assert!(view.more);
+                assert!(view.state.read(cx).config.recent_youtube_searches.is_empty());
+                assert_eq!(view.offset, SEARCH_PAGE_SIZE);
+                view.duration = 1;
+                view.order = 2;
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("load-more").is_some());
+            view.update(cx, |view, cx| {
+                let duplicate = view.results[0].clone();
+                view.apply_page(0, Ok(vec![duplicate, result()]), cx);
+                assert_eq!(view.offset, SEARCH_PAGE_SIZE + 2);
+                assert_eq!(view.results.len(), SEARCH_PAGE_SIZE + 1);
+                assert_eq!((view.duration, view.order), (1, 2));
+                assert!(!view.more);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("load-more").is_none());
+            view.update(cx, |view, cx| {
+                let cancel = CancelHandle::new();
+                view.active = Some(cancel.clone());
+                view.workers = 1;
+                view.run_search(cx);
+                assert!(cancel.is_cancelled());
+                assert!(view.is_searching_now());
+                view.workers -= 1;
+                view.apply_page(0, Ok(vec![result()]), cx);
+                assert!(view.results.is_empty());
+                assert!(!view.is_searching_now());
+                assert!(view.submitted.is_empty());
+            });
         });
     }
 }

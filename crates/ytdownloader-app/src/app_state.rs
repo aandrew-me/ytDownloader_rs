@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
-use gpui_kit::{App, Div, Entity, EventEmitter, Styled as _, div};
+use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::{Anchor, App, ClipboardItem, Div, Entity, EventEmitter, Styled as _, Window, div};
 use ytdownloader_core::binaries::{
     BinaryPaths, YtDlpUpdateEvent, ffmpeg_version, ffprobe_version, js_runtime_version, ytdlp_version,
 };
@@ -18,6 +19,15 @@ pub(crate) const MISSING_YTDLP_OVERRIDE: &str =
 /// Horizontal flex row that flips to right-to-left when `LayoutDirection::global(cx)` is RTL.
 pub fn h_flex_dir(cx: &App) -> Div {
     gpui_kit::component::h_flex().flex_row_dir(cx)
+}
+
+pub(crate) fn copy_url(url: &str, tr: &Translations, window: &mut Window, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(url.to_owned()));
+    let message = tr.t("urlCopiedToClipboard").to_owned();
+    window.push_notification(
+        Notification::success(message).placement(Anchor::BottomLeft),
+        cx,
+    );
 }
 
 pub fn select_option_cursor() -> impl gpui_kit::IntoElement {
@@ -344,15 +354,19 @@ impl AppState {
     }
 
     pub fn save(&mut self) {
+        let _ = self.try_save();
+    }
+
+    pub fn try_save(&mut self) -> std::io::Result<()> {
         self.proxy_policy = self.config.proxy_policy();
         if !self.persist {
-            return;
+            return Ok(());
         }
         crate::http_img::set_proxy_policy(self.proxy_policy.clone());
-        if let Err(err) = self.config.save() {
+        self.config.save().inspect_err(|err| {
             self.logs
                 .push(LogLevel::Error, "config", format!("Failed to save config: {err}"));
-        }
+        })
     }
 
     pub fn proxy_url(&self) -> Option<String> {
@@ -439,6 +453,12 @@ impl AppState {
             &self.config.ffmpeg_source,
         );
         self.apply_probed_binaries(probe_binary_versions(binaries));
+    }
+
+    pub fn set_theme(&mut self, id: &str, cx: &mut App) {
+        crate::themes::transition_theme(id, cx);
+        self.config.theme = id.to_owned();
+        self.save();
     }
 
     pub fn set_locale(&mut self, locale: &str) {

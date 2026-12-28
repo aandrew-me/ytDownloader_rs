@@ -99,6 +99,12 @@ pub struct AppConfig {
     pub zoom_level: String,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(
+        default,
+        deserialize_with = "recent_searches",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub recent_youtube_searches: Vec<String>,
     #[serde(default)]
     pub auto_download_on_paste: bool,
     #[serde(default)]
@@ -126,6 +132,23 @@ pub struct AppConfig {
     /// Preserves unknown fields (such as Electron `bounds` / `isMaximized`).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+// Electron localStorage can supply a serialized array instead of a JSON array.
+fn recent_searches<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let mut value = Value::deserialize(deserializer)?;
+    if let Some(raw) = value.as_str() {
+        value = serde_json::from_str(raw).unwrap_or_default();
+    }
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|q| !q.trim().is_empty())
+        .take(8)
+        .map(str::to_owned)
+        .collect())
 }
 
 fn default_download_path_str() -> String {
@@ -244,6 +267,7 @@ impl Default for AppConfig {
             theme: default_theme(),
             zoom_level: default_zoom_level(),
             sidebar_collapsed: false,
+            recent_youtube_searches: Vec::new(),
             auto_download_on_paste: false,
             close_to_tray: false,
             auto_scroll_downloads: true,
@@ -406,12 +430,16 @@ impl AppConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(std::io::Error::other)?;
-        std::fs::write(path, json)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        io::Write::write_all(&mut file, &json)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|err| err.error)?;
 
         if self.cookie_source == "netscape"
             && let Some(parent) = path.parent()
@@ -771,6 +799,46 @@ fn parse_windows_proxy_server(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_replaces_the_profile_without_truncating_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.json");
+        std::fs::write(&path, "{}").unwrap();
+        let config = AppConfig::default();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Allow in-place writes but deny replacement while the reader is open.
+            let reader = std::fs::File::options().read(true).share_mode(3).open(&path).unwrap();
+            assert!(config.save_to(&path).is_err());
+            assert_eq!(std::io::read_to_string(reader).unwrap(), "{}");
+        }
+        #[cfg(unix)]
+        let reader = std::fs::File::open(&path).unwrap();
+        config.save_to(&path).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::io::read_to_string(reader).unwrap(), "{}");
+        assert_ne!(std::fs::read_to_string(path).unwrap(), "{}");
+    }
+
+    #[test]
+    fn recent_searches_accept_electron_strings_and_preserve_other_settings() {
+        let config: AppConfig = serde_json::from_value(serde_json::json!({
+            "recentYoutubeSearches": r#"["rust", null, " ", "gpui"]"#,
+            "preferredVideoQuality": 720,
+            "futureFlag": true,
+        }))
+        .unwrap();
+        assert_eq!(config.recent_youtube_searches, ["rust", "gpui"]);
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            saved["recentYoutubeSearches"],
+            serde_json::json!(["rust", "gpui"])
+        );
+        assert_eq!(saved["preferredVideoQuality"], 720);
+        assert_eq!(saved["futureFlag"], true);
+    }
 
     #[test]
     fn initializes_missing_config_without_replacing_existing_file() {

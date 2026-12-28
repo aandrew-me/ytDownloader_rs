@@ -9,6 +9,7 @@ name = "ytdownloader-rs"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "0.2"
 ytdownloader-core = { path = "../ytdownloader-core" }
 gpui-kit = "1.0.0"
 async-channel = "2.5"
