@@ -6,10 +6,9 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-const COLLAPSED_WIDTH: f32 = 68.0;
-const EXPANDED_WIDTH: f32 = 248.0;
+const COLLAPSED_WIDTH: f32 = 64.0;
 const MATERIAL_EXPANDED_WIDTH: f32 = 232.0;
-const SECTION_PADDING: f32 = 12.0;
+const SECTION_PADDING: f32 = 10.0;
 const BORDER_WIDTH: f32 = 1.0;
 pub const COLLAPSED_INNER_WIDTH: f32 = COLLAPSED_WIDTH - 2.0 * SECTION_PADDING - BORDER_WIDTH;
 
@@ -60,11 +59,11 @@ struct Sidebar {
 }
 
 impl RenderOnce for Sidebar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let expanded_width = if self.material {
             MATERIAL_EXPANDED_WIDTH
         } else {
-            EXPANDED_WIDTH
+            (172.0 + f32::from(window.viewport_size().width) * 0.05).clamp(232.0, 268.0)
         };
         let width = COLLAPSED_WIDTH + (expanded_width - COLLAPSED_WIDTH) * self.expanded;
         let footer_width = expanded_width - 2.0 * SECTION_PADDING - BORDER_WIDTH;
@@ -88,7 +87,7 @@ impl RenderOnce for Sidebar {
             .flex_none()
             .px(px(SECTION_PADDING))
             .pt_4()
-            .pb_7()
+            .pb_5()
             .child(self.header);
         let footer = v_flex()
             .gap_2()

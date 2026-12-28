@@ -473,11 +473,14 @@ impl PlaylistView {
                 (100.0 * self.batch_completed_count as f32 + current) / self.batch_total_count as f32
             }
         });
-        let selective =
-            (self.selective_is_downloading && self.selective_total_selected > 0).then(|| {
+        let selective = if self.selective_is_downloading && self.selective_total_selected > 0 {
+            Some(
                 (100.0 * self.selective_completed_count as f32 + self.selective_current_percent)
-                    / self.selective_total_selected as f32
-            });
+                    / self.selective_total_selected as f32,
+            )
+        } else {
+            None
+        };
         batch.into_iter().chain(selective)
     }
 
@@ -1347,6 +1350,12 @@ impl PlaylistView {
                                                 }
                                             });
                                         let hist_item = HistoryItem {
+                                            extra: [(
+                                                "mediaType".into(),
+                                                if target.is_video { "video" } else { "audio" }
+                                                    .into(),
+                                            )]
+                                            .into(),
                                             title: target.entry.title.clone(),
                                             url: target.entry.url.clone(),
                                             filename,
@@ -1794,6 +1803,7 @@ impl PlaylistView {
 
         h_flex()
             .id(id)
+            .test_support()
             .flex_1()
             .py_3()
             .px_5()
@@ -1813,8 +1823,10 @@ impl PlaylistView {
             } else {
                 colors.box_toggle
             })
-            .when(selected, |el| el.shadow_sm())
-            .hover(move |s| s.border_color(colors.blue))
+            .when(selected, |el| el.shadow_sm().border_color(colors.blue))
+            .when(!selected, |el| {
+                el.hover(move |s| s.border_color(colors.blue))
+            })
             .text_color(if selected { white() } else { colors.fg })
             .font_semibold()
             .text_base()

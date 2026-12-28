@@ -17,6 +17,9 @@ use crate::ytdlp::{
 
 #[derive(Debug, Clone, Default)]
 pub struct SearchResultItem {
+    pub view_count: Option<u64>,
+    pub published: i64,
+    pub date_only: bool,
     pub id: String,
     pub title: String,
     pub channel: String,
@@ -94,6 +97,15 @@ struct RawThumbnail {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawSearchResult {
+    #[serde(flatten)]
+    entry: RawFlatEntry,
+    view_count: Option<u64>,
+    timestamp: Option<i64>,
+    upload_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawFlatEntry {
     #[serde(default)]
     id: String,
@@ -168,7 +180,6 @@ fn extract_best_thumbnail(entry: &RawFlatEntry) -> String {
     entry
         .thumbnails
         .last()
-        .or_else(|| entry.thumbnails.first())
         .map(|t| t.url.clone())
         .filter(|u| !u.is_empty())
         .or_else(|| entry.thumbnail.clone())
@@ -183,14 +194,17 @@ pub fn parse_search_results_ndjson(stdout: &str) -> Vec<SearchResultItem> {
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(raw) = serde_json::from_str::<RawFlatEntry>(trimmed) else {
+        let Ok(result) = serde_json::from_str::<RawSearchResult>(trimmed) else {
             continue;
         };
+        let raw = result.entry;
         let url = resolve_entry_url(raw.url.as_deref(), &raw.id, "");
         if url.is_empty() {
             continue;
         }
-        let duration = raw.duration.unwrap_or(0.0);
+        let duration = raw.duration.unwrap_or_else(|| {
+            crate::utils::time_to_seconds(raw.duration_string.as_deref().unwrap_or_default())
+        });
         let duration_string = raw
             .duration_string
             .filter(|s| !s.trim().is_empty())
@@ -202,14 +216,28 @@ pub fn parse_search_results_ndjson(stdout: &str) -> Vec<SearchResultItem> {
                 }
             });
         let thumbnail = raw
-            .thumbnails
-            .first()
-            .map(|t| t.url.clone())
+            .thumbnail
             .filter(|u| !u.is_empty())
-            .or(raw.thumbnail)
+            .or_else(|| raw.thumbnails.last().map(|t| t.url.clone()))
             .unwrap_or_default();
-
+        let published = result
+            .timestamp
+            .or_else(|| {
+                let d = result.upload_date?;
+                let date = jiff::civil::Date::strptime("%Y%m%d", d).ok()?;
+                Some(
+                    date.at(0, 0, 0, 0)
+                        .in_tz("UTC")
+                        .ok()?
+                        .timestamp()
+                        .as_second(),
+                )
+            })
+            .unwrap_or_default();
         results.push(SearchResultItem {
+            published,
+            date_only: result.timestamp.is_none(),
+            view_count: result.view_count,
             id: raw.id,
             title: raw.title.unwrap_or_else(|| "No Title".to_string()),
             channel: raw.channel.or(raw.uploader).unwrap_or_default(),
@@ -222,13 +250,40 @@ pub fn parse_search_results_ndjson(stdout: &str) -> Vec<SearchResultItem> {
     results
 }
 
-/// Executes a YouTube search via `yt-dlp --flat-playlist -j -- ytsearch12:<query>`.
+pub const SEARCH_PAGE_SIZE: usize = 12;
+
 pub fn search_youtube(
     binaries: &BinaryPaths,
     query: &str,
     proxy: Option<&str>,
     cookie_args: &[String],
     logs: Option<&LogBuffer>,
+) -> Result<Vec<SearchResultItem>, YtdlError> {
+    search_youtube_page(binaries, query, 0, proxy, cookie_args, logs)
+}
+
+/// Fetch a page after the specified number of raw results, including duplicates.
+pub fn search_youtube_page(
+    binaries: &BinaryPaths,
+    query: &str,
+    offset: usize,
+    proxy: Option<&str>,
+    cookie_args: &[String],
+    logs: Option<&LogBuffer>,
+) -> Result<Vec<SearchResultItem>, YtdlError> {
+    search_youtube_page_with_cancel(
+        binaries, query, offset, proxy, cookie_args, logs, &CancelHandle::new(),
+    )
+}
+
+pub fn search_youtube_page_with_cancel(
+    binaries: &BinaryPaths,
+    query: &str,
+    offset: usize,
+    proxy: Option<&str>,
+    cookie_args: &[String],
+    logs: Option<&LogBuffer>,
+    cancel: &CancelHandle,
 ) -> Result<Vec<SearchResultItem>, YtdlError> {
     let q = query.trim();
     if q.is_empty() {
@@ -251,8 +306,13 @@ pub fn search_youtube(
         args.push("--js-runtime".to_string());
         args.push(js.to_string());
     }
-    args.push("--".to_string());
-    args.push(format!("ytsearch12:{q}"));
+    let end = offset.saturating_add(SEARCH_PAGE_SIZE);
+    args.extend([
+        "--playlist-start".into(),
+        offset.saturating_add(1).to_string(),
+        "--".into(),
+        format!("ytsearch{end}:{q}"),
+    ]);
 
     if let Some(log) = logs {
         log.push(
@@ -264,8 +324,12 @@ pub fn search_youtube(
 
     let output = subprocess::capture(
         new_command(yt_dlp).args(&args).stdin(Stdio::null()),
-        &CancelHandle::new(),
-    )?;
+        cancel,
+    )
+    .map_err(|err| process_error(cancel, err))?;
+    if cancel.is_cancelled() {
+        return Err(YtdlError::Cancelled);
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -277,14 +341,21 @@ pub fn search_youtube(
         }
     }
 
-    let items = parse_search_results_ndjson(&stdout);
-    if !output.status.success() && items.is_empty() {
+    if !output.status.success() {
         let msg = stderr.trim();
         return Err(YtdlError::ProcessFailed(if msg.is_empty() {
             format!("yt-dlp exited with status {}", output.status)
         } else {
             msg.to_string()
         }));
+    }
+    complete_search_page(&stdout)
+}
+
+fn complete_search_page(stdout: &str) -> Result<Vec<SearchResultItem>, YtdlError> {
+    let items = parse_search_results_ndjson(stdout);
+    if items.len() != stdout.lines().filter(|line| !line.trim().is_empty()).count() {
+        return Err(YtdlError::ProcessFailed("Incomplete search results".into()));
     }
     Ok(items)
 }
@@ -653,16 +724,22 @@ mod tests {
 
     #[test]
     fn parses_search_ndjson_with_fallback_urls_and_durations() {
-        let input = r#"{"id":"abc123","title":"First Video","channel":"Chan A","duration":125,"thumbnails":[{"url":"https://img/1.jpg"}]}
-{"id":"xyz789","title":"Second","uploader":"Up B","url":"https://youtu.be/xyz789","duration_string":"3:05"}
+        let input = r#"{"id":"abc123","title":"First Video","channel":"Chan A","view_count":55,"upload_date":"20240101","duration":125,"thumbnails":[{"url":"https://img/1.jpg"}]}
+{"id":"xyz789","timestamp":1704067200,"title":"Second","uploader":"Up B","url":"https://youtu.be/xyz789","duration_string":"3:05"}
 bad json line
 "#;
+        assert!(complete_search_page(input).is_err());
         let parsed = parse_search_results_ndjson(input);
+        assert!(parsed[0].date_only);
+        assert!(!parsed[1].date_only);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].url, "https://www.youtube.com/watch?v=abc123");
         assert_eq!(parsed[0].duration_string, "02:05");
         assert_eq!(parsed[0].channel, "Chan A");
         assert_eq!(parsed[1].url, "https://youtu.be/xyz789");
+        assert_eq!(parsed[0].published, 1704067200);
+        assert_eq!(parsed[0].view_count, Some(55));
+        assert_eq!(parsed[1].duration, 185.);
         assert_eq!(parsed[1].duration_string, "3:05");
         assert_eq!(parsed[1].channel, "Up B");
     }
@@ -673,7 +750,7 @@ bad json line
             "title": "My / Cool: Playlist?",
             "channel": "MainChan",
             "entries": [
-                {"id": "v1", "title": "Ep 1", "duration": 90},
+                {"id": "v1", "title": "Ep 1", "duration": 90, "view_count": "unknown"},
                 null,
                 {"id": "v2", "title": "Ep 2", "url": "https://youtu.be/v2", "channel": "Guest"}
             ]

@@ -3,58 +3,30 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::select_choice::filter_menu;
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _,
-    WindowExt as _, v_flex,
+    Disableable as _, Icon, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _, v_flex,
 };
 use gpui_kit::{
-    Anchor, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, HitboxBehavior, Hsla,
-    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
-    Render, ScrollEvent, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
-    canvas, div, list, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, DispatchPhase, Entity, HitboxBehavior, InteractiveElement as _,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Render, ScrollEvent,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, Window, canvas, div, list,
+    prelude::FluentBuilder as _, px,
 };
-use ytdownloader_core::history::{HistoryItem, HistoryStats, format_display_date, format_duration_short};
-use ytdownloader_core::i18n::Translations;
+use ytdownloader_core::history::{HistoryItem, format_display_date, format_duration_short};
 use ytdownloader_core::utils::format_bytes;
 use ytdownloader_core::ytdlp::reveal_in_file_manager;
 
-use crate::app_state::{AppState, h_flex_dir};
+use crate::app_state::{AppState, copy_url, h_flex_dir};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::smooth_scroll::smooth_scroll_listener;
 use crate::themes::{ThemePalette, active_palette_or, hsla};
-
-#[derive(Clone)]
-struct FormatFilterOption {
-    title: SharedString,
-    value: String,
-}
-
-impl SelectItem for FormatFilterOption {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .child(self.title())
-            .child(crate::app_state::select_option_cursor())
-    }
-}
 
 #[derive(Clone)]
 enum HistoryRemoval {
@@ -65,172 +37,139 @@ enum HistoryRemoval {
 pub struct HistoryView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
-    format_select: Entity<SelectState<Vec<FormatFilterOption>>>,
+    formats: Vec<String>,
+    format: String,
+    media: usize,
+    order: usize,
     list_state: ListState,
     filtered_items: Rc<Vec<HistoryItem>>,
-    stats: HistoryStats,
     history_dirty: bool,
     load_warning_shown: bool,
     toast: Option<(String, bool)>,
     _subs: Vec<Subscription>,
 }
 
-fn tr_or<'a>(tr: &'a Translations, key: &'a str, fallback: &'a str) -> &'a str {
-    let val = tr.t(key);
-    if val == key { fallback } else { val }
+fn media_type(item: &HistoryItem) -> &str {
+    if let Some(kind @ ("audio" | "video")) = item.extra.get("mediaType").and_then(|v| v.as_str()) {
+        return kind;
+    }
+    match item.format.to_ascii_lowercase().as_str() {
+        "mp3" | "m4a" | "opus" | "wav" | "flac" | "alac" | "ogg" | "aac" | "oga" | "aiff"
+        | "wma" | "mka" => "audio",
+        "auto" | "mp4" | "webm" | "mkv" | "avi" | "mov" | "m4v" | "flv" | "wmv" | "ts" | "3gp"
+        | "mpg" | "mpeg" => "video",
+        _ => "",
+    }
 }
 
-fn is_audio_format(fmt: &str) -> bool {
-    matches!(
-        fmt.to_ascii_lowercase().as_str(),
-        "mp3" | "m4a" | "opus" | "wav" | "flac" | "alac" | "ogg" | "aac"
-    )
+fn downloaded_at(item: &HistoryItem) -> Option<jiff::Timestamp> {
+    i64::try_from(item.timestamp)
+        .ok()
+        .filter(|&n| n > 0)
+        .and_then(|n| jiff::Timestamp::from_millisecond(n).ok())
+        .or_else(|| item.download_date.parse().ok())
 }
 
-fn history_row_height_hint(window: &Window) -> gpui_kit::Pixels {
-    // Thumbnail, borders, vertical padding, and spacing between cards.
-    px(62.) + window.rem_size() * 2.375
+fn local_day(item: &HistoryItem) -> String {
+    downloaded_at(item)
+        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).date().to_string())
+        .unwrap_or_else(|| format_display_date(&item.download_date))
 }
+
+fn sort_history(items: &mut [&HistoryItem], order: usize) {
+    use std::cmp::Reverse;
+    match order {
+        1 => items.sort_by_cached_key(|item| downloaded_at(item).unwrap_or(jiff::Timestamp::MAX)),
+        2 => items.sort_by_cached_key(|item| item.title.to_lowercase()),
+        3 => items.sort_by_key(|item| Reverse(item.file_size)),
+        _ => items.sort_by_cached_key(|item| Reverse(downloaded_at(item))),
+    }
+}
+
+// Thumbnail, vertical padding and the bottom divider.
+const HISTORY_ROW_HEIGHT: gpui_kit::Pixels = px(54. + 2. * 13. + 1.);
 
 impl HistoryView {
     fn render_header(
         &self,
         palette: ThemePalette,
-        title_label: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let total_count = self.stats.total_downloads;
-        let box_main = palette.surface_color(palette.box_main);
-        let border = palette.surface_border();
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-
-        let export_csv = self.render_export_button(
-            "hist-export-csv",
-            LucideIcon::FileSpreadsheet,
-            "CSV",
-            true,
-            cx,
-        );
-        let export_json =
-            self.render_export_button("hist-export-json", LucideIcon::FileText, "JSON", false, cx);
+        let state = self.state.read(cx);
+        let tr = &state.translations;
+        let heading = h_flex_dir(cx)
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_bold()
+                    .child(tr.t("history").to_owned()),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(hsla(palette.text).opacity(0.75))
+                    .child(self.filtered_items.len().to_string()),
+            );
+        let view = cx.weak_entity();
+        let csv = tr.t("exportAsCsv").to_owned();
+        let json = tr.t("exportAsJson").to_owned();
+        let clear = tr.t("clearAllHistory").to_owned();
+        let options = Button::new("history-options")
+            .ghost()
+            .when(!state.history.items().is_empty(), |button| button.cursor_pointer())
+            .with_size(Size::Size(px(36.)))
+            .icon(LucideIcon::Ellipsis)
+            .accessibility_label(tr.t("moreOptions").to_owned())
+            .disabled(state.history.items().is_empty())
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu;
+                for (label, icon, as_csv) in [
+                    (&csv, LucideIcon::FileSpreadsheet, true),
+                    (&json, LucideIcon::FileText, false),
+                ] {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label.clone()).icon(icon).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.export_history(as_csv, cx));
+                        },
+                    ));
+                }
+                let view = view.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(clear.clone())
+                        .icon(AppIcon::Trash)
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
+                            });
+                        }),
+                )
+            });
 
         h_flex_dir(cx)
             .w_full()
             .items_center()
             .justify_between()
-            .gap_3()
-            .child(
-                h_flex_dir(cx)
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_lg().font_semibold().child(title_label))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(6.))
-                            .bg(box_main)
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("{total_count} items")),
-                    ),
-            )
-            .child(
-                h_flex_dir(cx)
-                    .items_center()
-                    .gap_2()
-                    .child(export_csv)
-                    .child(export_json),
-            )
-    }
-
-    fn render_export_button(
-        &self,
-        id: &'static str,
-        icon: LucideIcon,
-        label: &'static str,
-        as_csv: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        let has_any_history = self.stats.total_downloads > 0;
-
-        neutral_history_button(Button::new(id).cursor_pointer(), cx)
-            .with_size(Size::Small)
-            .icon(icon)
-            .label(label)
-            .when(!has_any_history, |control| {
-                control.disabled(true).cursor_default()
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.export_history(as_csv, cx);
-            }))
+            .child(heading)
+            .child(options)
     }
 
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = {
-            let st = state.read(cx);
-            tr_or(&st.translations, "searchByTitleOrUrl", "Search by title or URL...").to_string()
-        };
-        let all_formats_label = {
-            let st = state.read(cx);
-            tr_or(&st.translations, "allFormats", "All Formats").to_string()
-        };
-
+        let placeholder = state
+            .read(cx)
+            .translations
+            .t("searchByTitleOrUrl")
+            .to_owned();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let format_options = vec![
-            FormatFilterOption {
-                title: SharedString::from(all_formats_label),
-                value: String::new(),
-            },
-            FormatFilterOption {
-                title: "MP4".into(),
-                value: "mp4".into(),
-            },
-            FormatFilterOption {
-                title: "MKV".into(),
-                value: "mkv".into(),
-            },
-            FormatFilterOption {
-                title: "WebM".into(),
-                value: "webm".into(),
-            },
-            FormatFilterOption {
-                title: "MP3".into(),
-                value: "mp3".into(),
-            },
-            FormatFilterOption {
-                title: "M4A".into(),
-                value: "m4a".into(),
-            },
-            FormatFilterOption {
-                title: "Opus".into(),
-                value: "opus".into(),
-            },
-            FormatFilterOption {
-                title: "FLAC".into(),
-                value: "flac".into(),
-            },
-        ];
-        let format_select = cx.new(|cx| {
-            SelectState::new(format_options, Some(IndexPath::default().row(0)), window, cx)
-        });
-
         let search_sub = cx.subscribe(&search_input, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
-                this.history_dirty = true;
-                this.list_state.scroll_to(ListOffset::default());
+                this.reset_filters_scroll();
                 cx.notify();
             }
         });
-        let format_sub =
-            cx.subscribe(&format_select, |this, _, _: &SelectEvent<Vec<FormatFilterOption>>, cx| {
-                this.history_dirty = true;
-                this.list_state.scroll_to(ListOffset::default());
-                cx.notify();
-            });
         let history_sub = cx.observe(&state, |this, _, cx| {
             this.history_dirty = true;
             cx.notify();
@@ -239,18 +178,20 @@ impl HistoryView {
         Self {
             state,
             search_input,
-            format_select,
+            formats: Vec::new(),
+            format: String::new(),
+            media: 0,
+            order: 0,
             list_state: ListState::new(0, ListAlignment::Top, px(120.)),
             filtered_items: Rc::default(),
-            stats: HistoryStats::default(),
             history_dirty: true,
             load_warning_shown: false,
             toast: None,
-            _subs: vec![search_sub, format_sub, history_sub],
+            _subs: vec![search_sub, history_sub],
         }
     }
 
-    fn refresh_history(&mut self, window: &Window, cx: &App) {
+    fn refresh_history(&mut self, cx: &App) {
         if !self.history_dirty {
             return;
         }
@@ -263,16 +204,35 @@ impl HistoryView {
             self.load_warning_shown = true;
         }
         let search = self.search_input.read(cx).value();
-        let format = self.format_select.read(cx).selected_value();
-        let items = history.filter(&search, format.map_or("", String::as_str));
+        let media = ["", "video", "audio"][self.media];
+        let matches = |item: &HistoryItem| media.is_empty() || media_type(item) == media;
+        self.formats = history
+            .items()
+            .iter()
+            .filter(|i| matches(i))
+            .map(|i| i.format.to_ascii_lowercase())
+            .filter(|f| !f.is_empty() && f != "unknown")
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !self.formats.contains(&self.format) {
+            self.format.clear();
+        }
+        let mut items = history.filter(&search, &self.format);
+        items.retain(|i| matches(i));
+        sort_history(&mut items, self.order);
         if !items.iter().copied().eq(self.filtered_items.iter()) {
             let scroll_top = self.list_state.logical_scroll_top();
             self.list_state
-                .reset_with_uniform_height(items.len(), history_row_height_hint(window));
+                .reset_with_uniform_height(items.len(), HISTORY_ROW_HEIGHT);
             self.list_state.scroll_to(scroll_top);
             self.filtered_items = Rc::new(items.into_iter().cloned().collect());
         }
-        self.stats = history.stats();
+    }
+
+    fn reset_filters_scroll(&mut self) {
+        self.history_dirty = true;
+        self.list_state.scroll_to(ListOffset::default());
     }
 
     fn render_download_list(
@@ -281,22 +241,48 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let previous_width = self.list_state.viewport_bounds().size.width;
+        let compact = previous_width > px(0.) && previous_width <= px(520.);
+        let today = jiff::Zoned::now().date();
         let items = self.filtered_items.clone();
         let view = cx.entity();
-        let count = items.len();
         let list = list(self.list_state.clone(), move |index, _, cx| {
             view.update(cx, |this, cx| {
+                let day = local_day(&items[index]);
+                let heading = this.order < 2
+                    && !day.is_empty()
+                    && (index == 0 || local_day(&items[index - 1]) != day);
                 div()
-                    .when(index + 1 < count, |row| row.pb_2p5())
-                    .child(this.render_history_item(index, &items[index], palette, cx))
+                    .when(heading, |row| {
+                        let tr = &this.state.read(cx).translations;
+                        let label = match day.parse::<jiff::civil::Date>() {
+                            Ok(date) if date == today => tr.t("today").to_owned(),
+                            Ok(date) if date.tomorrow().ok() == Some(today) => {
+                                tr.t("yesterday").to_owned()
+                            }
+                            Ok(date) if tr.locale.starts_with("en") => {
+                                date.strftime("%b %-d, %Y").to_string()
+                            }
+                            _ => day,
+                        };
+                        row.child(
+                            div()
+                                .pt_6()
+                                .pb_2()
+                                .text_size(px(15.))
+                                .font_bold()
+                                .child(label),
+                        )
+                    })
+                    .child(this.render_history_item(index, &items[index], palette, compact, cx))
                     .into_any_element()
             })
         })
         .size_full();
 
-        let on_scroll = smooth_scroll_listener("history-wheel".into(), &self.list_state, window, cx);
+        let on_scroll =
+            smooth_scroll_listener("history-wheel".into(), &self.list_state, window, cx);
         let state = self.list_state.clone();
-        let previous_width = state.viewport_bounds().size.width;
         div()
             .id("history-list")
             .test_support()
@@ -309,7 +295,7 @@ impl HistoryView {
                     move |bounds, window, _| {
                         // GPUI discards height estimates when the list width changes.
                         if previous_width != bounds.size.width {
-                            state.with_uniform_item_height(history_row_height_hint(window));
+                            state.with_uniform_item_height(HISTORY_ROW_HEIGHT);
                             window.request_animation_frame();
                         }
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -317,7 +303,9 @@ impl HistoryView {
                     move |_, hitbox, window, _| {
                         // Handle the wheel before GPUI's list applies its default scroll step.
                         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                            if phase == DispatchPhase::Capture
+                                && hitbox.should_handle_scroll(window)
+                            {
                                 on_scroll(event, window, cx);
                             }
                         });
@@ -344,25 +332,16 @@ impl HistoryView {
         let tr = &self.state.read(cx).translations;
         let (label, prompt) = match &removal {
             HistoryRemoval::DeleteItem { title, .. } => {
-                let prompt = tr_or(
-                    tr,
-                    "confirmDeleteHistoryItem",
-                    "Are you sure you want to delete this item from history?",
-                );
-                (tr_or(tr, "delete", "Delete"), format!("{prompt} ({title})"))
+                let prompt = tr.t("confirmDeleteHistoryItem");
+                (tr.t("delete"), format!("{prompt} ({title})"))
             }
             HistoryRemoval::ClearAll => (
-                tr_or(tr, "clearAllHistory", "Clear All History"),
-                tr_or(
-                    tr,
-                    "confirmClearAllHistory",
-                    "Are you sure you want to clear all download history? This cannot be undone!",
-                )
-                .to_string(),
+                tr.t("clearAllHistory"),
+                tr.t("confirmClearAllHistory").to_owned(),
             ),
         };
-        let label = SharedString::from(label.to_string());
-        let cancel = SharedString::from(tr_or(tr, "cancel", "Cancel").to_string());
+        let label = SharedString::from(label.to_owned());
+        let cancel = SharedString::from(tr.t("cancel").to_owned());
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let view = view.clone();
@@ -439,297 +418,231 @@ impl HistoryView {
         .detach();
     }
 
-    fn render_stat_card(
-        label: &str,
-        value: String,
-        palette: ThemePalette,
-    ) -> impl IntoElement {
-        let box_main = palette.surface_color(palette.box_main);
-        let border = palette.surface_border();
-        let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
-
-        v_flex()
-            .flex_1()
-            .min_w(px(170.))
-            .px_4()
-            .py_3()
-            .gap_1()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(box_main)
-            .child(
-                div()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(muted)
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .text_lg()
-                    .font_bold()
-                    .text_color(fg)
-                    .child(value),
-            )
-    }
-
     fn render_history_item(
         &self,
         row_idx: usize,
         item: &HistoryItem,
         palette: ThemePalette,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let box_main = palette.surface_color(palette.box_main);
         let box_toggle = palette.surface_color(palette.box_toggle);
         let border = palette.surface_border();
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.7);
-        let blue = hsla(palette.blue_btn);
-        let red = hsla(palette.red_btn);
-
-        let (
-            copy_label,
-            open_label,
-            delete_label,
-            format_label,
-            size_label,
-            date_label,
-            duration_label,
-        ) = {
-            let tr = &self.state.read(cx).translations;
-            (
-                tr_or(tr, "copyUrl", "Copy URL").to_string(),
-                tr_or(tr, "open", "Open").to_string(),
-                tr_or(tr, "delete", "Delete").to_string(),
-                tr_or(tr, "format", "Format").to_string(),
-                tr_or(tr, "size", "Size").to_string(),
-                tr_or(tr, "date", "Date").to_string(),
-                tr_or(tr, "duration", "Duration").to_string(),
-            )
-        };
-
-        let item_id = item.id.clone();
-        let item_title = item.title.clone();
-        let item_url = item.url.clone();
-        let item_path = item.file_path.clone();
-        let format_upper = item.format.to_ascii_uppercase();
-        let fmt_display = if item.format.is_empty() {
-            "unknown".to_string()
+        let muted = fg.opacity(0.74);
+        let audio = media_type(item) == "audio";
+        let accent = hsla(if audio {
+            palette.green_btn
         } else {
-            item.format.clone()
+            palette.blue_btn
+        });
+        let tr = &self.state.read(cx).translations;
+        let format = if item.format.eq_ignore_ascii_case("auto") {
+            tr.t("auto").to_owned()
+        } else {
+            item.format.to_ascii_uppercase()
         };
-        let duration_str = format_duration_short(item.duration);
-        let is_audio = is_audio_format(&item.format);
+        let mut details = Vec::new();
+        if item.file_size > 0 {
+            details.push(format_bytes(item.file_size));
+        }
+        if item.duration > 0. {
+            details.push(format_duration_short(item.duration));
+        }
+        if self.order >= 2 {
+            details.push(local_day(item));
+        }
+        if let Some(time) = downloaded_at(item) {
+            details.push(
+                time.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime(if tr.locale.starts_with("en") {
+                        "%-I:%M %p"
+                    } else {
+                        "%H:%M"
+                    })
+                    .to_string(),
+            );
+        }
+        let thumbnail = v_flex()
+            .id(("history-thumbnail", row_idx))
+            .test_support()
+            .w(px(if audio || compact { 54. } else { 96. }))
+            .h(px(54.))
+            .flex_shrink_0()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(6.))
+            .bg(box_toggle);
+        let thumbnail = if is_http_url(&item.thumbnail) {
+            thumbnail.child(thumbnail_img(&item.thumbnail))
+        } else {
+            let icon = if audio {
+                LucideIcon::Music
+            } else {
+                LucideIcon::Video
+            };
+            thumbnail
+                .items_center()
+                .justify_center()
+                .text_color(fg.opacity(0.85))
+                .child(Icon::new(icon).size_5())
+        };
+        let thumbnail = h_flex_dir(cx)
+            .w(px(if compact { 54. } else { 96. }))
+            .flex_shrink_0()
+            .justify_center()
+            .child(thumbnail);
+        let metadata = h_flex_dir(cx)
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_size(px(13.))
+            .text_color(muted)
+            .when(!format.is_empty() && format != "UNKNOWN", |row| {
+                row.child(
+                    div()
+                        .px_1p5()
+                        .rounded_sm()
+                        .py(px(2.))
+                        .text_size(px(11.))
+                        .font_bold()
+                        .bg(accent.opacity(0.16))
+                        .text_color(fg)
+                        .child(format),
+                )
+            })
+            .child(details.join(" · "));
+        let info = v_flex()
+            .id(("history-info", row_idx))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_semibold()
+                    .text_color(fg)
+                    .whitespace_normal()
+                    .line_height(px(21.))
+                    .line_clamp(2)
+                    .child(item.title.clone()),
+            )
+            .child(metadata);
 
         h_flex_dir(cx)
             .id(("hist-item", row_idx))
             .test_support()
             .w_full()
-            .px_4()
-            .py_3p5()
-            .gap_4()
+            .when(!compact, |row| row.px_2())
+            .py(px(13.))
+            .gap(px(if compact { 8. } else { 16. }))
             .items_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(box_main)
-            .hover(|s| s.border_color(blue))
-            .when(is_http_url(&item.thumbnail), |row_el| {
-                let badge = if format_upper.is_empty() {
-                    "FILE".to_string()
-                } else {
-                    format_upper.clone()
-                };
-                row_el.child(
-                    div()
-                        .w(px(96.))
-                        .h(px(60.))
-                        .flex_shrink_0()
-                        .relative()
-                        .overflow_hidden()
-                        .rounded(px(8.))
-                        .bg(box_toggle)
-                        .child(thumbnail_img(&item.thumbnail))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(px(4.))
-                                .left(px(4.))
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(4.))
-                                .bg(gpui_kit::black().opacity(0.75))
-                                .text_size(px(10.))
-                                .font_bold()
-                                .text_color(gpui_kit::white())
-                                .child(badge),
-                        ),
+            .border_b_1()
+            .border_color(border.opacity(0.8))
+            .hover(|s| s.bg(palette.surface_color(palette.box_main)))
+            .child(thumbnail)
+            .child(info)
+            .child(self.render_item_actions(row_idx, item, cx))
+    }
+
+    fn render_item_actions(
+        &self,
+        index: usize,
+        item: &HistoryItem,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        let action = |id: &'static str| {
+            // GPUI sizes the icon at 75% of the button preset. Keep the hit area independent.
+            Button::new((id, index))
+                .ghost()
+                .cursor_pointer()
+                .with_size(Size::Size(px(24.)))
+                .size(px(36.))
+        };
+        let mut actions = h_flex_dir(cx).flex_shrink_0().items_center().gap(px(2.));
+        if !item.file_path.is_empty() {
+            let path = item.file_path.clone();
+            let reveal = action("hist-open")
+                .icon(AppIcon::Folder)
+                .tooltip(tr.t("historyReveal").to_owned())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let path = Path::new(&path);
+                    let message = if !path.exists() {
+                        format!("File no longer exists: {}", path.display())
+                    } else if let Err(err) = reveal_in_file_manager(path) {
+                        format!("Failed to open file: {err}")
+                    } else {
+                        return;
+                    };
+                    this.toast = Some((message, true));
+                    cx.notify();
+                }));
+            actions = actions.child(reveal);
+        }
+        if !item.url.is_empty() {
+            let url = item.url.clone();
+            let copy = action("hist-copy")
+                .icon(LucideIcon::Link)
+                .tooltip(tr.t("copyUrl").to_owned())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let tr = this.state.read(cx).translations.clone();
+                    copy_url(&url, &tr, window, cx);
+                }));
+            actions = actions.child(copy);
+        }
+        let removal = HistoryRemoval::DeleteItem {
+            id: item.id.clone(),
+            title: item.title.clone(),
+        };
+        let view = cx.weak_entity();
+        let label = tr.t("historyRemove").to_owned();
+        let options = action("history-item-options")
+            .icon(LucideIcon::Ellipsis)
+            .accessibility_label(tr.t("moreOptions").to_owned())
+            .dropdown_menu(move |menu, _, _| {
+                let view = view.clone();
+                let removal = removal.clone();
+                menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .icon(AppIcon::Trash)
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.confirm_removal(removal.clone(), window, cx);
+                            });
+                        }),
                 )
-            })
-            .when(!is_http_url(&item.thumbnail), |row_el| {
-                row_el.child(
-                    v_flex()
-                        .w(px(76.))
-                        .h(px(60.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .rounded(px(8.))
-                        .bg(box_toggle)
-                        .text_color(fg.opacity(0.85))
-                        .child(
-                            Icon::new(if is_audio {
-                                LucideIcon::Music
-                            } else {
-                                LucideIcon::Video
-                            })
-                            .size(px(20.)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_bold()
-                                .child(if format_upper.is_empty() {
-                                    "FILE".to_string()
-                                } else {
-                                    format_upper.clone()
-                                }),
-                        ),
-                )
-            })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg)
-                            .truncate()
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        h_flex_dir(cx)
-                            .flex_wrap()
-                            .gap_4()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(meta_pair(&format_label, &fmt_display, fg, cx))
-                            .child(meta_pair(&size_label, &format_bytes(item.file_size), fg, cx))
-                            .child(meta_pair(
-                                &date_label,
-                                &format_display_date(&item.download_date),
-                                fg,
-                                cx,
-                            ))
-                            .when(!duration_str.is_empty(), |row| {
-                                row.child(meta_pair(&duration_label, &duration_str, fg, cx))
-                            }),
-                    ),
-            )
-            .child(
-                h_flex_dir(cx)
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .when(!item_url.is_empty(), |row| {
-                        let url_copy = item_url.clone();
-                        row.child(
-                            history_action(
-                                Button::new(("hist-copy", row_idx)),
-                                blue,
-                                HistoryAction::Neutral,
-                                cx,
-                            )
-                            .with_size(Size::Small)
-                            .icon(IconName::Copy)
-                            .label(copy_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    url_copy.clone(),
-                                ));
-                                let msg = tr_or(
-                                    &this.state.read(cx).translations,
-                                    "urlCopiedToClipboard",
-                                    "URL copied to clipboard",
-                                )
-                                .to_string();
-                                window.push_notification(
-                                    Notification::success(msg).placement(Anchor::BottomLeft),
-                                    cx,
-                                );
-                            })),
-                        )
-                    })
-                    .when(!item_path.is_empty(), |row| {
-                        let open_path = item_path.clone();
-                        row.child(
-                            history_action(
-                                Button::new(("hist-open", row_idx)),
-                                blue,
-                                HistoryAction::Neutral,
-                                cx,
-                            )
-                            .with_size(Size::Small)
-                            .icon(IconName::FolderOpen)
-                            .label(open_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let p = Path::new(&open_path);
-                                if p.exists() {
-                                    if let Err(err) = reveal_in_file_manager(p) {
-                                        this.toast =
-                                            Some((format!("Failed to open file: {err}"), true));
-                                        cx.notify();
-                                    }
-                                } else {
-                                    this.toast = Some((
-                                        format!("File no longer exists: {}", p.display()),
-                                        true,
-                                    ));
-                                    cx.notify();
-                                }
-                            })),
-                        )
-                    })
-                    .child(
-                        history_action(
-                            Button::new(("hist-del", row_idx)),
-                            red,
-                            HistoryAction::Destructive,
-                            cx,
-                        )
-                        .with_size(Size::Small)
-                        .icon(Icon::new(AppIcon::Trash))
-                        .label(delete_label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.confirm_removal(
-                                HistoryRemoval::DeleteItem {
-                                    id: item_id.clone(),
-                                    title: item_title.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        })),
-                    ),
-            )
+            });
+        actions.child(options)
     }
 
     fn render_history_controls(
         &self,
-        clear_all_label: String,
-        has_any_history: bool,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let red = hsla(palette.red_btn);
-
+        let tr = &self.state.read(cx).translations;
+        let surface = palette.surface_color(palette.box_main);
+        let filter = |id: &'static str| {
+            Button::new(id)
+                .h(px(40.))
+                .px_4()
+                .bg(surface)
+                .border_color(palette.surface_border())
+                .rounded(px(8.))
+        };
+        let mut formats = vec![tr.t("allFormats").to_owned()];
+        formats.extend(self.formats.iter().map(|f| f.to_ascii_uppercase()));
+        let selected = self
+            .formats
+            .iter()
+            .position(|f| f == &self.format)
+            .map_or(0, |i| i + 1);
+        let order = ["searchNewest", "historyOldest", "title", "historyLargest"]
+            .map(|key| tr.t(key).to_owned())
+            .into();
         h_flex_dir(cx)
             .w_full()
             .flex_wrap()
@@ -738,34 +651,77 @@ impl HistoryView {
             .child(
                 div().flex_1().min_w(px(220.)).child(
                     Input::new(&self.search_input)
+                        .h(px(40.))
+                        .bg(surface)
+                        .border_color(palette.surface_border())
+                        .rounded(px(8.))
                         .cleanable(true)
                         .prefix(IconName::Search),
                 ),
             )
-            .child(
-                div()
-                    .w(px(160.))
-                    .child(Select::new(&self.format_select).cursor_pointer()),
-            )
-            .child(
-                history_action(
-                    Button::new("hist-clear-all"),
-                    red,
-                    HistoryAction::Destructive,
-                    cx,
-                )
-                .with_size(Size::Medium)
-                .icon(Icon::new(AppIcon::Trash))
-                .label(clear_all_label)
-                .when(!has_any_history, |control| {
-                    control
-                        .disabled(true)
-                        .cursor_default()
-                        .bg(cx.theme().secondary.opacity(0.45))
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.confirm_removal(HistoryRemoval::ClearAll, window, cx);
-                })),
+            .child(filter_menu(
+                filter("history-format"),
+                tr.t("format"),
+                formats,
+                selected,
+                |view, i, label| {
+                    view.format = if i == 0 {
+                        String::new()
+                    } else {
+                        label.to_ascii_lowercase()
+                    };
+                    view.reset_filters_scroll();
+                },
+                cx,
+            ))
+            .child(filter_menu(
+                filter("history-sort"),
+                tr.t("searchSort"),
+                order,
+                self.order,
+                |view, i, _| {
+                    view.order = i;
+                    view.reset_filters_scroll();
+                },
+                cx,
+            ))
+    }
+
+    fn media_tabs(&self, palette: ThemePalette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let tr = &self.state.read(cx).translations;
+        h_flex_dir(cx)
+            .w_full()
+            .gap_5()
+            .border_b_1()
+            .border_color(palette.surface_border())
+            .children(
+                ["historyAll", "video", "audio"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, key)| {
+                        div()
+                            .border_b_2()
+                            .hover(|tab| tab.border_color(hsla(palette.blue_btn)))
+                            .border_color(hsla(palette.blue_btn).opacity(if index == self.media {
+                                1.
+                            } else {
+                                0.
+                            }))
+                            .child(
+                                Button::new(("history-media", index))
+                                    .ghost()
+                                    .cursor_pointer()
+                                    .when(index == self.media, |button| button.font_semibold())
+                                    .px_1()
+                                    .h(px(42.))
+                                    .label(tr.t(key).to_owned())
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.media = index;
+                                        view.reset_filters_scroll();
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
             )
     }
 
@@ -807,179 +763,109 @@ impl HistoryView {
     }
 }
 
-enum HistoryAction {
-    Neutral,
-    Destructive,
-}
-
-fn neutral_history_button(button: Button, cx: &App) -> Button {
-    let theme = cx.theme();
-    button
-        .secondary()
-        .bg(theme.secondary)
-        .border_1()
-        .border_color(theme.border)
-}
-
-fn history_action(button: Button, color: Hsla, action: HistoryAction, cx: &App) -> Button {
-    let button = button.cursor_pointer();
-
-    match action {
-        HistoryAction::Neutral => neutral_history_button(button, cx),
-        HistoryAction::Destructive => {
-            let theme = cx.theme();
-            button
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(color)
-                        .foreground(theme.foreground.blend(color.opacity(0.22)))
-                        .hover(color.opacity(0.34))
-                        .active(color.opacity(0.44)),
-                )
-                .bg(color.opacity(0.20))
-                .border_1()
-                .border_color(color.opacity(0.38))
-        }
-    }
-}
-
-fn meta_pair(label: &str, value: &str, value_color: Hsla, cx: &App) -> impl IntoElement {
-    h_flex_dir(cx)
-        .gap_1()
-        .child(format!("{label}:"))
-        .child(
-            div()
-                .font_semibold()
-                .text_color(value_color)
-                .child(value.to_string()),
-        )
-}
-
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_history(window, cx);
-        let (palette, strings) = {
-            let st = self.state.read(cx);
-            let palette = active_palette_or(&st.config.theme, cx);
-            let tr = &st.translations;
-            let strings = (
-                tr_or(tr, "downloadHistory", "Download History").to_string(),
-                tr_or(tr, "clearAllHistory", "Clear All History").to_string(),
-                tr_or(tr, "totalDownloads", "Total Downloads").to_string(),
-                tr_or(tr, "totalSize", "Total Size").to_string(),
-                tr_or(tr, "mostCommonFormat", "Most Common Format").to_string(),
-                tr_or(tr, "noDownloadsYet", "No downloads yet").to_string(),
-                tr_or(
-                    tr,
-                    "downloadHistoryPlaceholder",
-                    "Your download history will appear here",
-                )
-                .to_string(),
-            );
-            (palette, strings)
-        };
-        let total_count = self.stats.total_downloads;
-        let total_size = self.stats.total_size;
-        let has_any_history = total_count > 0;
-
-        let border = palette.surface_border();
+        self.refresh_history(cx);
+        let state = self.state.read(cx);
+        let palette = active_palette_or(&state.config.theme, cx);
         let fg = hsla(palette.text);
-        let muted = fg.opacity(0.68);
+        let content = if self.filtered_items.is_empty() {
+            let empty = state.history.items().is_empty();
+            let tr = &state.translations;
+            let title = tr.t(if empty {
+                "noDownloadsYet"
+            } else {
+                "noResultsFound"
+            });
+            v_flex()
+                .items_center()
+                .gap_2()
+                .py_10()
+                .px_6()
+                .text_color(fg.opacity(0.68))
+                .child(Icon::new(AppIcon::DownloadCloud).size(px(48.)))
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(fg)
+                        .child(title.to_owned()),
+                )
+                .when(empty, |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .child(tr.t("downloadHistoryPlaceholder").to_owned()),
+                    )
+                })
+                .into_any_element()
+        } else {
+            self.render_download_list(palette, window, cx)
+                .into_any_element()
+        };
 
-        let (
-            title_label,
-            clear_all_label,
-            total_dl_label,
-            total_size_label,
-            common_fmt_label,
-            empty_title,
-            empty_desc,
-        ) = strings;
-
-        let most_common = self
-            .stats
-            .most_common_format
-            .clone()
-            .unwrap_or_else(|| "N/A".to_string());
-
+        let page = v_flex()
+            .w_full()
+            .max_w(px(1200.))
+            .mx_auto()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_header(palette, cx))
+            .child(
+                div()
+                    .mt_4()
+                    .mb_2()
+                    .child(self.render_history_controls(palette, cx)),
+            )
+            .child(self.media_tabs(palette, cx))
+            .when_some(self.toast.as_ref(), |col, (msg, is_err)| {
+                col.child(Self::render_toast(msg, *is_err, palette, cx))
+            })
+            .child(v_flex().w_full().flex_1().min_h_0().child(content));
         v_flex()
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .p_5()
-            .gap_4()
+            .px_8()
+            .pt_4()
+            .pb_8()
             .text_color(fg)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(1100.))
-                    .mx_auto()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_4()
-                    .child(self.render_header(palette, title_label, cx))
-                    .child(
-                        h_flex_dir(cx)
-                            .w_full()
-                            .flex_wrap()
-                            .gap_3()
-                            .child(Self::render_stat_card(
-                                &total_dl_label,
-                                total_count.to_string(),
-                                palette,
-                            ))
-                            .child(Self::render_stat_card(
-                                &total_size_label,
-                                format_bytes(total_size),
-                                palette,
-                            ))
-                            .child(Self::render_stat_card(
-                                &common_fmt_label,
-                                most_common,
-                                palette,
-                            )),
-                    )
-                    .child(self.render_history_controls(
-                        clear_all_label,
-                        has_any_history,
-                        palette,
-                        cx,
-                    ))
-                    .when_some(self.toast.as_ref(), |col, (msg, is_err)| {
-                        col.child(Self::render_toast(msg, *is_err, palette, cx))
-                    })
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(border)
-                            .p_2()
-                            .when(self.filtered_items.is_empty(), |list| {
-                                list.items_center().justify_center().child(
-                                    v_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .py_10()
-                                        .px_6()
-                                        .text_color(muted)
-                                        .child(Icon::new(AppIcon::DownloadCloud).size(px(48.)))
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(fg)
-                                                .child(empty_title),
-                                        )
-                                        .child(div().text_xs().child(empty_desc)),
-                                )
-                            })
-                            .when(!self.filtered_items.is_empty(), |list| {
-                                list.child(self.render_download_list(palette, window, cx))
-                            }),
-                    ),
-            )
+            .child(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_media_type_overrides_legacy_format() {
+        let mut item = HistoryItem {
+            format: "WebM".into(),
+            ..Default::default()
+        };
+        assert_eq!(media_type(&item), "video");
+        item.extra.insert("mediaType".into(), "audio".into());
+        assert_eq!(media_type(&item), "audio");
+    }
+
+    #[test]
+    fn sorts_globally_with_iso_or_millisecond_dates() {
+        let recent = HistoryItem {
+            title: "Alpha".into(),
+            download_date: "2026-02-02T12:00:00Z".into(),
+            ..Default::default()
+        };
+        let old = HistoryItem {
+            title: "beta".into(),
+            timestamp: 1000,
+            file_size: 100,
+            ..Default::default()
+        };
+        let mut items = [&old, &recent];
+        for (order, first) in [(0, &recent), (1, &old), (2, &recent), (3, &old)] {
+            sort_history(&mut items, order);
+            assert_eq!(items[0], first);
+        }
     }
 }

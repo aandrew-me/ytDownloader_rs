@@ -9147,6 +9147,7 @@ dependencies = [
  "global-hotkey",
  "gpui-kit",
  "image",
+ "jiff 0.2.46",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -9171,6 +9172,7 @@ name = "ytdownloader-core"
 version = "0.8.0"
 dependencies = [
  "fastcdc",
+ "jiff 0.2.46",
  "libc",
  "percent-encoding",
  "regex",

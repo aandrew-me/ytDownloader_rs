@@ -45,12 +45,13 @@ use app_state::{AppState, AppStateEvent, h_flex_dir};
 use assets::{AppAssets, AppIcon, register_app_fonts};
 use gpui_kit::base::{Button as BaseButton, LayoutDirection, LogicalStyledExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, StyledExt as _, Theme,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, Theme, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Bounds, Context, Div, ElementId,
@@ -75,36 +76,14 @@ use logs_view::LogsView;
 use playlist_view::PlaylistView;
 use prefs_view::PrefsView;
 use search_view::{SearchEvent, SearchView};
+use select_choice::{ChoiceItem, make_select, sync_theme_select, theme_choices};
 use sidebar::app_sidebar;
 use themes::{
-    AVAILABLE_THEMES, ThemePalette, apply_theme, apply_zoom, sidebar_background,
-    transition_theme, window_background,
+    AVAILABLE_THEMES, ThemePalette, apply_theme, apply_zoom, sidebar_background, window_background,
 };
 use tray::{CloseBehavior, NativeWindow, TrayAction, TrayController, TrayLabels};
 
 const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
-
-#[derive(Clone)]
-struct ThemeItem {
-    title: SharedString,
-    value: String,
-}
-
-impl SelectItem for ThemeItem {
-    type Value = String;
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut gpui_kit::App) -> impl IntoElement {
-        div()
-            .child(self.title())
-            .child(crate::app_state::select_option_cursor())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavPage {
@@ -132,7 +111,7 @@ struct MainShell {
     logs_view: Option<Entity<LogsView>>,
     prefs_view: Option<Entity<PrefsView>>,
     about_view: Option<Entity<AboutView>>,
-    theme_select: Entity<SelectState<Vec<ThemeItem>>>,
+    theme_select: Entity<SelectState<Vec<ChoiceItem>>>,
     system_ytdlp: Option<PathBuf>,
     _pending_ytdlp_auto_update: Option<Task<()>>,
     taskbar_progress: taskbar_progress::TaskbarProgress,
@@ -487,31 +466,18 @@ impl MainShell {
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| HomeView::new(state.clone(), window, cx));
 
+        let current = state.read(cx).config.theme.clone();
+        let theme_select = make_select(theme_choices(), &current, window, cx);
 
-        let cur_theme = state.read(cx).config.theme.clone();
-        let theme_items: Vec<ThemeItem> = AVAILABLE_THEMES
-            .iter()
-            .map(|t| ThemeItem {
-                title: SharedString::from(t.label),
-                value: t.id.to_string(),
-            })
-            .collect();
-        let idx = theme_items
-            .iter()
-            .position(|t| t.value.eq_ignore_ascii_case(&cur_theme))
-            .map(|i| IndexPath::default().row(i));
-        let theme_select = cx.new(|cx| SelectState::new(theme_items, idx, window, cx));
-
-        let sub = cx.subscribe(&theme_select, |this, _, ev: &SelectEvent<Vec<ThemeItem>>, cx| {
-            if let SelectEvent::Confirm(Some(val)) = ev {
-                transition_theme(val, cx);
-                this.state.update(cx, |st, _| {
-                    st.config.theme = val.clone();
-                    st.save();
-                });
-                cx.notify();
-            }
-        });
+        let sub = cx.subscribe(
+            &theme_select,
+            |this, _, ev: &SelectEvent<Vec<ChoiceItem>>, cx| {
+                if let SelectEvent::Confirm(Some(val)) = ev {
+                    this.state.update(cx, |state, cx| state.set_theme(val, cx));
+                    cx.notify();
+                }
+            },
+        );
 
         let playlist_sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| {
             let HomeEvent::OpenPlaylist(url) = ev;
@@ -606,10 +572,18 @@ impl ShellLabels {
         Self {
             theme_header: tr.t_or("theme", "Theme").to_string(),
             primary_nav: [
-                (tr.t("homepage").to_string(), AppIcon::NavHome, NavPage::Home),
-                (tr.t("youtubeSearch").to_string(), AppIcon::NavSearch, NavPage::Search),
                 (
-                    tr.t("downloadPlaylistButton").to_string(),
+                    tr.t("navDownloads").to_string(),
+                    AppIcon::NavHome,
+                    NavPage::Home,
+                ),
+                (
+                    tr.t("navSearch").to_string(),
+                    AppIcon::NavSearch,
+                    NavPage::Search,
+                ),
+                (
+                    tr.t("navPlaylists").to_string(),
                     AppIcon::NavPlaylist,
                     NavPage::Playlist,
                 ),
@@ -619,11 +593,15 @@ impl ShellLabels {
                     NavPage::Subscriptions,
                 ),
                 (
+                    tr.t("history").to_string(),
+                    AppIcon::NavHistory,
+                    NavPage::History,
+                ),
+                (
                     tr.t("compressor").to_string(),
                     AppIcon::NavCompressor,
                     NavPage::Compressor,
                 ),
-                (tr.t("history").to_string(), AppIcon::NavHistory, NavPage::History),
             ],
             utility_nav: [
                 (
@@ -768,7 +746,7 @@ impl MainShell {
             ),
             (
                 self.render_theme_picker(theme, labels),
-                self.render_theme_cycle_button(labels, cx),
+                self.render_compact_theme_picker(labels, cx),
             ),
         )
     }
@@ -785,7 +763,10 @@ impl MainShell {
             .font_semibold()
             .text_color(theme.sidebar_foreground)
             .whitespace_nowrap()
-            .child("ytDownloader");
+            .flex()
+            .items_center()
+            .child(div().text_color(theme.ring).child("yt"))
+            .child("Downloader");
 
         h_flex_dir(cx)
             .w_full()
@@ -828,15 +809,15 @@ impl MainShell {
         };
         let points_right = collapsed != LayoutDirection::global(cx).is_rtl();
         let chevron = if points_right {
-            IconName::ChevronRight
+            AppIcon::NavCollapseRight
         } else {
-            IconName::ChevronLeft
+            AppIcon::NavCollapseLeft
         };
         let foreground = theme.sidebar_foreground;
         Button::new("sidebar-collapse-btn")
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .color(foreground.opacity(0.55))
+                    .color(theme.transparent)
                     .hover(foreground.opacity(0.16))
                     .active(foreground.opacity(0.20)),
             )
@@ -865,11 +846,19 @@ impl MainShell {
         items: &[(String, AppIcon, NavPage)],
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        v_flex().w_full().gap_1().children(
-            items
-                .iter()
-                .map(|(label, icon, page)| self.render_nav_item(theme, label, *icon, *page, cx)),
-        )
+        v_flex()
+            .w_full()
+            .gap_1()
+            .children(items.iter().map(|(label, icon, page)| {
+                div()
+                    .when(*page == NavPage::Compressor, |row| {
+                        row.mt_2()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(theme.sidebar_border)
+                    })
+                    .child(self.render_nav_item(theme, label, *icon, *page, cx))
+            }))
     }
 
     fn render_nav_item(
@@ -883,13 +872,41 @@ impl MainShell {
         let active = self.active_page == page;
         let foreground = theme.sidebar_foreground;
         let hover = foreground.opacity(0.07);
-        let selected = foreground.opacity(0.12);
+        let accent = theme.ring;
+        let selected = accent.opacity(0.14);
+        let count = match page {
+            NavPage::Home => self.home.read(cx).active_download_percents().count(),
+            NavPage::Playlist => self
+                .playlist_view
+                .iter()
+                .flat_map(|view| view.read(cx).active_download_percents())
+                .count(),
+            _ => 0,
+        };
+        let busy = page == NavPage::Compressor
+            && self
+                .compressor_view
+                .as_ref()
+                .is_some_and(|v| v.read(cx).has_active_compression());
         let pressed = foreground.opacity(0.16);
         let focus = theme.ring;
-        let label: SharedString = label.to_string().into();
+        let hint: SharedString = if count > 0 {
+            format!("{label} ({count})").into()
+        } else if busy {
+            self.state
+                .read(cx)
+                .translations
+                .t("compressionInProgress")
+                .to_string()
+                .into()
+        } else {
+            label.to_string().into()
+        };
+        let label = SharedString::from(label.to_owned());
+        let collapsed = self.state.read(cx).config.sidebar_collapsed;
         let icon_opacity = if active {
             1.0
-        } else if self.state.read(cx).config.sidebar_collapsed {
+        } else if collapsed {
             0.8
         } else {
             0.55
@@ -901,8 +918,8 @@ impl MainShell {
             .justify_center()
             .child(
                 Icon::new(icon)
-                    .size_5()
-                    .text_color(foreground.opacity(icon_opacity)),
+                    .size(px(if collapsed { 21. } else { 20. }))
+                    .text_color(if active { accent } else { foreground.opacity(icon_opacity) }),
             );
         let text = div()
             .id(format!("sidebar-label-{page:?}"))
@@ -917,19 +934,30 @@ impl MainShell {
             .child(label.clone());
 
         BaseButton::new(format!("sidebar-{page:?}"))
-            .accessibility_label(label.clone())
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .accessibility_label(hint.clone())
+            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             .line_height(gpui_kit::relative(1.4))
             .flex_row_dir(cx)
             .w_full()
-            .h(px(38.))
+            .h(px(42.))
             .items_center()
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.transparent)
             .focus_visible(move |style| style.border_color(focus))
             .cursor_pointer()
-            .when(active, |item| item.bg(selected).text_color(foreground))
+            .when(active, |item| {
+                item.bg(selected).text_color(foreground).relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(10.))
+                        .w(px(3.))
+                        .h_5()
+                        .rounded_full()
+                        .bg(accent),
+                )
+            })
             .when(!active, |item| {
                 item.text_color(foreground.opacity(0.7))
                     .hover(move |style| style.bg(hover).text_color(foreground))
@@ -937,51 +965,88 @@ impl MainShell {
             })
             .child(icon)
             .child(text)
+            .when(count > 0 || busy, |row| {
+                let badge = if busy {
+                    "•".to_owned()
+                } else {
+                    count.to_string()
+                };
+                row.relative().child(
+                    div()
+                        .absolute()
+                        .right(px(3.))
+                        .top(px(2.))
+                        .px_1()
+                        .rounded_full()
+                        .bg(accent)
+                        .text_color(theme.primary_foreground)
+                        .text_xs()
+                        .child(badge),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)))
     }
 
     fn render_theme_picker(&self, theme: &Theme, labels: &ShellLabels) -> impl IntoElement {
-        v_flex()
+        h_flex()
             .w_full()
+            .items_center()
             .gap_1()
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .pt_2()
+            .child(Icon::new(AppIcon::NavTheme).size_5())
             .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .text_size(px(12.))
-                    .font_semibold()
-                    .child(labels.theme_header.clone()),
-            )
-            .child(
-                Select::new(&self.theme_select)
-                    .with_size(Size::Small)
-                    .cursor_pointer(),
+                div().flex_1().min_w_0().child(
+                    Select::new(&self.theme_select)
+                        .accessibility_label(labels.theme_header.clone())
+                        .cursor_pointer(),
+                ),
             )
     }
 
-    fn render_theme_cycle_button(&self, labels: &ShellLabels, cx: &Context<Self>) -> impl IntoElement {
-        Button::new("sidebar-cycle-theme")
+    fn render_compact_theme_picker(
+        &self,
+        labels: &ShellLabels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let current = &self.state.read(cx).config.theme;
+        let active = AVAILABLE_THEMES
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(current))
+            .unwrap_or(0);
+        let tooltip = format!(
+            "{} · {}",
+            labels.theme_header, AVAILABLE_THEMES[active].label
+        );
+        let view = cx.weak_entity();
+        Button::new("sidebar-theme-menu")
             .cursor_pointer()
             .ghost()
-            .with_size(Size::Size(px(32.)))
-            .accessibility_label(labels.theme_header.clone())
-            .tooltip(labels.theme_header.clone())
-            .icon(IconName::Palette)
-            .on_click(cx.listener(|this, _, _, cx| {
-                let next_id = {
-                    let cur = &this.state.read(cx).config.theme;
-                    let pos = AVAILABLE_THEMES
-                        .iter()
-                        .position(|t| t.id.eq_ignore_ascii_case(cur))
-                        .unwrap_or(0);
-                    AVAILABLE_THEMES[(pos + 1) % AVAILABLE_THEMES.len()].id
-                };
-                transition_theme(next_id, cx);
-                this.state.update(cx, |st, _| {
-                    st.config.theme = next_id.to_string();
-                    st.save();
-                });
-                cx.notify();
-            }))
+            .with_size(Size::Size(px(28.)))
+            .size(px(40.))
+            .accessibility_label(tooltip.clone())
+            .tooltip(tooltip)
+            .icon(AppIcon::NavTheme)
+            .dropdown_menu(move |menu, _, _| {
+                AVAILABLE_THEMES.iter().enumerate().fold(
+                    menu.scrollable(true).max_h(px(320.)),
+                    |menu, (idx, theme)| {
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new(theme.label)
+                                .checked(idx == active)
+                                .on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.state
+                                            .update(cx, |state, cx| state.set_theme(theme.id, cx));
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    },
+                )
+            })
     }
 
     // ── Content & overlays ──────────────────────────────────────────────────
@@ -1248,21 +1313,9 @@ fn overlay_action_slot(id: &'static str, button: impl IntoElement) -> impl IntoE
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Keep the sidebar theme name in sync when the theme changes elsewhere
-        // (Preferences select or the collapsed cycle button).
-        let cur_theme = self.state.read(cx).config.theme.clone();
-        let selected = self.theme_select.read(cx).selected_value().cloned();
-        let stale = selected
-            .as_deref()
-            .is_none_or(|v| !v.eq_ignore_ascii_case(&cur_theme));
-        let pos = AVAILABLE_THEMES
-            .iter()
-            .position(|t| t.id.eq_ignore_ascii_case(&cur_theme));
-        if let Some(pos) = pos.filter(|_| stale) {
-            self.theme_select.update(cx, |sel, cx| {
-                sel.set_selected_index(Some(IndexPath::default().row(pos)), window, cx);
-            });
-        }
+        let state = self.state.read(cx);
+        let theme = state.config.theme.clone();
+        sync_theme_select(&self.theme_select, &theme, window, cx);
         let active_view = self.render_active_page(window, cx);
         let labels = ShellLabels::from_state(self.state.read(cx));
         let (collapsed, palette, downloading, download_error, update_snapshot) = {
@@ -2143,7 +2196,7 @@ mod ui_tests {
                 (
                     window.find("app-sidebar").bounds().size.width,
                     window.find("sidebar-label-Home").bounds(),
-                    window.try_find("sidebar-cycle-theme").is_some(),
+                    window.try_find("sidebar-theme-menu").is_some(),
                 )
             })
             .unwrap()
@@ -2164,14 +2217,14 @@ mod ui_tests {
 
         cx.executor().advance_clock(Duration::from_millis(100));
         let (mid_width, mid_label, palette_visible) = measure(cx);
-        assert!(mid_width > px(68.) && mid_width < expanded_width);
+        assert!(mid_width > px(64.) && mid_width < expanded_width);
         assert!(mid_label.size.width > px(0.) && mid_label.size.width < expanded_label.size.width);
         assert_eq!(mid_label.origin, expanded_label.origin);
         assert!(!palette_visible);
 
         cx.executor().advance_clock(Duration::from_millis(300));
         let (collapsed_width, collapsed_label, palette_visible) = measure(cx);
-        assert_eq!(collapsed_width, px(68.));
+        assert_eq!(collapsed_width, px(64.));
         assert_eq!(collapsed_label.size.width, px(0.));
         assert!(palette_visible);
 
@@ -2284,7 +2337,10 @@ mod ui_tests {
         let history_dir = tempfile::tempdir().unwrap();
         let history_path = history_dir.path().join("history.json");
         let items = (0..MAX_HISTORY_ITEMS)
-            .map(|index| format!(r#"{{"id":"{index}","title":"Download {index}"}}"#))
+            .map(|index| {
+                let format = if index == 1 { "mp3" } else { "mp4" };
+                format!(r#"{{"id":"{index}","title":"Download {index}","format":"{format}"}}"#)
+            })
             .collect::<Vec<_>>()
             .join(",");
         std::fs::write(&history_path, format!("[{items}]")).unwrap();
@@ -2297,6 +2353,15 @@ mod ui_tests {
             });
             shell.update(cx, |shell, cx| shell.switch_page(NavPage::History, window, cx));
             window.render_frame(cx);
+            let video = window.find(("history-thumbnail", 0usize)).bounds();
+            let audio = window.find(("history-thumbnail", 1usize)).bounds();
+            assert_eq!(video.size, size(px(96.), px(54.)));
+            assert_eq!(audio.size, size(px(54.), px(54.)));
+            assert_eq!(video.center().x, audio.center().x);
+            assert_eq!(
+                window.find(("history-info", 0usize)).bounds().left(),
+                window.find(("history-info", 1usize)).bounds().left(),
+            );
             let first = window.find(("hist-item", 0usize)).bounds();
             assert!(window.try_find(last_row).is_none());
             window.scroll(
@@ -2326,15 +2391,23 @@ mod ui_tests {
             let last = window.find(last_row).bounds();
             assert!((px(720.)..=px(760.)).contains(&last.bottom()), "{last:?}");
             assert!(window.try_find(("hist-item", 0usize)).is_none());
-            window.click(("hist-del", MAX_HISTORY_ITEMS - 1), cx);
+            window.click(("history-item-options", MAX_HISTORY_ITEMS - 1), cx);
+            window.click(0usize, cx);
             assert!(window.has_active_dialog(cx));
             assert!(window.try_find(last_row).is_some());
             window.click("ok", cx);
             assert!(!window.has_active_dialog(cx));
             assert!(window.try_find(last_row).is_none());
             assert!(window.try_find(("hist-item", MAX_HISTORY_ITEMS - 2)).is_some());
-
-            window.click("hist-clear-all", cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("history-options", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.click(3usize, cx);
             assert!(window.has_active_dialog(cx));
             window.click("cancel", cx);
             assert!(!window.has_active_dialog(cx));
@@ -2342,8 +2415,15 @@ mod ui_tests {
                 shell.read(cx).state.read(cx).history.items().len(),
                 MAX_HISTORY_ITEMS - 1,
             );
-
-            window.click("hist-clear-all", cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("history-options", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.click(3usize, cx);
             window.click("ok", cx);
             assert!(!window.has_active_dialog(cx));
             assert!(shell.read(cx).state.read(cx).history.items().is_empty());
