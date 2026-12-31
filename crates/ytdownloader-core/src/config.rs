@@ -342,6 +342,30 @@ impl PreparedCookieArgs {
     }
 }
 
+impl PreparedCookieArgs {
+    /// A worker-local temporary input for the app's consented embedded session.
+    /// The caller retains the guard only while its subprocess is active.
+    pub fn embedded_in(directory: &Path, rows: &[u8]) -> io::Result<Self> {
+        ensure_private_cookie_directory(directory)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(EMBEDDED_COOKIE_INPUT_PREFIX)
+            .rand_bytes(COOKIE_INPUT_RANDOM)
+            .tempfile_in(directory)?;
+        io::Write::write_all(&mut file, rows)?;
+        file.as_file().sync_all()?;
+        let args = vec![
+            "--ignore-config".into(),
+            "--cookies".into(),
+            file.path().to_string_lossy().into_owned(),
+        ];
+        Ok(Self {
+            args,
+            _file: Some(std::sync::Arc::new(file)),
+        })
+    }
+}
+
+const EMBEDDED_COOKIE_INPUT_PREFIX: &str = "embedded-";
 const COOKIE_INPUT_PREFIX: &str = "imported-";
 const COOKIE_INPUT_RANDOM: usize = 24;
 
@@ -392,7 +416,9 @@ fn cleanup_cookie_inputs_at(path: &Path) -> io::Result<()> {
         let item = item?;
         let name = item.file_name();
         let name = name.to_string_lossy();
-        let own = name.strip_prefix(COOKIE_INPUT_PREFIX).is_some_and(|suffix| {
+        let own = name.strip_prefix(COOKIE_INPUT_PREFIX)
+            .or_else(|| name.strip_prefix(EMBEDDED_COOKIE_INPUT_PREFIX))
+            .is_some_and(|suffix| {
             suffix.len() == COOKIE_INPUT_RANDOM
                 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
         });
@@ -977,6 +1003,8 @@ mod tests {
         let abandoned = inputs.join(format!("{COOKIE_INPUT_PREFIX}{}", "a".repeat(COOKIE_INPUT_RANDOM)));
         let unrelated = inputs.join("unrelated.txt");
         std::fs::write(&abandoned, "synthetic").unwrap();
+        let embedded = inputs.join(format!("{EMBEDDED_COOKIE_INPUT_PREFIX}{}", "d".repeat(COOKIE_INPUT_RANDOM)));
+        std::fs::write(&embedded, "synthetic").unwrap();
         std::fs::write(&unrelated, "unrelated").unwrap();
         let named_dir = inputs.join(format!("{COOKIE_INPUT_PREFIX}{}", "b".repeat(COOKIE_INPUT_RANDOM)));
         std::fs::create_dir(&named_dir).unwrap();
@@ -988,7 +1016,7 @@ mod tests {
             name
         };
         cleanup_cookie_inputs_at(&inputs).unwrap();
-        assert!(!abandoned.exists());
+        assert!(!abandoned.exists() && !embedded.exists());
         assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "unrelated");
         assert!(named_dir.is_dir());
         #[cfg(unix)]

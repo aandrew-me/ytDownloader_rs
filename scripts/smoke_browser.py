@@ -10,6 +10,8 @@ import argparse
 import json
 import os
 import queue
+import ssl
+import sys
 import subprocess
 import tempfile
 import threading
@@ -17,14 +19,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PIL import Image, ImageGrab
-
 MARKER = (11, 250, 109)
+SESSION_COOKIE = "fixture_session=synthetic-test-value"
 
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/painted":
+            if self.server.tls and SESSION_COOKIE not in self.headers.get("Cookie", "").split("; "):
+                # Native opt-out is meaningful only if the page actually holds a cookie.
+                self.send_error(403)
+                return
             self.server.loaded.set()
             self.send_response(204)
             self.end_headers()
@@ -41,6 +46,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))
+            if self.server.tls:
+                self.send_header("Set-Cookie", SESSION_COOKIE + "; Path=/; Secure; HttpOnly")
+                self.send_header("Set-Cookie", "fixture_other=wrong-path; Path=/private; Secure; HttpOnly")
             self.end_headers()
             self.wfile.write(page)
         else:
@@ -61,12 +69,14 @@ def wait_for(description, check, timeout=30):
 
 def marker_visible():
     # Capture the X server, not a GPUI screenshot: the child is drawn by WebKit.
+    from PIL import Image, ImageGrab
+
     image = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
     pixels = image.resize((64, 48), Image.Resampling.NEAREST)
     return sum(count for count, color in pixels.getcolors(3072) if color == MARKER) > 30
 
 
-def run(exe, url, fixture, tmp, fallback):
+def run(exe, url, fixture, tmp, fallback, use_site_session, windows_runtime):
     profile = Path(tmp, "config", "ytdownloader-rs")
     profile.mkdir(parents=True)
     (profile / "ytdownloader.json").write_text(json.dumps({"autoUpdate": False}))
@@ -74,9 +84,20 @@ def run(exe, url, fixture, tmp, fallback):
     # fixture records the argv it was called with and answers in yt-dlp's format.
     extractor = Path(tmp, "fixture-yt-dlp")
     recorded = Path(tmp, "fixture-args")
+    recorded_cookie = Path(tmp, "fixture-cookie-capture")
     extractor.write_text("""#!/bin/sh
 if [ "$1" = "--version" ]; then echo 2026.01.01; exit 0; fi
+umask 077
 printf '%s\\n' "$@" > "${0%/*}/fixture-args"
+for arg do
+    if [ "$previous" = "--cookies" ]; then
+        cp -- "$arg" "${0%/*}/fixture-cookie-capture" || exit 1
+        stat -c '%a' "$arg" > "${0%/*}/fixture-cookie-mode" || exit 1
+        stat -c '%a' "$(dirname "$arg")" > "${0%/*}/fixture-cookie-dir-mode" || exit 1
+        break
+    fi
+    previous="$arg"
+done
 printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[{"format_id":"18","ext":"mp4","vcodec":"avc1","acodec":"aac","height":360}]}'
 """)
     extractor.chmod(0o700)
@@ -84,7 +105,14 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                XDG_CACHE_HOME=str(Path(tmp, "cache")), XDG_DATA_HOME=str(Path(tmp, "data")),
                YTDOWNLOADER_YTDLP_PATH=str(extractor), GPUI_KIT_DRIVER="stdin",
                GPUI_KIT_DRIVER_SIZE="1000x700")
-    if fallback:
+    if windows_runtime:
+        # The Windows crash regression only opens the native WebView and
+        # navigates a local page. Python.exe is a harmless existing override
+        # (no yt-dlp metadata/download subprocess is requested).
+        env.update(APPDATA=str(profile.parent), LOCALAPPDATA=str(Path(tmp, "localdata")),
+                   USERPROFILE=tmp, YTDOWNLOADER_YTDLP_PATH=sys.executable)
+        env.pop("YTDOWNLOADER_BROWSER_X11", None)
+    elif fallback:
         if fallback == "wayland" and not env.get("WAYLAND_DISPLAY"):
             raise RuntimeError("--wayland-fallback requires a native Wayland session")
         env.pop("DISPLAY", None)
@@ -140,6 +168,31 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
             wait_for("Browser landing page", lambda: command("find id:browser-welcome")["count"])
             command("type " + url)
             command("key enter")
+            if windows_runtime:
+                if not fixture.loaded.wait(45):
+                    raise RuntimeError(f"WebView2 did not execute the fixture (app exit: {app.poll()})")
+                wait_for("Windows browser address updated after webview creation",
+                         lambda: address_is(url + "#next") and button_ready("browser-download"), timeout=10)
+                # Re-enter the address input and navigate again with a live guest.
+                # This issues real key events while the input's cursor timer runs.
+                command("click role:textinput")
+                command("key ctrl-a")
+                slow_url = url.split("/fixture", 1)[0] + "/slow"
+                command("type " + slow_url)
+                fixture.loaded.clear()
+                fixture.release_slow.set()
+                command("key enter")
+                if not fixture.loaded.wait(45):
+                    raise RuntimeError(f"WebView2 did not finish the second navigation (app exit: {app.poll()})")
+                wait_for("Windows app remained interactive after native navigation",
+                         lambda: address_is(slow_url) and button_ready("browser-download"), timeout=10)
+                command("wait 1000")
+                if app.poll() is not None:
+                    raise RuntimeError("The Windows app exited while the browser was active")
+                if command("find role:textinput")["count"] != 1:
+                    raise RuntimeError("The browser address field was no longer interactive")
+                print("PASS: native Windows WebView2 navigation and active text cursor, no early-exit crash")
+                return
             if fallback:
                 wait_for("explicit embedded-browser fallback", lambda: command("find id:browser-open-system")["count"])
                 if fixture.loaded.is_set():
@@ -170,12 +223,52 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 wait_for("native page visible after history traversal", marker_visible, timeout=5)
                 print("PASS: pushState, Back/Forward update address without a 30s load timeout")
                 url = pushed
+            if fixture.tls:
+                consent = command("find id:browser-use-site-session")["elements"]
+                if len(consent) != 1 or consent[0].get("checked") is not False:
+                    raise RuntimeError("HTTPS private session sharing was not explicitly opt-in")
+                if use_site_session:
+                    command("click id:browser-use-site-session")
+                    def site_session_selected():
+                        return any(element.get("checked") is True
+                                   for element in command("find id:browser-use-site-session")["elements"])
+                    wait_for("explicit site session selection", site_session_selected, timeout=5)
+            else:
+                wait_for("site-session transfer disabled on HTTP or unavailable guest",
+                         lambda: button_disabled("browser-use-site-session"), timeout=5)
             command("click id:browser-download")
             wait_for("page handoff to Downloads", lambda: command("find id:home-media-panel")["count"])
             args = recorded.read_text().splitlines()
-            if args[-2:] != ["--", url] or any(arg.startswith("--cookies") for arg in args):
-                raise RuntimeError("Wrong page or unrequested cookies in the download handoff")
-            print("PASS: Downloads showed format preview for this page, no cookies requested")
+            if args[-2:] != ["--", url]:
+                raise RuntimeError("Wrong page in the download handoff")
+            if use_site_session:
+                if ("--ignore-config" not in args or args.count("--cookies") != 1 or
+                        any(arg.startswith("--cookies-from-browser") for arg in args)):
+                    raise RuntimeError("Private session handoff did not use only its temporary jar")
+                cookie_path = Path(args[args.index("--cookies") + 1])
+                # The only cookie content read here was written by the test fixture,
+                # never a real profile. Reject all unexpected rows/values.
+                lines = [line.split("\t") for line in recorded_cookie.read_text().splitlines()
+                         if line.startswith("#HttpOnly_") or (line and not line.startswith("#"))]
+                expected_name, expected_value = SESSION_COOKIE.split("=")
+                if (len(lines) != 1 or len(lines[0]) != 7 or
+                        lines[0][:4] != ["#HttpOnly_localhost", "FALSE", "/", "TRUE"] or
+                        lines[0][-2:] != [expected_name, expected_value]):
+                    raise RuntimeError("Private session jar did not contain exactly the expected scoped cookie")
+                if not (time.time() < int(lines[0][4]) <= time.time() + 15 * 60 + 1):
+                    raise RuntimeError("Private session cookie expiry was not bounded")
+                if (not cookie_path.is_absolute() or not cookie_path.is_relative_to(Path(tmp)) or
+                        not cookie_path.name.startswith("embedded-") or cookie_path.parent.name != "cookie-inputs"):
+                    raise RuntimeError("Expected a temporary cookie input inside the isolated app profile")
+                if (Path(tmp, "fixture-cookie-mode").read_text().strip() != "600" or
+                        Path(tmp, "fixture-cookie-dir-mode").read_text().strip() != "700"):
+                    raise RuntimeError("Private session cookie input was not owner-only")
+                wait_for("temporary cookie jar removed after extractor exits", lambda: not cookie_path.exists(), timeout=10)
+                print("PASS: explicitly opted-in private session sent only matching HTTPS cookie; temporary file removed")
+            else:
+                if any(arg.startswith("--cookies") for arg in args) or recorded_cookie.exists():
+                    raise RuntimeError("Unrequested cookies in the download handoff")
+                print("PASS: Downloads showed format preview for this page, no cookies requested")
 
             if not fallback:
                 # A different document must not become downloadable merely
@@ -215,13 +308,30 @@ if __name__ == "__main__":
                        help="test the fallback in the current native Wayland session")
     modes.add_argument("--offscreen-fallback", dest="fallback", action="store_const", const="offscreen",
                        help="exercise the no-native-view path without a display server")
+    modes.add_argument("--windows-runtime", action="store_true",
+                       help="native WebView2 navigation/crash check on Windows, no screenshots")
+    parser.add_argument("--tls-cert", type=Path, help="trusted test localhost leaf certificate PEM")
+    parser.add_argument("--tls-key", type=Path, help="test-only localhost private key PEM")
+    parser.add_argument("--use-site-session", action="store_true", help="explicitly transfer the synthetic private session")
     args = parser.parse_args()
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("--tls-cert and --tls-key are required together")
+    if args.windows_runtime and (os.name != "nt" or args.tls_cert or args.use_site_session):
+        parser.error("--windows-runtime requires Windows and the HTTP fixture")
+    if args.use_site_session and (args.fallback or not args.tls_cert):
+        parser.error("--use-site-session requires native HTTPS fixture")
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as tmp:
+        server.tls = args.tls_cert is not None
+        if server.tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(args.tls_cert, args.tls_key)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
         server.loaded = threading.Event()
         server.slow_started = threading.Event()
         server.release_slow = threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run(args.executable, f"http://127.0.0.1:{server.server_port}/fixture", server, tmp, args.fallback)
+            base = "https://localhost" if server.tls else "http://127.0.0.1"
+            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.use_site_session, args.windows_runtime)
         finally:
             server.shutdown()

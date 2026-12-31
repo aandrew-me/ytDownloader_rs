@@ -74,9 +74,54 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo check --locked -p ytdownloader-app
 
+      - name: Exercise actual WebView2 creation and address input on Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+          python scripts/smoke_browser.py --windows-runtime target/debug/ytdownloader-rs.exe
+
       - name: Exercise the actual embedded WebKit browser on X11
         if: runner.os == 'Linux'
         run: |
           cargo build --locked -p ytdownloader-app --features gpui-kit/driver
           xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
           /usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs
+
+      - name: Verify explicit private browser cookie handoff over trusted loopback TLS
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Disposable hosted runner only: trust a one-day local test CA,
+          # so WebKit uses real certificate verification (no TLS bypass).
+          tls_dir=$(mktemp -d "$RUNNER_TEMP/browser-tls.XXXXXX")
+          cert_path="/usr/local/share/ca-certificates/ytdownloader-browser-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.crt"
+          cleanup() {
+            sudo rm -f "$cert_path"
+            sudo update-ca-certificates >/dev/null
+            rm -rf "$tls_dir"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj '/CN=ytDownloader browser smoke test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' \
+            -keyout "$tls_dir/server.key" -out "$tls_dir/server.csr"
+          printf '%s\n' 'subjectAltName=DNS:localhost' \
+            'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' \
+            'extendedKeyUsage=serverAuth' > "$tls_dir/server.ext"
+          openssl x509 -req -in "$tls_dir/server.csr" -CA "$tls_dir/ca.crt" \
+            -CAkey "$tls_dir/ca.key" -CAcreateserial -days 1 \
+            -extfile "$tls_dir/server.ext" -out "$tls_dir/server.crt"
+          sudo install -m 0644 "$tls_dir/ca.crt" "$cert_path"
+          sudo update-ca-certificates
+          openssl verify -verify_hostname localhost -CAfile /etc/ssl/certs/ca-certificates.crt "$tls_dir/server.crt"
+          # Fresh separate app profile for each invocation, with no saved cookies.
+          for mode in anonymous private; do
+            args=(--tls-cert "$tls_dir/server.crt" --tls-key "$tls_dir/server.key")
+            if [[ "$mode" == private ]]; then args+=(--use-site-session); fi
+            xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py "${args[@]}" target/debug/ytdownloader-rs
+          done

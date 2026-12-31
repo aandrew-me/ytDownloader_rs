@@ -23,7 +23,9 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 
 Open **Browser** in the sidebar and enter a web address or pick a site shortcut. Use **Download this page** to pass the page to the existing yt-dlp download flow. **Detected media** can find direct same-origin audio and video file links on the current page; it is not a network sniffer or a recorder, and does not list links with query strings or fragments, streaming manifests (HLS/DASH), or Media Source Extensions (MSE) streams. A site may still work via **Download this page** even when the list is empty.
 
-The embedded browser uses the system web engine and its network/proxy settings, **not** the custom download proxy set in Preferences. The embedded session is private and is discarded on exit. Its cookies are **not** exported or sent to yt-dlp. If a download requires your existing cookie settings, explicitly select **Use cookies from Preferences** for that handoff. **Clear browsing data** ends the private session without changing cookies imported in Preferences.
+The embedded browser uses the system web engine and its network/proxy settings, **not** the custom download proxy set in Preferences. The embedded session is private and is discarded on exit. Downloads do not receive its cookies by default. For the currently displayed HTTPS page, explicitly select **Use this site's sign-in** before choosing **Download this page**. This passes selected cookies from this app's private webview to yt-dlp for metadata extraction and the confirmed download. It does not read other browsers' profiles, and it is separate from **Use cookies from Preferences**.
+
+Session sharing selects only non-expired cookies that the native browser returns for the displayed HTTPS page and validates their domain and path. Matching parent-domain cookies returned by the native API are narrowed to the displayed hostname. The WKWebView URL cookie API on macOS may omit parent-domain cookies, so some sites may still require a different sign-in method. The native engines do not export all browser cookie isolation metadata; yt-dlp uses a standard Netscape cookie jar rather than the browser's own cookie policies. This is not a full browser-session transfer and does not guarantee that signed-in downloads work. Eligible cookies are held temporarily in memory for the selected download with a 15-minute permission window; each yt-dlp invocation gets a restricted temporary cookie file that is removed afterwards. **Clear browsing data** ends the embedded session, revokes its download permissions, and cancels associated active work without changing cookies imported in Preferences. Expired permission requires authorizing the page again.
 
 ### Subscriptions
 
@@ -86,13 +88,20 @@ cargo build -p ytdownloader-app
 
 JavaScript parity tests also run against the original project's `src/utils.js` when Node.js and a sibling `../ytDownloader` checkout are available.
 
-On Linux, the optional native-browser smoke test exercises the actual window and a local-only page. Use a debug build; the GPUI driver is disabled in release builds. The X11 check also needs `xvfb`, `xauth` and Python Pillow with XCB support (`python3-pil` on Ubuntu). The offscreen check exercises the fallback and download handoff without a display; it does not test native rendering. For native Wayland, run the last command inside a Wayland session, **without** Xvfb.
+On Linux, the optional native-browser smoke test exercises the actual window and a local-only page. Use a debug build; the GPUI driver is disabled in release builds. The X11 check also needs `xvfb`, `xauth` and Python Pillow with XCB support (`python3-pil` on Ubuntu). The offscreen check exercises the fallback and download handoff without a display; it does not test native rendering. CI also runs a separate loopback HTTPS fixture with a disposable trusted test CA, verifying that private session cookies stay in the browser by default and that explicit opt-in transfers only the matching synthetic cookie via a temporary file. For native Wayland, run the last command inside a Wayland session, **without** Xvfb.
 
 ```sh
 cargo build --locked -p ytdownloader-app --features gpui-kit/driver
 xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
 /usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs
 /usr/bin/python3 scripts/smoke_browser.py --wayland-fallback target/debug/ytdownloader-rs
+```
+
+Windows CI also launches the debug executable with WebView2, types a loopback page through the actual address field, and checks that JavaScript runs and the app stays responsive through a second navigation. It is a runtime smoke test, not a screenshot or real-site sign-in test.
+
+```powershell
+cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+python scripts/smoke_browser.py --windows-runtime target/debug/ytdownloader-rs.exe
 ```
 
 ### Project layout

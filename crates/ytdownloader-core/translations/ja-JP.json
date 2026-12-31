@@ -495,8 +495,8 @@
 	"detectedMedia": "検出したメディア",
 	"browserClear": "閲覧データを消去",
 	"browserFindMedia": "ウェブサイトを開いてダウンロードするメディアを探します。",
-	"browserPrivateSession": "ブラウザーはアプリ終了時に破棄されるプライベートセッションを使用します。このセッションの Cookie はダウンロードに渡されません。設定で指定した Cookie の使用は別途許可できます。",
-	"browserClearPrivateConfirm": "プライベートセッションを終了してすべてのサイトからログアウトしますか？ 設定で指定した Cookie は変更されません。",
+	"browserPrivateSession": "ブラウザーはアプリ終了時に破棄されるプライベートセッションを使用します。ページのダウンロードにサイトのログインを使用する場合、このセッションの該当する Cookie が一時的に yt-dlp に渡されます。一部の Cookie は利用できない場合があり、yt-dlp 独自の Cookie ルールが適用されます。設定で指定した Cookie は別の選択肢として利用できます。",
+	"browserClearPrivateConfirm": "プライベートセッションを終了し、すべてのサイトからログアウトして、ダウンロード用のログインの使用許可を取り消しますか？ 設定で指定した Cookie は変更されません。",
 	"browserScanning": "ページをスキャン中…",
 	"browserDirectHint": "動画を再生してから再スキャンしてください。このサイトの音声・動画ファイルへの直接リンクのうち、クエリ文字列や URL フラグメントのないものだけを表示します。ストリーミングのマニフェストには対応していません。",
 	"browserScanAgain": "再スキャン",
@@ -512,6 +512,10 @@
 	"browserScanStale": "ページが変わりました。再スキャンしてください。",
 	"browserPageChanged": "ページが変わりました。アドレスを確認して再試行してください。",
 	"browserSubmitDraft": "移動ボタンでアドレスを開くか、Esc キーで現在のアドレスに戻してください。",
-	"browserPrivateDownloadHint": "このプライベートブラウザーでのログインはダウンロードに使用されません。",
-	"browserUnavailableWindows": "内蔵ブラウザーには最新の Microsoft Edge WebView2 Runtime が必要です。WebView2 をインストールまたは更新してから再試行してください。外部ブラウザーで開くか、ダウンロードに送ることもできます。"
+	"browserPrivateDownloadHint": "このページをダウンロードするために、サイトのプライベートセッションの該当する Cookie を一時的に yt-dlp に渡すことを許可します。",
+	"browserUnavailableWindows": "内蔵ブラウザーには最新の Microsoft Edge WebView2 Runtime が必要です。WebView2 をインストールまたは更新してから再試行してください。外部ブラウザーで開くか、ダウンロードに送ることもできます。",
+	"browserUseSiteSession": "このサイトのログインを使用",
+	"browserPrivateMediaHint": "ページのダウンロードにサイトのログインを使用するには、検出したメディアを閉じてください。",
+	"browserPrivateUnavailableHint": "ログインの共有は、内蔵ブラウザーで読み込まれた HTTPS ページでのみ利用できます。",
+	"browserCookieUnavailable": "このサイトのダウンロードに使用できる Cookie を取得できませんでした。ログイン済みであることを確認するか、サイトのログインの使用を無効にして再試行してください。"
 }

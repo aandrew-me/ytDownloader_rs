@@ -495,8 +495,8 @@
 	"detectedMedia": "Wykryte multimedia",
 	"browserClear": "Wyczyść dane przeglądania",
 	"browserFindMedia": "Otwórz witrynę, aby znaleźć multimedia do pobrania.",
-	"browserPrivateSession": "Przeglądarka korzysta z prywatnej sesji usuwanej po zamknięciu aplikacji. Pobieranie nie używa ciasteczek tej sesji. Możesz osobno zezwolić na użycie ciasteczek wybranych w ustawieniach.",
-	"browserClearPrivateConfirm": "Zakończyć prywatną sesję i wylogować się ze wszystkich witryn? Ciasteczka wybrane w ustawieniach pozostaną bez zmian.",
+	"browserPrivateSession": "Przeglądarka korzysta z prywatnej sesji usuwanej po zamknięciu aplikacji. Jeśli zdecydujesz się użyć logowania w witrynie do pobrania strony, odpowiednie ciasteczka z tej sesji zostaną tymczasowo przekazane do yt-dlp. Niektóre ciasteczka mogą być niedostępne; yt-dlp stosuje własne reguły dotyczące ciasteczek. Ciasteczka wybrane w ustawieniach pozostają osobną opcją.",
+	"browserClearPrivateConfirm": "Zakończyć prywatną sesję, wylogować się ze wszystkich witryn i cofnąć uprawnienia do logowania na potrzeby pobierania? Ciasteczka z ustawień pozostaną bez zmian.",
 	"browserScanning": "Skanowanie strony…",
 	"browserDirectHint": "Odtwórz film i ponów skanowanie. Wyświetlane są tylko bezpośrednie odnośniki do plików audio i wideo tej witryny bez parametrów zapytania ani fragmentów adresu URL. Manifesty strumieniowe nie są obsługiwane.",
 	"browserScanAgain": "Skanuj ponownie",
@@ -512,6 +512,10 @@
 	"browserScanStale": "Strona się zmieniła. Zeskanuj ją ponownie.",
 	"browserPageChanged": "Strona się zmieniła. Sprawdź adres i spróbuj ponownie.",
 	"browserSubmitDraft": "Naciśnij przycisk przejścia, aby otworzyć adres, lub Escape, aby przywrócić bieżący adres.",
-	"browserPrivateDownloadHint": "Pobieranie nie korzysta z logowań w tej prywatnej przeglądarce.",
-	"browserUnavailableWindows": "Wbudowana przeglądarka wymaga aktualnego Microsoft Edge WebView2 Runtime. Zainstaluj lub zaktualizuj WebView2 i spróbuj ponownie. Nadal możesz otworzyć adres w zewnętrznej przeglądarce lub przekazać go do pobierania."
+	"browserPrivateDownloadHint": "Zezwól na tymczasowe przekazanie do yt-dlp odpowiednich ciasteczek z prywatnej sesji tej witryny w celu pobrania strony.",
+	"browserUnavailableWindows": "Wbudowana przeglądarka wymaga aktualnego Microsoft Edge WebView2 Runtime. Zainstaluj lub zaktualizuj WebView2 i spróbuj ponownie. Nadal możesz otworzyć adres w zewnętrznej przeglądarce lub przekazać go do pobierania.",
+	"browserUseSiteSession": "Użyj logowania w tej witrynie",
+	"browserPrivateMediaHint": "Zamknij wykryte multimedia, aby użyć logowania w witrynie podczas pobierania tej strony.",
+	"browserPrivateUnavailableHint": "Udostępnianie logowania jest dostępne tylko na wczytanej stronie HTTPS we wbudowanej przeglądarce.",
+	"browserCookieUnavailable": "Nie udało się uzyskać użytecznych ciasteczek do pobierania z tej witryny. Sprawdź, czy jesteś zalogowany, lub wyłącz używanie logowania w witrynie i spróbuj ponownie."
 }

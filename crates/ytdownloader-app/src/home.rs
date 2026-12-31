@@ -45,6 +45,7 @@ use ytdownloader_core::ytdlp::{
     run_download_with_logs,
 };
 
+use crate::browser_session::{EmbeddedCookieGrant, GRANT_CHAPTERS, GRANT_PREPARE_FAILED, GRANT_REQUIRED, GRANT_TTL};
 use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
 use crate::mode_toggle::ModeToggle;
@@ -543,6 +544,7 @@ struct DownloadEntry {
     spec: DownloadSpec,
     browser_origin: bool,
     browser_cookie_scope: Option<u64>,
+    embedded_cookies: Option<EmbeddedCookieGrant>,
     command_preview: String,
     exit_started_at: Option<Instant>,
     height: Rc<Cell<Pixels>>,
@@ -668,6 +670,7 @@ pub struct HomeView {
     preview_origin: RequestOrigin,
     preview_cookie_args: ytdownloader_core::config::PreparedCookieArgs,
     preview_cookie_scope: Option<u64>,
+    preview_embedded: Option<EmbeddedCookieGrant>,
     batch_input: Entity<TextareaState>,
     title_input: Entity<InputState>,
     custom_args_input: Entity<TextareaState>,
@@ -932,6 +935,7 @@ impl HomeView {
             preview_origin: RequestOrigin::Regular,
             preview_cookie_args: Default::default(),
             preview_cookie_scope: None,
+            preview_embedded: None,
             batch_input,
             title_input,
             custom_args_input,
@@ -1135,6 +1139,34 @@ impl HomeView {
         true
     }
 
+    pub(crate) fn open_browser_session_url(
+        &mut self,
+        url: String,
+        grant: &EmbeddedCookieGrant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_fetching || self.is_batch_running {
+            return false;
+        }
+        let Some(url) = browser_handoff_url(&url) else { return false; };
+        if !grant.valid_preview(&url) { return false; }
+        self.mode = HomeMode::Single;
+        self.last_url = url.clone();
+        let expire = grant.expiry_action();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(GRANT_TTL).await;
+            expire();
+        }).detach();
+        self.start_fetch_with_grant(
+            url,
+            RequestOrigin::Browser { use_configured_cookies: false },
+            Ok(ytdownloader_core::config::PreparedCookieArgs::default().ignore_config()),
+            Some(grant.clone()), window, cx,
+        );
+        true
+    }
+
     fn start_fetch(
         &mut self,
         url: String,
@@ -1154,6 +1186,22 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_fetch_with_grant(url, origin, prepared, None, window, cx);
+    }
+
+    fn start_fetch_with_grant(
+        &mut self,
+        url: String,
+        origin: RequestOrigin,
+        prepared: std::io::Result<ytdownloader_core::config::PreparedCookieArgs>,
+        embedded: Option<EmbeddedCookieGrant>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.preview_embedded.take() {
+            old.revoke();
+        }
+        self.preview_embedded = embedded.clone();
         self.preview_origin = origin;
         self.is_fetching = true;
         self.paste_mouse_down = false;
@@ -1213,9 +1261,17 @@ impl HomeView {
             } else {
                 cookie_args
             };
+            let metadata_grant = embedded.clone();
             let task = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(grant) = metadata_grant {
+                        let cancel = CancelHandle::new();
+                        let input = grant.prepare(&url, None, &cancel)?;
+                        return fetch_metadata_with_cancel(
+                            &binaries, &url, proxy.as_deref(), &input.cookies, None, &cancel,
+                        );
+                    }
                     fetch_metadata_with_opts(
                         &binaries,
                         &url,
@@ -1228,6 +1284,14 @@ impl HomeView {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| {
                     view.is_fetching = false;
+                    if let Some(grant) = embedded.as_ref()
+                        && !grant.valid(&raw_url)
+                    {
+                        view.preview_embedded = None;
+                        view.error_message = Some(localized_grant_message(&view.state.read(cx).translations, GRANT_REQUIRED));
+                        cx.notify();
+                        return;
+                    }
                     match result {
                         Ok(mut meta) => {
                             // Thumbnail URLs may also be signed. Do not send them to
@@ -1245,6 +1309,7 @@ impl HomeView {
                         }
                         Err(YtdlError::PlaylistUrl) if origin.is_browser() => {
                             view.preview_cookie_args = Default::default();
+                            if let Some(grant) = view.preview_embedded.take() { grant.revoke(); }
                             // Playlist has its own global cookie and custom-args settings;
                             // never silently switch a Browser action to that credential scope.
                             view.error_message = Some(
@@ -1257,8 +1322,9 @@ impl HomeView {
                         }
                         Err(err) => {
                             view.preview_cookie_args = Default::default();
+                            if let Some(grant) = view.preview_embedded.take() { grant.revoke(); }
                             let msg = if origin.is_browser() {
-                                browser_error(&err)
+                                localized_grant_message(&view.state.read(cx).translations, &browser_error(&err))
                             } else {
                                 format_fetch_error(&err)
                             };
@@ -1704,6 +1770,11 @@ impl HomeView {
     }
 
     fn download_selected_chapters(&mut self, cx: &mut Context<Self>) {
+        if self.preview_embedded.is_some() {
+            self.error_message = Some(localized_grant_message(&self.state.read(cx).translations, GRANT_CHAPTERS));
+            cx.notify();
+            return;
+        }
         let Some(meta) = self.loaded_meta.clone() else {
             return;
         };
@@ -2037,8 +2108,20 @@ impl HomeView {
         let id = self.next_download_id;
         self.next_download_id += 1;
 
-        let st = self.state.read(cx);
         let browser_origin = !is_batch && self.preview_origin.is_browser();
+        let embedded_cookies = if browser_origin {
+            self.preview_embedded.take()
+        } else {
+            None
+        };
+        if let Some(grant) = embedded_cookies.as_ref()
+            && !grant.claim(&spec.url, id)
+        {
+            self.error_message = Some(localized_grant_message(&self.state.read(cx).translations, GRANT_REQUIRED));
+            cx.notify();
+            return;
+        }
+        let st = self.state.read(cx);
         let command_preview = if browser_origin {
             // An address copied from the browser may be a short-lived signed URL.
             "Browser download (private URL omitted)".into()
@@ -2080,6 +2163,7 @@ impl HomeView {
                 } else {
                     None
                 },
+                embedded_cookies,
                 command_preview,
                 exit_started_at: None,
                 height: Rc::default(),
@@ -2157,6 +2241,7 @@ impl HomeView {
                 spec,
                 browser_origin: false,
                 browser_cookie_scope: None,
+                embedded_cookies: None,
                 command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
                 exit_started_at: None,
                 height: Rc::default(),
@@ -2246,6 +2331,7 @@ impl HomeView {
         entry.cancel = CancelHandle::new();
 
         let spec = entry.spec.clone();
+        let embedded_cookies = entry.embedded_cookies.clone();
         let browser_origin = entry.browser_origin;
         let cancel = entry.cancel.clone();
         let st = self.state.read(cx);
@@ -2262,12 +2348,22 @@ impl HomeView {
         std::thread::spawn(move || {
             let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
             let mut throttle = ProgressThrottle::default();
-            let res = run_download_with_logs(&binaries, &spec, &cancel, (!browser_origin).then_some(&logs), |event| {
-                throttle.push(event, &send);
-            }).map(|path| {
-                let size = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
-                (path, size)
-            });
+            let res = (|| {
+                let input = match embedded_cookies.as_ref() {
+                    Some(grant) => Some(grant.prepare(&spec.url, Some(id), &cancel)?),
+                    None => None,
+                };
+                let mut spec = spec;
+                if let Some(input) = &input {
+                    spec.cookie_args = input.cookies.clone();
+                }
+                run_download_with_logs(&binaries, &spec, &cancel, (!browser_origin).then_some(&logs), |event| {
+                    throttle.push(event, &send);
+                }).map(|path| {
+                    let size = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+                    (path, size)
+                })
+            })();
             throttle.flush(&send);
             let _ = tx.send_blocking(Msg::Finished(res));
         });
@@ -2350,6 +2446,7 @@ impl HomeView {
                                             ..Default::default()
                                         };
                                         entry.spec.cookie_args = Default::default();
+                                        if let Some(grant) = entry.embedded_cookies.take() { grant.revoke(); }
                                         entry.status = DownloadStatus::Completed(path.clone());
                                         crate::notifications::download_completed(
                                             entry.title.clone(),
@@ -2380,12 +2477,13 @@ impl HomeView {
                                     }
                                     Err(YtdlError::Cancelled) => {
                                         entry.spec.cookie_args = Default::default();
+                                        if let Some(grant) = entry.embedded_cookies.take() { grant.revoke(); }
                                         entry.status_text = "Cancelled".into();
                                         entry.status = DownloadStatus::Cancelled;
                                     }
                                     Err(err) => {
                                         let msg = if browser_origin {
-                                            browser_error(&err)
+                                            localized_grant_message(&view.state.read(cx).translations, &browser_error(&err))
                                         } else {
                                             err.to_string()
                                         };
@@ -2580,6 +2678,7 @@ impl HomeView {
                 this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
                 this.loaded_meta = None;
                 this.preview_cookie_args = Default::default();
+                if let Some(grant) = this.preview_embedded.take() { grant.revoke(); }
                 this.error_message = None;
                 cx.notify();
             })),
@@ -3133,6 +3232,7 @@ impl HomeView {
         if self.meta_closing {
             return;
         }
+        if let Some(grant) = &self.preview_embedded { grant.revoke(); }
         self.meta_closing = true;
         self.meta_anim_epoch = self.meta_anim_epoch.wrapping_add(1);
         cx.notify();
@@ -3141,6 +3241,8 @@ impl HomeView {
                 .timer(Duration::from_millis(220))
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if !view.meta_closing { return; }
+                view.preview_embedded = None;
                 view.loaded_meta = None;
                 view.preview_cookie_args = Default::default();
                 view.meta_closing = false;
@@ -4026,6 +4128,7 @@ impl HomeView {
             .iter_mut()
             .filter(|entry| entry.exit_started_at.is_none() && matches(entry))
             .map(|entry| {
+                if let Some(grant) = entry.embedded_cookies.take() { grant.revoke(); }
                 entry.exit_started_at = Some(started_at);
                 entry.id
             })
@@ -5492,8 +5595,18 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
 }
 
 // yt-dlp diagnostics may echo a full signed URL into a copyable error.
+fn localized_grant_message(tr: &ytdownloader_core::i18n::Translations, text: &str) -> String {
+    match text {
+        GRANT_REQUIRED => tr_or(tr, "browserGrantRequired", GRANT_REQUIRED),
+        GRANT_PREPARE_FAILED => tr_or(tr, "browserGrantPrepareFailed", GRANT_PREPARE_FAILED),
+        GRANT_CHAPTERS => tr_or(tr, "browserGrantChapters", GRANT_CHAPTERS),
+        _ => text.to_string(),
+    }
+}
+
 fn browser_error(err: &YtdlError) -> String {
     match err {
+        YtdlError::ProcessFailed(raw) if raw == GRANT_REQUIRED || raw == GRANT_PREPARE_FAILED => raw.clone(),
         YtdlError::ProcessFailed(raw) => {
             let text = raw.to_ascii_lowercase();
             // Report the kind of failure, never an extractor-provided URL or header.
@@ -5795,6 +5908,75 @@ printf '%s\n' '{"id":"demo","title":"Browser fixture","duration":5,"webpage_url"
                 assert!(!job.spec.cookie_args.iter().any(|arg| arg == "changed-profile"));
             });
         }).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn embedded_cookie_handoff_previews_and_queues_without_storing_jar_path(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use crate::browser_session::SessionAuthority;
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("yt-dlp");
+        let used_path = temp.path().join("used");
+        fs::write(&executable, r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--cookies" ]; then
+    shift
+    grep -q 'fixture.*synthetic' "$1"
+    printf '%s' "$1" > "${0%/*}/used"
+  fi
+  shift
+done
+printf '%s\n' '{"id":"demo","title":"Browser fixture","duration":5,"formats":[{"format_id":"18","ext":"mp4","vcodec":"avc1","acodec":"aac","height":360}]}'
+"#).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let authority = SessionAuthority::new();
+        let url = "https://example.test/clip";
+        let grant = authority.capture(url, vec![
+            wry::cookie::Cookie::build(("fixture", "synthetic"))
+                .domain("example.test").path("/").secure(true).http_only(true).build()
+        ]).unwrap();
+        grant.set_test_directory(temp.path().join("inputs"));
+        cx.update(gpui_kit::init);
+        let (win, home) = crate::ui_tests::open_test_window(
+            cx, crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE, |window, cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new_for_test();
+                    state.config.auto_download_on_paste = true;
+                    state.config.cookie_source = "browser".into();
+                    state.config.browser = "unrelated-fixture".into();
+                    state.binaries.yt_dlp = Some(executable.clone());
+                    state
+                });
+                cx.new(|cx| HomeView::new(state, window, cx))
+            },
+        );
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| assert!(home.open_browser_session_url(url.into(), &grant, window, cx)));
+        }).unwrap();
+        cx.run_until_parked();
+        let path = fs::read_to_string(used_path).expect("fixture consumed a scoped jar");
+        assert!(!Path::new(&path).exists(), "metadata jar deleted before showing formats");
+        cx.update_window(*win, |_, _, cx| {
+            home.update(cx, |home, cx| {
+                assert!(home.loaded_meta.is_some());
+                assert!(home.downloads.is_empty());
+                let _gate = home.state.read(cx).ytdlp_update.try_begin().unwrap();
+                home.enqueue_primary_download(false, cx);
+                let job = home.downloads.first().expect("confirmed job");
+                assert!(job.embedded_cookies.is_some());
+                assert_eq!(&*job.spec.cookie_args, ["--ignore-config"]);
+                assert!(!job.command_preview.contains("synthetic"));
+                assert!(!job.command_preview.contains(&path));
+                assert!(!grant.valid_preview(url), "the first confirmed job owns the permission");
+                assert!(home.preview_embedded.is_none());
+            });
+        }).unwrap();
+        authority.revoke();
+        assert!(!grant.valid(url));
     }
 
     #[gpui_kit::test]

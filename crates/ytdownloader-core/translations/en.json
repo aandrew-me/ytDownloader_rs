@@ -495,8 +495,8 @@
 	"detectedMedia": "Detected media",
 	"browserClear": "Clear browsing data",
 	"browserFindMedia": "Open a website to find media to download.",
-	"browserPrivateSession": "Browsing uses a private session, discarded when the app closes. Downloads do not receive this session’s cookies. You may separately opt into the cookies configured in Preferences.",
-	"browserClearPrivateConfirm": "End the private browsing session and sign out of all sites? Cookies from Preferences will not be changed.",
+	"browserPrivateSession": "Browsing uses a private session, discarded when the app closes. If you choose to use a site's sign-in for a page download, matching cookies from this session are temporarily passed to yt-dlp. Some cookies may be unavailable, and yt-dlp applies its own cookie rules. Cookies configured in Preferences remain a separate option.",
+	"browserClearPrivateConfirm": "End the private browsing session, sign out of all sites, and revoke its download sign-ins? Cookies from Preferences will not be changed.",
 	"browserScanning": "Scanning the page…",
 	"browserDirectHint": "Play a video, then scan again. Only direct audio and video file links from this site without query strings or fragments are listed. Streaming manifests are not supported.",
 	"browserScanAgain": "Scan again",
@@ -512,6 +512,10 @@
 	"browserScanStale": "The page changed. Scan it again.",
 	"browserPageChanged": "The page changed. Review the address and try again.",
 	"browserSubmitDraft": "Press Go to open the address, or Escape to restore the current page.",
-	"browserPrivateDownloadHint": "Downloads do not use sign-ins from this private browser.",
-	"browserUnavailableWindows": "The embedded browser needs a current Microsoft Edge WebView2 Runtime. Install or update WebView2, then retry. You can still open this address externally or send it to Downloads."
+	"browserPrivateDownloadHint": "Opt in to temporarily share matching cookies from this site's private session with yt-dlp for this page download.",
+	"browserUnavailableWindows": "The embedded browser needs a current Microsoft Edge WebView2 Runtime. Install or update WebView2, then retry. You can still open this address externally or send it to Downloads.",
+	"browserUseSiteSession": "Use this site's sign-in",
+	"browserPrivateMediaHint": "Close Detected media to use this site's sign-in for Download this page.",
+	"browserPrivateUnavailableHint": "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.",
+	"browserCookieUnavailable": "Could not obtain usable cookies for this site's download. Check that you are signed in, or turn off site sign-in and try again."
 }

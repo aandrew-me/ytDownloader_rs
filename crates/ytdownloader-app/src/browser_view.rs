@@ -1,9 +1,14 @@
 //! A single private native browser tab. The guest has no IPC or filesystem bridge.
 use crate::app_state::AppState;
 use crate::browser_media::MediaCandidate;
+use crate::browser_session::{EmbeddedCookieGrant, SessionAuthority};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Subscription, Window,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use url::Url;
 mod chrome;
@@ -112,6 +117,7 @@ enum Notice {
     PageChanged,
     Unsubmitted,
     Busy,
+    CookieUnavailable,
 }
 impl Notice {
     fn message(self) -> (&'static str, &'static str) {
@@ -140,6 +146,10 @@ impl Notice {
                 "browserBusy",
                 "Downloads is busy. Finish the current task and try again.",
             ),
+            Self::CookieUnavailable => (
+                "browserCookieUnavailable",
+                "Could not obtain usable cookies for this site's download. Check that you are signed in, or turn off site sign-in and try again.",
+            ),
         }
     }
 }
@@ -148,10 +158,20 @@ pub(crate) enum BrowserEvent {
     Download {
         url: String,
         configured_cookies: bool,
+        embedded_cookies: Option<EmbeddedCookieGrant>,
     },
 }
 
 impl EventEmitter<BrowserEvent> for BrowserView {}
+
+/// The checkbox is only a consent record, never a cookie cache. Native cookies
+/// are read when Download this page is clicked, after checking the actual URL.
+#[derive(Clone, PartialEq, Eq)]
+struct SiteConsent {
+    page: String,
+    guest_generation: u64,
+    native_navigation: u64,
+}
 
 pub(crate) struct BrowserView {
     state: Entity<AppState>,
@@ -181,6 +201,12 @@ pub(crate) struct BrowserView {
     media_open: bool,
     scanning: bool,
     configured_cookies: bool,
+    site_consent: Option<SiteConsent>,
+    capturing_site: bool,
+    cookie_authority: SessionAuthority,
+    // Native callbacks advance this before entering the async event queue, so
+    // a queued reload/redirect cannot preserve stale consent during export.
+    guest_navigation: Arc<AtomicU64>,
     media: Vec<MediaCandidate>,
     status: Option<Notice>,
     generation: u64,
@@ -196,6 +222,8 @@ pub(crate) struct BrowserView {
     tx: async_channel::Sender<GuestEvent>,
     #[cfg(windows)]
     context: Option<wry::WebContext>,
+    #[cfg(windows)]
+    pending_guest: Option<u64>,
 }
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -260,6 +288,10 @@ impl BrowserView {
             media_open: false,
             scanning: false,
             configured_cookies: false,
+            site_consent: None,
+            capturing_site: false,
+            cookie_authority: SessionAuthority::new(),
+            guest_navigation: Arc::new(AtomicU64::new(0)),
             media: vec![],
             status: None,
             generation: 0,
@@ -273,6 +305,8 @@ impl BrowserView {
             tx,
             #[cfg(windows)]
             context: None,
+            #[cfg(windows)]
+            pending_guest: None,
         }
     }
 
@@ -283,6 +317,77 @@ impl BrowserView {
             .t_or(key, fallback)
             .to_owned()
     }
+    fn reset_cookie_choices(&mut self) {
+        self.configured_cookies = false;
+        self.site_consent = None;
+    }
+
+    fn site_session_available(&self) -> bool {
+        self.active
+            && !self.home
+            && !self.blocked
+            && !self.loading
+            && !self.creating_guest()
+            && !self.navigation_failed
+            && !self.confirm_clear
+            && !self.media_open
+            && self.has_guest()
+            && self
+                .current
+                .as_deref()
+                .and_then(web_url)
+                .is_some_and(|url| url.scheme() == "https")
+    }
+
+    fn site_consent_for(&self, page: String) -> SiteConsent {
+        SiteConsent {
+            page,
+            guest_generation: self.generation,
+            native_navigation: self.guest_navigation.load(Ordering::Acquire),
+        }
+    }
+
+    fn matches_site_consent(&self, consent: &SiteConsent, page: &str) -> bool {
+        consent.page == page
+            && consent.guest_generation == self.generation
+            && consent.native_navigation == self.guest_navigation.load(Ordering::Acquire)
+    }
+
+    fn choose_site_session(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing_site {
+            return;
+        }
+        if !yes {
+            self.site_consent = None;
+            if self.status == Some(Notice::CookieUnavailable) {
+                self.status = None;
+            }
+        } else if self.site_session_available()
+            && let Some(page) = self.displayed_target(window, cx)
+        {
+            self.configured_cookies = false;
+            self.site_consent = Some(self.site_consent_for(page));
+            self.status = None;
+        }
+        cx.notify();
+    }
+
+    fn choose_configured_cookies(
+        &mut self,
+        yes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !yes {
+            self.configured_cookies = false;
+        } else if self.displayed_target(window, cx).is_some() {
+            self.site_consent = None;
+            self.configured_cookies = true;
+            self.status = None;
+        }
+        cx.notify();
+    }
+
     fn invalidate_media(&mut self) {
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.media.clear();
@@ -300,7 +405,7 @@ impl BrowserView {
         self.active = false;
         self.stop_url_watch();
         self.confirm_clear = false;
-        self.configured_cookies = false;
+        self.reset_cookie_choices();
         self.invalidate_media();
         self.sync_visibility(cx);
         cx.notify();
@@ -308,6 +413,9 @@ impl BrowserView {
     pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
         if self.blocked != blocked {
             self.blocked = blocked;
+            if blocked {
+                self.reset_cookie_choices();
+            }
             self.sync_visibility(cx);
             cx.notify();
         }
@@ -339,6 +447,9 @@ impl BrowserView {
     }
 
     fn navigate(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating_guest() {
+            return;
+        }
         let Some(url) = web_url(value) else {
             return;
         };
@@ -348,7 +459,7 @@ impl BrowserView {
             .filter(|previous| previous != url.as_str());
         self.invalidate_media();
         self.confirm_clear = false;
-        self.configured_cookies = false;
+        self.reset_cookie_choices();
         self.status = None;
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         let result = if let Some(view) = &self.guest {
@@ -385,7 +496,7 @@ impl BrowserView {
         self.invalidate_media();
         self.confirm_clear = false;
         self.status = None;
-        self.configured_cookies = false;
+        self.reset_cookie_choices();
         self.address.update(cx, |s, cx| s.set_value("", window, cx));
         self.sync_visibility(cx);
         cx.notify();
@@ -406,7 +517,7 @@ impl BrowserView {
         } else {
             // An in-flight traversal must finish before another history action; a
             // new typed navigation or Reload still explicitly supersedes it.
-            if self.loading {
+            if self.loading || self.creating_guest() {
                 return;
             }
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -430,18 +541,21 @@ impl BrowserView {
             }
         }
         self.invalidate_media();
-        self.configured_cookies = false;
+        self.reset_cookie_choices();
         self.sync_visibility(cx);
         cx.notify();
     }
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating_guest() {
+            return;
+        }
         self.cancel_traversal();
         self.departing = None;
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         if let Some(view) = &self.guest {
             let result = view.read(cx).raw().reload();
             self.invalidate_media();
-            self.configured_cookies = false;
+            self.reset_cookie_choices();
             self.loading = result.is_ok();
             self.navigation_failed = result.is_err();
             self.load_started = std::time::Instant::now();
@@ -458,7 +572,12 @@ impl BrowserView {
     /// particular a page cannot keep a cookie opt-in after redirecting between a
     /// pointer-down and pointer-up. Never replace a draft as a side effect of Save.
     fn displayed_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        if self.loading || self.navigation_failed || self.confirm_clear || !self.active {
+        if self.loading
+            || self.creating_guest()
+            || self.navigation_failed
+            || self.confirm_clear
+            || !self.active
+        {
             return None;
         }
         let actual = self.live_url(cx)?;
@@ -483,7 +602,7 @@ impl BrowserView {
             None => draft.is_empty(),
         };
         self.current = Some(url.clone());
-        self.configured_cookies = false;
+        self.reset_cookie_choices();
         self.invalidate_media();
         if !self.home && displayed_prior {
             self.address
@@ -525,6 +644,10 @@ impl BrowserView {
         // Reset only this app's ephemeral WebView, never a user's desktop-browser
         // profile, saved Preferences, history, or downloaded files.
         self.cancel_traversal();
+        // Clear revokes only grants made from this private browser session.
+        self.cookie_authority.revoke();
+        self.cookie_authority = SessionAuthority::new();
+        self.guest_navigation = Arc::new(AtomicU64::new(0));
         self.generation = self.generation.wrapping_add(1);
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         if let Some(guest) = self.guest.take() {
@@ -560,6 +683,7 @@ impl BrowserView {
             self.scan_generation = self.scan_generation.wrapping_add(1);
             let scan = self.scan_generation;
             self.media.clear();
+            self.site_consent = None;
             self.media_open = true;
             self.scanning = true;
             self.scan_started = std::time::Instant::now();
@@ -580,6 +704,9 @@ impl BrowserView {
         cx.notify();
     }
     fn download(&mut self, media: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing_site {
+            return;
+        }
         let Some(page) = self.displayed_target(window, cx) else {
             return;
         };
@@ -596,12 +723,35 @@ impl BrowserView {
             };
             item.url.clone()
         } else {
-            page
+            page.clone()
         };
-        let configured_cookies = std::mem::take(&mut self.configured_cookies);
+        if let Some(consent) = self.site_consent.clone() {
+            // Never silently downgrade an explicitly authenticated request to an
+            // anonymous one or to another cookie profile. Detected direct files
+            // do not offer private-session sharing in this version.
+            if media.is_some() || !self.matches_site_consent(&consent, &page) {
+                self.reset_cookie_choices();
+                self.status = Some(Notice::PageChanged);
+                cx.notify();
+                return;
+            }
+            if let Err(notice) = self.begin_site_session_download(consent, page, window, cx) {
+                if notice == Notice::PageChanged {
+                    self.reset_cookie_choices();
+                    // Restore the live committed URL without replacing a draft.
+                    let _ = self.displayed_target(window, cx);
+                }
+                self.status = Some(notice);
+            }
+            cx.notify();
+            return;
+        }
+        let configured_cookies = self.configured_cookies;
+        self.reset_cookie_choices();
         cx.emit(BrowserEvent::Download {
             url,
             configured_cookies,
+            embedded_cookies: None,
         });
         cx.notify();
     }
