@@ -480,5 +480,18 @@
 	"presetUploader": "上传者 - 标题",
 	"presetDate": "日期 - 标题",
 	"presetIndex": "序号 - 标题",
-	"errorSearch": "搜索失败\n请稍后重新搜索。"
+	"errorSearch": "搜索失败\n请稍后重新搜索。",
+	"navBrowser": "浏览器",
+	"browserBack": "后退",
+	"browserForward": "前进",
+	"browserReload": "刷新",
+	"browserHome": "首页",
+	"browserGo": "前往",
+	"browserAddress": "输入网址",
+	"browserExternal": "在外部浏览器中打开",
+	"browserPrivacy": "隐私和 Cookie",
+	"browserDownload": "下载此页面",
+	"browserBusy": "请等待当前任务完成后重试。",
+	"detectedMedia": "检测到的媒体",
+	"browserClear": "清除浏览数据"
 }

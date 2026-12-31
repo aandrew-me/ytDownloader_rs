@@ -480,5 +480,18 @@
 	"presetUploader": "আপলোডকারী - নাম",
 	"presetDate": "তারিখ - নাম",
 	"presetIndex": "ক্রম - নাম",
-	"errorSearch": "অনুসন্ধান ব্যর্থ হয়েছে\nকিছুক্ষণ পর আবার খুঁজুন।"
+	"errorSearch": "অনুসন্ধান ব্যর্থ হয়েছে\nকিছুক্ষণ পর আবার খুঁজুন।",
+	"navBrowser": "ব্রাউজার",
+	"browserBack": "পিছনে",
+	"browserForward": "সামনে",
+	"browserReload": "আবার লোড করুন",
+	"browserHome": "হোমপেজ",
+	"browserGo": "যান",
+	"browserAddress": "ওয়েব ঠিকানা লিখুন",
+	"browserExternal": "বাইরের ব্রাউজারে খুলুন",
+	"browserPrivacy": "গোপনীয়তা ও কুকি",
+	"browserDownload": "এই পৃষ্ঠা ডাউনলোড করুন",
+	"browserBusy": "বর্তমান কাজ শেষ হলে আবার চেষ্টা করুন।",
+	"detectedMedia": "শনাক্ত করা মিডিয়া",
+	"browserClear": "ব্রাউজিং ডেটা মুছুন"
 }

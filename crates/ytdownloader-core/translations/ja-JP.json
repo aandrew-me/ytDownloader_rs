@@ -480,5 +480,18 @@
 	"presetUploader": "投稿者 - タイトル",
 	"presetDate": "日付 - タイトル",
 	"presetIndex": "番号 - タイトル",
-	"errorSearch": "検索に失敗しました\n少し待ってから再検索してください。"
+	"errorSearch": "検索に失敗しました\n少し待ってから再検索してください。",
+	"navBrowser": "ブラウザ",
+	"browserBack": "戻る",
+	"browserForward": "進む",
+	"browserReload": "再読み込み",
+	"browserHome": "ホーム",
+	"browserGo": "移動",
+	"browserAddress": "ウェブアドレスを入力",
+	"browserExternal": "外部ブラウザーで開く",
+	"browserPrivacy": "プライバシーと Cookie",
+	"browserDownload": "このページをダウンロード",
+	"browserBusy": "現在の処理が終わってから再試行してください。",
+	"detectedMedia": "検出したメディア",
+	"browserClear": "閲覧データを消去"
 }

@@ -55,7 +55,8 @@ jobs:
         if: startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf
+          sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libwebkit2gtk-4.1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev patchelf squashfs-tools
+          pkg-config --atleast-version=2.38 webkit2gtk-4.1
           pkg-config --modversion fontconfig
 
       - name: Download Windows tools
@@ -220,6 +221,21 @@ jobs:
           fi
 
           cargo packager --formats "$formats" --config packager-ci.json --out-dir dist/native
+
+      - name: Verify native Linux browser package dependencies
+        if: startsWith(matrix.target, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=(dist/native/*.deb)
+          dpkg-deb -f "${deb[0]}" Depends | grep -F 'libwebkit2gtk-4.1-0 (>= 2.38)'
+          image=(dist/native/*.AppImage)
+          offset=$("${image[0]}" --appimage-offset)
+          unsquashfs -l -o "$offset" "${image[0]}" > "$RUNNER_TEMP/appimage-files.txt"
+          if grep -E '/lib(webkit2gtk-4\.1|javascriptcoregtk-4\.1|gtk-3|glib-2\.0)\.so(\.|$)' "$RUNNER_TEMP/appimage-files.txt"; then
+            echo 'Unexpected partial copy of the host WebKit/GTK runtime in the AppImage.' >&2
+            exit 1
+          fi
 
       - name: Collect release packages
         shell: bash

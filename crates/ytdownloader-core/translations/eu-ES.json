@@ -480,5 +480,18 @@
 	"presetUploader": "Igotzailea - Titulua",
 	"presetDate": "Data - Titulua",
 	"presetIndex": "Indizea - Titulua",
-	"errorSearch": "Bilaketak huts egin du\nSaiatu berriro pixka bat geroago."
+	"errorSearch": "Bilaketak huts egin du\nSaiatu berriro pixka bat geroago.",
+	"navBrowser": "Arakatzailea",
+	"browserBack": "Atzera",
+	"browserForward": "Aurrera",
+	"browserReload": "Birkargatu",
+	"browserHome": "Hasierako Orria",
+	"browserGo": "Joan",
+	"browserAddress": "Idatzi web helbidea",
+	"browserExternal": "Ireki kanpoko nabigatzailean",
+	"browserPrivacy": "Pribatutasuna eta cookieak",
+	"browserDownload": "Deskargatu orri hau",
+	"browserBusy": "Itxaron uneko zeregina amaitu arte eta saiatu berriro.",
+	"detectedMedia": "Detektatutako multimedia",
+	"browserClear": "Garbitu nabigazio-datuak"
 }

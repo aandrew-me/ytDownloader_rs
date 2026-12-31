@@ -480,5 +480,18 @@
 	"presetUploader": "अपलोडकर्ता - शीर्षक",
 	"presetDate": "मिति - शीर्षक",
 	"presetIndex": "क्रमाङ्क - शीर्षक",
-	"errorSearch": "खोज असफल भयो\nकेही समयपछि फेरि खोज्नुहोस्।"
+	"errorSearch": "खोज असफल भयो\nकेही समयपछि फेरि खोज्नुहोस्।",
+	"navBrowser": "ब्राउजर",
+	"browserBack": "पछाडि",
+	"browserForward": "अगाडि",
+	"browserReload": "फेरि लोड गर्नुहोस्",
+	"browserHome": "गृहपृष्ठ",
+	"browserGo": "जानुहोस्",
+	"browserAddress": "वेब ठेगाना लेख्नुहोस्",
+	"browserExternal": "बाह्य ब्राउजरमा खोल्नुहोस्",
+	"browserPrivacy": "गोपनीयता र कुकीहरू",
+	"browserDownload": "यो पृष्ठ डाउनलोड गर्नुहोस्",
+	"browserBusy": "हालको कार्य सकिएपछि फेरि प्रयास गर्नुहोस्।",
+	"detectedMedia": "फेला परेको मिडिया",
+	"browserClear": "ब्राउजिङ डेटा मेटाउनुहोस्"
 }

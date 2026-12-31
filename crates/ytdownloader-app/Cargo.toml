@@ -13,6 +13,8 @@ jiff = "0.2"
 ytdownloader-core = { path = "../ytdownloader-core" }
 gpui-kit = "1.0.0"
 async-channel = "2.5"
+url = "2"
+serde_json.workspace = true
 global-hotkey = "0.11.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
@@ -71,3 +73,7 @@ zbus = "5.19"
 
 [build-dependencies]
 embed-resource = "3.0.12"
+
+[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+gpui-webview = "=1.0.0"
+wry = "~0.57.3"

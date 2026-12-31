@@ -480,5 +480,18 @@
 	"presetUploader": "Publicador - Título",
 	"presetDate": "Data - Título",
 	"presetIndex": "Índice - Título",
-	"errorSearch": "Falha na pesquisa\nTente pesquisar novamente em instantes."
+	"errorSearch": "Falha na pesquisa\nTente pesquisar novamente em instantes.",
+	"navBrowser": "Navegador",
+	"browserBack": "Voltar",
+	"browserForward": "Avançar",
+	"browserReload": "Recarregar",
+	"browserHome": "Página inicial",
+	"browserGo": "Ir",
+	"browserAddress": "Digite um endereço da web",
+	"browserExternal": "Abrir no navegador externo",
+	"browserPrivacy": "Privacidade e cookies",
+	"browserDownload": "Baixar esta página",
+	"browserBusy": "Aguarde a conclusão da tarefa e tente novamente.",
+	"detectedMedia": "Mídia detectada",
+	"browserClear": "Limpar dados de navegação"
 }

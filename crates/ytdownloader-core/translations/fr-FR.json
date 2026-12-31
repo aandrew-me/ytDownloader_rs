@@ -480,5 +480,18 @@
 	"presetUploader": "Auteur de la mise en ligne - Titre",
 	"presetDate": "Date - Titre",
 	"presetIndex": "Index - Titre",
-	"errorSearch": "Échec de la recherche\nRelancez la recherche dans un instant."
+	"errorSearch": "Échec de la recherche\nRelancez la recherche dans un instant.",
+	"navBrowser": "Navigateur",
+	"browserBack": "Retour",
+	"browserForward": "Suivant",
+	"browserReload": "Actualiser",
+	"browserHome": "Page d'accueil",
+	"browserGo": "Accéder",
+	"browserAddress": "Saisir une adresse web",
+	"browserExternal": "Ouvrir dans le navigateur externe",
+	"browserPrivacy": "Confidentialité et cookies",
+	"browserDownload": "Télécharger cette page",
+	"browserBusy": "Attendez la fin de la tâche en cours et réessayez.",
+	"detectedMedia": "Médias détectés",
+	"browserClear": "Effacer les données de navigation"
 }

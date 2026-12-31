@@ -480,5 +480,18 @@
 	"presetUploader": "الناشر - العنوان",
 	"presetDate": "التاريخ - العنوان",
 	"presetIndex": "الفهرس - العنوان",
-	"errorSearch": "فشل البحث\nأعد البحث بعد قليل."
+	"errorSearch": "فشل البحث\nأعد البحث بعد قليل.",
+	"navBrowser": "المتصفح",
+	"browserBack": "رجوع",
+	"browserForward": "تقدم",
+	"browserReload": "إعادة تحميل",
+	"browserHome": "الصَّفحة الرئيسة",
+	"browserGo": "انتقال",
+	"browserAddress": "أدخل عنوان الويب",
+	"browserExternal": "فتح في متصفح خارجي",
+	"browserPrivacy": "الخصوصية وملفات تعريف الارتباط",
+	"browserDownload": "تنزيل هذه الصفحة",
+	"browserBusy": "انتظر اكتمال المهمة الحالية ثم حاول مجددًا.",
+	"detectedMedia": "الوسائط المكتشفة",
+	"browserClear": "محو بيانات التصفح"
 }

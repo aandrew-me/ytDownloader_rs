@@ -22,8 +22,10 @@ jobs:
         include:
           - name: Linux workspace
             os: ubuntu-24.04
-          - name: Windows core
+          - name: Windows app and core
             os: windows-latest
+          - name: macOS app
+            os: macos-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,7 +44,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth mesa-vulkan-drivers ffmpeg
+          sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libwebkit2gtk-4.1-dev python3-pil libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth mesa-vulkan-drivers ffmpeg
+          pkg-config --atleast-version=2.38 webkit2gtk-4.1
           pkg-config --modversion fontconfig
 
       - name: Test workspace
@@ -66,3 +69,14 @@ jobs:
       - name: Test Windows core and subprocess behavior
         if: runner.os == 'Windows'
         run: cargo test --locked -p ytdownloader-core
+
+      - name: Check native app and platform webview bindings
+        if: runner.os != 'Linux'
+        run: cargo check --locked -p ytdownloader-app
+
+      - name: Exercise the actual embedded WebKit browser on X11
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+          xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
+          /usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs

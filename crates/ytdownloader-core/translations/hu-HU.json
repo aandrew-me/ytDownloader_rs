@@ -480,5 +480,18 @@
 	"presetUploader": "Feltöltő - Cím",
 	"presetDate": "Dátum - Cím",
 	"presetIndex": "Sorszám - Cím",
-	"errorSearch": "Sikertelen keresés\nPróbálkozz kicsit később."
+	"errorSearch": "Sikertelen keresés\nPróbálkozz kicsit később.",
+	"navBrowser": "Böngésző",
+	"browserBack": "Vissza",
+	"browserForward": "Előre",
+	"browserReload": "Újratöltés",
+	"browserHome": "Kezdőlap",
+	"browserGo": "Ugrás",
+	"browserAddress": "Webcím megadása",
+	"browserExternal": "Megnyitás külső böngészőben",
+	"browserPrivacy": "Adatvédelem és sütik",
+	"browserDownload": "Oldal letöltése",
+	"browserBusy": "Várja meg a feladat végét, majd próbálja újra.",
+	"detectedMedia": "Észlelt média",
+	"browserClear": "Böngészési adatok törlése"
 }

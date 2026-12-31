@@ -480,5 +480,18 @@
 	"presetUploader": "Người tải lên - Tiêu đề",
 	"presetDate": "Ngày - Tiêu đề",
 	"presetIndex": "Số thứ tự - Tiêu đề",
-	"errorSearch": "Tìm kiếm thất bại\nThử tìm lại sau ít phút."
+	"errorSearch": "Tìm kiếm thất bại\nThử tìm lại sau ít phút.",
+	"navBrowser": "Trình duyệt",
+	"browserBack": "Quay lại",
+	"browserForward": "Tiến",
+	"browserReload": "Tải lại",
+	"browserHome": "Trang chủ",
+	"browserGo": "Đi",
+	"browserAddress": "Nhập địa chỉ web",
+	"browserExternal": "Mở bằng trình duyệt ngoài",
+	"browserPrivacy": "Quyền riêng tư và cookie",
+	"browserDownload": "Tải trang này",
+	"browserBusy": "Đợi tác vụ hiện tại hoàn tất rồi thử lại.",
+	"detectedMedia": "Nội dung đã phát hiện",
+	"browserClear": "Xóa dữ liệu duyệt web"
 }

@@ -480,5 +480,18 @@
 	"presetUploader": "Przesyłający - Tytuł",
 	"presetDate": "Data - Tytuł",
 	"presetIndex": "Indeks - Tytuł",
-	"errorSearch": "Błąd wyszukiwania\nPonów wyszukiwanie za chwilę."
+	"errorSearch": "Błąd wyszukiwania\nPonów wyszukiwanie za chwilę.",
+	"navBrowser": "Przeglądarka",
+	"browserBack": "Wstecz",
+	"browserForward": "Dalej",
+	"browserReload": "Odśwież",
+	"browserHome": "Strona główna",
+	"browserGo": "Przejdź",
+	"browserAddress": "Wpisz adres strony",
+	"browserExternal": "Otwórz w zewnętrznej przeglądarce",
+	"browserPrivacy": "Prywatność i ciasteczka",
+	"browserDownload": "Pobierz tę stronę",
+	"browserBusy": "Poczekaj na zakończenie zadania i spróbuj ponownie.",
+	"detectedMedia": "Wykryte multimedia",
+	"browserClear": "Wyczyść dane przeglądania"
 }

@@ -480,5 +480,18 @@
 	"presetUploader": "Autore del caricamento - Titolo",
 	"presetDate": "Data - Titolo",
 	"presetIndex": "Indice - Titolo",
-	"errorSearch": "Ricerca non riuscita\nRiprova tra poco."
+	"errorSearch": "Ricerca non riuscita\nRiprova tra poco.",
+	"navBrowser": "Browser",
+	"browserBack": "Indietro",
+	"browserForward": "Avanti",
+	"browserReload": "Ricarica",
+	"browserHome": "Sito web",
+	"browserGo": "Vai",
+	"browserAddress": "Inserisci un indirizzo web",
+	"browserExternal": "Apri nel browser esterno",
+	"browserPrivacy": "Privacy e cookie",
+	"browserDownload": "Scarica questa pagina",
+	"browserBusy": "Attendi la fine dell’attività e riprova.",
+	"detectedMedia": "Contenuti rilevati",
+	"browserClear": "Cancella dati di navigazione"
 }
