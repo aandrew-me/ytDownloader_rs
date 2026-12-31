@@ -480,5 +480,18 @@
 	"presetUploader": "Μεταφορτωτής - Τίτλος",
 	"presetDate": "Ημερομηνία - Τίτλος",
 	"presetIndex": "Αριθμός - Τίτλος",
-	"errorSearch": "Αποτυχία αναζήτησης\nΔοκιμάστε ξανά σε λίγο."
+	"errorSearch": "Αποτυχία αναζήτησης\nΔοκιμάστε ξανά σε λίγο.",
+	"navBrowser": "Πρόγραμμα περιήγησης",
+	"browserBack": "Πίσω",
+	"browserForward": "Εμπρός",
+	"browserReload": "Ανανέωση",
+	"browserHome": "Αρχική σελίδα",
+	"browserGo": "Μετάβαση",
+	"browserAddress": "Εισαγάγετε διεύθυνση ιστού",
+	"browserExternal": "Άνοιγμα σε εξωτερικό πρόγραμμα περιήγησης",
+	"browserPrivacy": "Απόρρητο και cookie",
+	"browserDownload": "Λήψη αυτής της σελίδας",
+	"browserBusy": "Περιμένετε να ολοκληρωθεί η εργασία και δοκιμάστε ξανά.",
+	"detectedMedia": "Εντοπισμένα πολυμέσα",
+	"browserClear": "Εκκαθάριση δεδομένων"
 }

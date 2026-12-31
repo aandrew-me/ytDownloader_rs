@@ -480,5 +480,18 @@
 	"presetUploader": "Yükleyen - Başlık",
 	"presetDate": "Tarih - Başlık",
 	"presetIndex": "Dizin - Başlık",
-	"errorSearch": "Arama başarısız\nBiraz sonra tekrar arayın."
+	"errorSearch": "Arama başarısız\nBiraz sonra tekrar arayın.",
+	"navBrowser": "Tarayıcı",
+	"browserBack": "Geri",
+	"browserForward": "İleri",
+	"browserReload": "Yenile",
+	"browserHome": "Ana sayfa",
+	"browserGo": "Git",
+	"browserAddress": "Web adresi girin",
+	"browserExternal": "Harici tarayıcıda aç",
+	"browserPrivacy": "Gizlilik ve çerezler",
+	"browserDownload": "Bu sayfayı indir",
+	"browserBusy": "Geçerli görev bitince tekrar deneyin.",
+	"detectedMedia": "Algılanan medya",
+	"browserClear": "Tarama verilerini temizle"
 }

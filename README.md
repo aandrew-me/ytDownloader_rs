@@ -9,6 +9,7 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 - **Video and audio downloads** from YouTube, Facebook, Instagram, TikTok, X/Twitter, and many other sites supported by yt-dlp.
 - **Searchable format selection** with video quality, codec, and audio format preferences.
 - **Batch and playlist downloads** - paste multiple links, download a playlist range, or select individual playlist items.
+- **Embedded browser** to visit a site and send the current page or a detected media file to Downloads.
 - **In-app YouTube search** to find videos without opening a browser.
 - **Subscriptions** to automatically download new uploads from channels, playlists, and other collections while the app is running.
 - **Time ranges, chapter downloads, and subtitles**, including downloading subtitles separately.
@@ -17,6 +18,12 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 - **Flexible download settings** with custom filenames, thumbnail embedding, and additional yt-dlp arguments.
 - **System or custom proxies**, browser cookies, and Netscape cookie imports.
 - **No ads or trackers.**
+
+### Browser
+
+Open **Browser** in the sidebar and enter a web address or pick a site shortcut. Use **Download this page** to pass the page to the existing yt-dlp download flow. **Detected media** can find direct same-origin audio and video file links on the current page; it is not a network sniffer or a recorder, and does not list signed links, streaming manifests (HLS/DASH), or Media Source Extensions (MSE) streams. A site may still work via **Download this page** even when the list is empty.
+
+The embedded browser uses the system web engine and its network/proxy settings, **not** the custom download proxy set in Preferences. The embedded session is private and is discarded on exit. Its cookies are **not** exported or sent to yt-dlp. If a download requires your existing cookie settings, explicitly select **Use cookies from Preferences** for that handoff. **Clear browsing data** ends the private session without changing cookies imported in Preferences.
 
 ### Subscriptions
 
@@ -43,7 +50,7 @@ Each subscription has its own check interval and download settings. **Manual aft
 
     ```sh
     sudo apt-get update
-    sudo apt-get install -y build-essential pkg-config clang cmake libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+    sudo apt-get install -y build-essential pkg-config clang cmake libfontconfig-dev libwebkit2gtk-4.1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
     ```
 
 To use the app's download and compression features locally, install **yt-dlp**, **FFmpeg** (including `ffprobe`), and **Node.js or Deno** for yt-dlp's JavaScript challenges. Keep these tools on `PATH`.
@@ -79,10 +86,25 @@ cargo build -p ytdownloader-app
 
 JavaScript parity tests also run against the original project's `src/utils.js` when Node.js and a sibling `../ytDownloader` checkout are available.
 
+On Linux, the optional native-browser smoke test exercises the actual window and a local-only page. Use a debug build; the GPUI driver is disabled in release builds. The X11 check also needs `xvfb`, `xauth` and Python Pillow with XCB support (`python3-pil` on Ubuntu). The offscreen check exercises the fallback and download handoff without a display; it does not test native rendering. For native Wayland, run the last command inside a Wayland session, **without** Xvfb.
+
+```sh
+cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
+/usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs
+/usr/bin/python3 scripts/smoke_browser.py --wayland-fallback target/debug/ytdownloader-rs
+```
+
 ### Project layout
 
 - `crates/ytdownloader-core` — download orchestration, media formats, playlists, subscriptions, compression, configuration, history, and translations.
 - `crates/ytdownloader-app` — GPUI desktop interface, assets, themes, and OS integration.
+
+### Embedded browser runtime
+
+- **Windows:** the browser uses the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Install or update it if the browser is unavailable. The app requires WebView2 101.0.1210.39 or newer to enforce private browsing.
+- **macOS:** the browser uses the system WKWebView; no extra browser installation is needed.
+- **Linux:** the browser uses WebKitGTK 4.1 (WebKit version 2.38 or newer) as an X11 child window. Native Wayland still works for the rest of the app. For the embedded browser in a Wayland session with XWayland installed, quit the app and start it with `YTDOWNLOADER_BROWSER_X11=1 ytdownloader-rs`. This opts only this launch into X11. WebKitGTK is a startup dependency even if you never open Browser. The `.deb` declares it automatically. For the portable archive or AppImage, install your distro’s runtime first: `libwebkit2gtk-4.1-0` (Debian/Ubuntu), `webkit2gtk4.1` (Fedora), or `webkit2gtk-4.1` (Arch). The system’s WebKit updates provide engine security fixes.
 
 ## Packaging
 

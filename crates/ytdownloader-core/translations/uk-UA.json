@@ -480,5 +480,18 @@
 	"presetUploader": "Завантажив - Заголовок",
 	"presetDate": "Дата - Заголовок",
 	"presetIndex": "Номер - Заголовок",
-	"errorSearch": "Помилка пошуку\nПовторіть пошук трохи згодом."
+	"errorSearch": "Помилка пошуку\nПовторіть пошук трохи згодом.",
+	"navBrowser": "Браузер",
+	"browserBack": "Назад",
+	"browserForward": "Вперед",
+	"browserReload": "Оновити",
+	"browserHome": "На головну",
+	"browserGo": "Перейти",
+	"browserAddress": "Введіть адресу сайту",
+	"browserExternal": "Відкрити в зовнішньому браузері",
+	"browserPrivacy": "Приватність і куки",
+	"browserDownload": "Завантажити з цієї сторінки",
+	"browserBusy": "Дочекайтеся завершення завдання та спробуйте ще раз.",
+	"detectedMedia": "Знайдені медіафайли",
+	"browserClear": "Очистити дані браузера"
 }

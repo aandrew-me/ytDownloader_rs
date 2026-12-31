@@ -480,5 +480,18 @@
 	"presetUploader": "بارگذار - عنوان",
 	"presetDate": "تاریخ - عنوان",
 	"presetIndex": "شماره - عنوان",
-	"errorSearch": "جستجو ناموفق بود\nکمی بعد دوباره جستجو کنید."
+	"errorSearch": "جستجو ناموفق بود\nکمی بعد دوباره جستجو کنید.",
+	"navBrowser": "مرورگر",
+	"browserBack": "بازگشت",
+	"browserForward": "جلو",
+	"browserReload": "بارگیری دوباره",
+	"browserHome": "صفحه‌ی نخست",
+	"browserGo": "برو",
+	"browserAddress": "نشانی وب را وارد کنید",
+	"browserExternal": "باز کردن در مرورگر خارجی",
+	"browserPrivacy": "حریم خصوصی و کوکی‌ها",
+	"browserDownload": "دانلود این صفحه",
+	"browserBusy": "پس از پایان کار جاری دوباره تلاش کنید.",
+	"detectedMedia": "رسانه‌های شناسایی‌شده",
+	"browserClear": "پاک کردن داده‌های مرور"
 }

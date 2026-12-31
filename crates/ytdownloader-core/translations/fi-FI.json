@@ -480,5 +480,18 @@
 	"presetUploader": "Lähettäjä - Nimike",
 	"presetDate": "Päivämäärä - Nimike",
 	"presetIndex": "Indeksi - Nimike",
-	"errorSearch": "Haku epäonnistui\nYritä hakua hetken kuluttua uudelleen."
+	"errorSearch": "Haku epäonnistui\nYritä hakua hetken kuluttua uudelleen.",
+	"navBrowser": "Selain",
+	"browserBack": "Takaisin",
+	"browserForward": "Eteenpäin",
+	"browserReload": "Päivitä",
+	"browserHome": "Kotisivusto",
+	"browserGo": "Siirry",
+	"browserAddress": "Anna verkko-osoite",
+	"browserExternal": "Avaa ulkoisessa selaimessa",
+	"browserPrivacy": "Tietosuoja ja evästeet",
+	"browserDownload": "Lataa tämä sivu",
+	"browserBusy": "Odota tehtävän päättymistä ja yritä uudelleen.",
+	"detectedMedia": "Havaittu media",
+	"browserClear": "Poista selaustiedot"
 }

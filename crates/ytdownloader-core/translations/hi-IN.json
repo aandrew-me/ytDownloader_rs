@@ -480,5 +480,18 @@
 	"presetUploader": "अपलोडकर्ता - शीर्षक",
 	"presetDate": "तारीख - शीर्षक",
 	"presetIndex": "क्रमांक - शीर्षक",
-	"errorSearch": "खोज विफल रही\nथोड़ी देर बाद फिर खोजें।"
+	"errorSearch": "खोज विफल रही\nथोड़ी देर बाद फिर खोजें।",
+	"navBrowser": "ब्राउज़र",
+	"browserBack": "पीछे",
+	"browserForward": "आगे",
+	"browserReload": "फिर लोड करें",
+	"browserHome": "मुखपृष्ठ",
+	"browserGo": "जाएँ",
+	"browserAddress": "वेब पता डालें",
+	"browserExternal": "बाहरी ब्राउज़र में खोलें",
+	"browserPrivacy": "गोपनीयता और कुकीज़",
+	"browserDownload": "यह पेज डाउनलोड करें",
+	"browserBusy": "मौजूदा काम पूरा होने पर फिर कोशिश करें।",
+	"detectedMedia": "मिला हुआ मीडिया",
+	"browserClear": "ब्राउज़िंग डेटा मिटाएँ"
 }

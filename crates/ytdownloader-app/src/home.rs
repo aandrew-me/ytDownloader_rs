@@ -422,6 +422,65 @@ enum HomeMode {
     Multiple,
 }
 
+const BROWSER_COOKIE_SETTINGS_CHANGED: &str = "The cookies selected in Preferences changed. Return to Browser to confirm this download again.";
+
+/// A browser handoff belongs to one preview, not to the app-wide preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestOrigin {
+    Regular,
+    Browser { use_configured_cookies: bool },
+}
+
+impl RequestOrigin {
+    fn is_browser(self) -> bool {
+        matches!(self, Self::Browser { .. })
+    }
+
+    fn cookie_args(self, config: &ytdownloader_core::config::AppConfig) -> Vec<String> {
+        match self {
+            Self::Regular => config.cookie_args(),
+            Self::Browser {
+                use_configured_cookies,
+            } => {
+                // In particular, do not load a local yt-dlp config which may specify
+                // another browser profile even when no app cookie source is selected.
+                let mut args = vec!["--ignore-config".to_string()];
+                if use_configured_cookies {
+                    args.extend(config.cookie_args());
+                }
+                args
+            }
+        }
+    }
+    /// A change detector only; never retained on disk or included in diagnostics.
+    fn cookie_scope(self, config: &ytdownloader_core::config::AppConfig) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if !matches!(
+            self,
+            Self::Browser {
+                use_configured_cookies: true
+            }
+        ) {
+            return None;
+        }
+        let mut h = DefaultHasher::new();
+        config.cookie_source.hash(&mut h);
+        match config.cookie_source.as_str() {
+            "browser" => config.browser.hash(&mut h),
+            "netscape" => config.netscape_cookies.hash(&mut h),
+            _ => {}
+        }
+        Some(h.finish())
+    }
+}
+
+fn browser_handoff_url(raw: &str) -> Option<String> {
+    let mut url = crate::browser_view::web_url(raw)?;
+    // Fragments are not sent in HTTP requests and can contain sign-in tokens.
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MediaTab {
     Video,
@@ -478,6 +537,8 @@ struct DownloadEntry {
     is_chapter: bool,
     is_batch: bool,
     spec: DownloadSpec,
+    browser_origin: bool,
+    browser_cookie_scope: Option<u64>,
     command_preview: String,
     exit_started_at: Option<Instant>,
     height: Rc<Cell<Pixels>>,
@@ -600,6 +661,9 @@ pub struct HomeView {
 
     // Inputs & selectors
     last_url: String,
+    preview_origin: RequestOrigin,
+    preview_cookie_args: Vec<String>,
+    preview_cookie_scope: Option<u64>,
     batch_input: Entity<TextareaState>,
     title_input: Entity<InputState>,
     custom_args_input: Entity<TextareaState>,
@@ -861,6 +925,9 @@ impl HomeView {
             preset_bar_height: Rc::new(Cell::new(px(0.))),
             preset_is_video: true,
             last_url: String::new(),
+            preview_origin: RequestOrigin::Regular,
+            preview_cookie_args: Vec::new(),
+            preview_cookie_scope: None,
             batch_input,
             title_input,
             custom_args_input,
@@ -984,7 +1051,7 @@ impl HomeView {
         };
 
         self.last_url = text.clone();
-        self.start_fetch(text, window, cx);
+        self.start_fetch(text, RequestOrigin::Regular, window, cx);
     }
 
     fn paste_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1033,10 +1100,45 @@ impl HomeView {
         }
         self.mode = HomeMode::Single;
         self.last_url = url.clone();
-        self.start_fetch(url, window, cx);
+        self.start_fetch(url, RequestOrigin::Regular, window, cx);
     }
 
-    fn start_fetch(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Try the ordinary single-item format picker without treating a Browser
+    /// action as a paste or replacing a metadata request already in progress.
+    pub(crate) fn open_browser_url(
+        &mut self,
+        url: String,
+        use_configured_cookies: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_fetching || self.is_batch_running {
+            return false;
+        }
+        let Some(url) = browser_handoff_url(&url) else {
+            return false;
+        };
+        self.mode = HomeMode::Single;
+        self.last_url = url.clone();
+        self.start_fetch(
+            url,
+            RequestOrigin::Browser {
+                use_configured_cookies,
+            },
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn start_fetch(
+        &mut self,
+        url: String,
+        origin: RequestOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_origin = origin;
         self.is_fetching = true;
         self.paste_mouse_down = false;
         self.meta_closing = false;
@@ -1050,7 +1152,14 @@ impl HomeView {
         let snapshot = self.state.read(cx);
         let binaries = snapshot.binaries.clone();
         let proxy = snapshot.proxy_url();
-        let cookie_args = snapshot.config.cookie_args();
+        let cookie_args = origin.cookie_args(&snapshot.config);
+        let scope = origin.cookie_scope(&snapshot.config);
+        self.preview_cookie_scope = scope;
+        self.preview_cookie_args = if origin.is_browser() {
+            cookie_args.clone()
+        } else {
+            Vec::new()
+        };
         let logs = snapshot.logs.clone();
         let raw_url = url.clone();
 
@@ -1059,6 +1168,14 @@ impl HomeView {
 
         cx.spawn(async move |this, cx| {
             wait_for_ytdlp_update(&state_entity, cx).await;
+            if scope.is_some() && state_entity.read_with(cx, |st, _| origin.cookie_scope(&st.config) != scope) {
+                let _ = this.update(cx, |view, cx| {
+                    view.is_fetching = false;
+                    view.error_message = Some(BROWSER_COOKIE_SETTINGS_CHANGED.into());
+                    cx.notify();
+                });
+                return;
+            }
             let task = cx
                 .background_executor()
                 .spawn(async move {
@@ -1067,7 +1184,7 @@ impl HomeView {
                         &url,
                         proxy.as_deref(),
                         &cookie_args,
-                        Some(&logs),
+                        (!origin.is_browser()).then_some(&logs),
                     )
                 });
             let result = task.await;
@@ -1075,24 +1192,40 @@ impl HomeView {
                 let _ = this.update(cx, |view, cx| {
                     view.is_fetching = false;
                     match result {
-                        Ok(meta) => {
-                            let auto_mode = view.state.read(cx).config.auto_download_on_paste
+                        Ok(mut meta) => {
+                            // Thumbnail URLs may also be signed. Do not send them to
+                            // the app's separate image loader/cache or notifications.
+                            if origin.is_browser() {
+                                meta.thumbnail = None;
+                            }
+                            let auto_mode = !origin.is_browser()
+                                && view.state.read(cx).config.auto_download_on_paste
                                 && view.mode == HomeMode::Single;
                             view.apply_loaded_metadata(meta, window, cx);
                             if auto_mode {
                                 view.enqueue_auto_preset_download(cx);
                             }
                         }
+                        Err(YtdlError::PlaylistUrl) if origin.is_browser() => {
+                            // Playlist has its own global cookie and custom-args settings;
+                            // never silently switch a Browser action to that credential scope.
+                            view.error_message = Some(
+                                "This is a playlist link. To use your normal download settings, paste it in Playlist.".into()
+                            );
+                        }
                         Err(YtdlError::PlaylistUrl) => {
                             view.error_message = None;
                             cx.emit(HomeEvent::OpenPlaylist(raw_url.clone()));
                         }
                         Err(err) => {
-                            let msg = format_fetch_error(&err);
-                            view.state
-                                .read(cx)
-                                .logs
-                                .push(LogLevel::Error, "fetch", &msg);
+                            let msg = if origin.is_browser() {
+                                browser_error(&err)
+                            } else {
+                                format_fetch_error(&err)
+                            };
+                            if !origin.is_browser() {
+                                view.state.read(cx).logs.push(LogLevel::Error, "fetch", &msg);
+                            }
                             view.error_message = Some(msg);
                         }
                     }
@@ -1317,6 +1450,7 @@ impl HomeView {
         url: String,
         title: String,
         mode: DownloadMode,
+        origin: RequestOrigin,
         cx: &App,
     ) -> DownloadSpec {
         let st = self.state.read(cx);
@@ -1336,9 +1470,19 @@ impl HomeView {
             title,
             download_dir: st.download_dir(),
             mode,
-            custom_args: self.combined_custom_args(cx),
+            // Arbitrary saved args can re-enable cookies/config files. Browser jobs
+            // deliberately use typed format/range/subtitle controls only.
+            custom_args: if origin.is_browser() {
+                String::new()
+            } else {
+                self.combined_custom_args(cx)
+            },
             proxy: st.proxy_url(),
-            cookie_args: st.config.cookie_args(),
+            cookie_args: if origin.is_browser() {
+                self.preview_cookie_args.clone()
+            } else {
+                st.config.cookie_args()
+            },
             concurrent_fragments: st.config.concurrent_fragments,
             embed_thumbnail: st.config.embed_thumbnail,
             range_cmd: None,
@@ -1353,7 +1497,7 @@ impl HomeView {
         let Some(meta) = self.loaded_meta.clone() else {
             return;
         };
-        let url = meta_url(&meta, &self.last_url);
+        let url = meta_url(&meta, &self.last_url, self.preview_origin);
         let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
 
         let (mode, tag_label) = if is_extract {
@@ -1432,7 +1576,7 @@ impl HomeView {
         };
         let thumbnail = meta.thumbnail.clone().unwrap_or_default();
         let duration = target_dur.or(meta.duration).unwrap_or(0.0);
-        let mut spec = self.make_base_spec(url, title.clone(), mode, cx);
+        let mut spec = self.make_base_spec(url, title.clone(), mode, self.preview_origin, cx);
         spec.range_cmd = range_cmd;
         spec.sidecar_subs = self.current_sidecar_subs(cx);
         spec.target_duration_secs = target_dur;
@@ -1455,7 +1599,7 @@ impl HomeView {
         let Some(meta) = self.loaded_meta.clone() else {
             return;
         };
-        let url = meta_url(&meta, &self.last_url);
+        let url = meta_url(&meta, &self.last_url, self.preview_origin);
         let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
         let quality = self
             .preset_quality_select
@@ -1485,7 +1629,7 @@ impl HomeView {
         };
         let thumbnail = meta.thumbnail.clone().unwrap_or_default();
         let duration = meta.duration.unwrap_or(0.0);
-        let spec = self.make_base_spec(url, title.clone(), mode, cx);
+        let spec = self.make_base_spec(url, title.clone(), mode, self.preview_origin, cx);
         self.loaded_meta = None;
         self.enqueue_job(
             title,
@@ -1507,7 +1651,7 @@ impl HomeView {
         if self.selected_chapters.is_empty() {
             return;
         }
-        let url = meta_url(&meta, &self.last_url);
+        let url = meta_url(&meta, &self.last_url, self.preview_origin);
         let base_title = effective_title(&self.title_input.read(cx).value(), &meta.title);
 
         let mut indices: Vec<usize> = self.selected_chapters.iter().copied().collect();
@@ -1584,7 +1728,13 @@ impl HomeView {
             let range = format!("*{start_str}-{end_str}");
             let dur = (end_sec - start_sec).max(1.0);
 
-            let mut spec = self.make_base_spec(url.clone(), full_title.clone(), mode.clone(), cx);
+            let mut spec = self.make_base_spec(
+                url.clone(),
+                full_title.clone(),
+                mode.clone(),
+                self.preview_origin,
+                cx,
+            );
             spec.range_cmd = Some(range);
             spec.chapter_title = Some(numbered.clone());
             spec.sidecar_subs = sidecar.clone();
@@ -1616,7 +1766,7 @@ impl HomeView {
             .selected_value()
             .cloned()
             .unwrap_or_else(|| "srt".to_string());
-        let url = meta_url(&meta, &self.last_url);
+        let url = meta_url(&meta, &self.last_url, self.preview_origin);
         let title = effective_title(&self.title_input.read(cx).value(), &meta.title);
 
         let spec = self.make_base_spec(
@@ -1626,6 +1776,7 @@ impl HomeView {
                 sub_lang: sub_lang.clone(),
                 sub_format: sub_format.clone(),
             },
+            self.preview_origin,
             cx,
         );
         let thumbnail = meta.thumbnail.clone().unwrap_or_default();
@@ -1747,7 +1898,8 @@ impl HomeView {
                     } else {
                         format!("Batch • Audio {}", format.to_ascii_uppercase())
                     };
-                    let spec = view.make_base_spec(url, title.clone(), mode, cx);
+                    let spec =
+                        view.make_base_spec(url, title.clone(), mode, RequestOrigin::Regular, cx);
                     view.enqueue_job(
                         title, channel, tag, thumbnail, duration, false, true, spec, cx,
                     );
@@ -1806,8 +1958,14 @@ impl HomeView {
         self.next_download_id += 1;
 
         let st = self.state.read(cx);
-        let prepared = build_download_args(&st.binaries, &spec);
-        let command_preview = format_ytdlp_command(st.binaries.yt_dlp.as_deref(), &prepared.args);
+        let browser_origin = !is_batch && self.preview_origin.is_browser();
+        let command_preview = if browser_origin {
+            // An address copied from the browser may be a short-lived signed URL.
+            "Browser download (private URL omitted)".into()
+        } else {
+            let prepared = build_download_args(&st.binaries, &spec);
+            format_ytdlp_command(st.binaries.yt_dlp.as_deref(), &prepared.args)
+        };
         let max_active = st.config.max_active_downloads.max(1);
         let active_count = self
             .downloads
@@ -1836,6 +1994,12 @@ impl HomeView {
                 is_chapter,
                 is_batch,
                 spec,
+                browser_origin,
+                browser_cookie_scope: if browser_origin {
+                    self.preview_cookie_scope
+                } else {
+                    None
+                },
                 command_preview,
                 exit_started_at: None,
                 height: Rc::default(),
@@ -1891,7 +2055,13 @@ impl HomeView {
             preferred_codec: "avc1".into(),
             compatible_mode: false,
         };
-        let spec = self.make_base_spec("https://example.com/v".into(), title.into(), mode, cx);
+        let spec = self.make_base_spec(
+            "https://example.com/v".into(),
+            title.into(),
+            mode,
+            RequestOrigin::Regular,
+            cx,
+        );
         let id = 9999 + self.downloads.len() as u64;
         self.downloads.insert(
             0,
@@ -1905,6 +2075,8 @@ impl HomeView {
                 is_chapter: false,
                 is_batch: false,
                 spec,
+                browser_origin: false,
+                browser_cookie_scope: None,
                 command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
                 exit_started_at: None,
                 height: Rc::default(),
@@ -1966,12 +2138,26 @@ impl HomeView {
         let Some(entry) = self.downloads.iter_mut().find(|d| d.id == id) else {
             return;
         };
+        // The metadata and queued/retried download must not silently switch to a
+        // new Preferences cookie source selected since the Browser handoff.
+        if let Some(expected) = entry.browser_cookie_scope {
+            let origin = RequestOrigin::Browser {
+                use_configured_cookies: true,
+            };
+            if origin.cookie_scope(&self.state.read(cx).config) != Some(expected) {
+                entry.status_text = "Failed".into();
+                entry.status = DownloadStatus::Failed(BROWSER_COOKIE_SETTINGS_CHANGED.into());
+                cx.notify();
+                return;
+            }
+        }
         entry.status = DownloadStatus::Running;
         entry.status_text = "Preparing...".into();
         entry.speed_text.clear();
         entry.cancel = CancelHandle::new();
 
         let spec = entry.spec.clone();
+        let browser_origin = entry.browser_origin;
         let cancel = entry.cancel.clone();
         let st = self.state.read(cx);
         self.pending_download_reveal = st.config.auto_scroll_downloads.then_some(id);
@@ -1987,7 +2173,7 @@ impl HomeView {
         std::thread::spawn(move || {
             let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
             let mut throttle = ProgressThrottle::default();
-            let res = run_download_with_logs(&binaries, &spec, &cancel, Some(&logs), |event| {
+            let res = run_download_with_logs(&binaries, &spec, &cancel, (!browser_origin).then_some(&logs), |event| {
                 throttle.push(event, &send);
             }).map(|path| {
                 let size = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
@@ -2057,12 +2243,20 @@ impl HomeView {
                                             .into_iter()
                                             .collect(),
                                             title: entry.title.clone(),
-                                            url: entry.spec.url.clone(),
+                                            url: if browser_origin {
+                                                String::new()
+                                            } else {
+                                                entry.spec.url.clone()
+                                            },
                                             filename,
                                             file_path: path.to_string_lossy().into_owned(),
                                             file_size,
                                             format,
-                                            thumbnail: entry.thumbnail.clone(),
+                                            thumbnail: if browser_origin {
+                                                String::new()
+                                            } else {
+                                                entry.thumbnail.clone()
+                                            },
                                             duration: entry.duration,
                                             ..Default::default()
                                         };
@@ -2070,13 +2264,21 @@ impl HomeView {
                                         crate::notifications::download_completed(
                                             entry.title.clone(),
                                             path.clone(),
-                                            entry.thumbnail.clone(),
+                                            if browser_origin {
+                                                String::new()
+                                            } else {
+                                                entry.thumbnail.clone()
+                                            },
                                         );
                                         view.state.update(cx, |st, cx| {
                                             st.logs.push(
                                                 LogLevel::Info,
                                                 "download",
-                                                format!("Completed: {}", path.display()),
+                                                if browser_origin {
+                                                    "Browser download completed.".to_string()
+                                                } else {
+                                                    format!("Completed: {}", path.display())
+                                                },
                                             );
                                             st.record_history(history_item);
                                             cx.notify();
@@ -2091,7 +2293,11 @@ impl HomeView {
                                         entry.status = DownloadStatus::Cancelled;
                                     }
                                     Err(err) => {
-                                        let msg = err.to_string();
+                                        let msg = if browser_origin {
+                                            browser_error(&err)
+                                        } else {
+                                            err.to_string()
+                                        };
                                         entry.status_text = "Failed".into();
                                         entry.status = DownloadStatus::Failed(msg);
                                     }
@@ -3355,7 +3561,9 @@ impl HomeView {
             .when(self.active_tab == MediaTab::Video, |panel| {
                 panel.child(self.render_output_format_card(palette, cx))
             })
-            .child(self.render_custom_args_card(palette, cx))
+            .when(!self.preview_origin.is_browser(), |panel| {
+                panel.child(self.render_custom_args_card(palette, cx))
+            })
     }
 
     fn render_chapters_card(
@@ -5156,7 +5364,12 @@ fn tr_or(tr: &ytdownloader_core::i18n::Translations, key: &str, fallback: &str) 
     }
 }
 
-fn meta_url(meta: &VideoMetadata, fallback_input: &str) -> String {
+fn meta_url(meta: &VideoMetadata, fallback_input: &str, origin: RequestOrigin) -> String {
+    if origin.is_browser() {
+        // Use the URL the user actually handed off, not a redirected/signed
+        // metadata URL or whatever page the webview is now displaying.
+        return fallback_input.to_string();
+    }
     meta.webpage_url
         .clone()
         .filter(|s| !s.is_empty())
@@ -5185,6 +5398,39 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
     format!("{start}...{end}")
 }
 
+// yt-dlp diagnostics may echo a full signed URL into a copyable error.
+fn browser_error(err: &YtdlError) -> String {
+    match err {
+        YtdlError::ProcessFailed(raw) => {
+            let text = raw.to_ascii_lowercase();
+            // Report the kind of failure, never an extractor-provided URL or header.
+            let reason = if text.contains("unsupported url")
+                || text.contains("no suitable extractor")
+            {
+                "This website or media URL is not supported by yt-dlp."
+            } else if text.contains("sign in")
+                || text.contains("login required")
+                || text.contains("http error 401")
+            {
+                "This page requires a sign-in. If you have configured cookies in Preferences, select them in Browser and try again."
+            } else if text.contains("http error 403") {
+                "The website refused access (HTTP 403)."
+            } else if text.contains("http error 404") {
+                "The media was not found (HTTP 404)."
+            } else if text.contains("http error 429") {
+                "The website is limiting requests (HTTP 429). Try again later."
+            } else if text.contains("timed out") {
+                "The media request timed out. Check the connection and try again."
+            } else {
+                "yt-dlp could not process this page. Check that the link is supported and your download settings are valid."
+            };
+            reason.into()
+        }
+        YtdlError::Parse(_) => "yt-dlp returned unreadable metadata for this page.".into(),
+        other => format_fetch_error(other),
+    }
+}
+
 fn format_fetch_error(err: &YtdlError) -> String {
     match err {
         YtdlError::InvalidUrl => {
@@ -5199,6 +5445,218 @@ mod tests {
     use super::*;
     use gpui_kit::{MouseButton, TestAppContext, point, test::TestWindowExt as _};
 
+
+    #[test]
+    fn browser_handoff_limits_input_and_keeps_diagnostics_private() {
+        for input in [
+            "file:///etc/hosts",
+            "javascript:void(0)",
+            "https://x:pw@example.org/",
+            "https://user@example.org/",
+            "https://example.org/\nhidden",
+        ] {
+            assert!(browser_handoff_url(input).is_none());
+        }
+        assert_eq!(
+            browser_handoff_url("https://example.org/watch?id=12#private"),
+            Some("https://example.org/watch?id=12".into()),
+        );
+        let config = ytdownloader_core::config::AppConfig {
+            cookie_source: "browser".into(),
+            browser: "firefox".into(),
+            ..Default::default()
+        };
+        let anonymous = RequestOrigin::Browser {
+            use_configured_cookies: false,
+        };
+        let opted_in = RequestOrigin::Browser {
+            use_configured_cookies: true,
+        };
+        assert_eq!(anonymous.cookie_args(&config), ["--ignore-config"]);
+        assert_eq!(
+            opted_in.cookie_args(&config),
+            ["--ignore-config", "--cookies-from-browser", "firefox"]
+        );
+        assert_eq!(
+            RequestOrigin::Regular.cookie_args(&config),
+            ["--cookies-from-browser", "firefox"]
+        );
+        let mut changed = config.clone();
+        changed.browser = "different-profile".into();
+        assert_ne!(
+            opted_in.cookie_scope(&config),
+            opted_in.cookie_scope(&changed)
+        );
+        assert_eq!(
+            anonymous.cookie_scope(&config),
+            anonymous.cookie_scope(&changed)
+        );
+        let error = browser_error(&YtdlError::ProcessFailed("signed URL: private".into()));
+        assert!(!error.contains("private"));
+        let error = browser_error(&YtdlError::ProcessFailed("HTTP Error 429: private".into()));
+        assert!(error.contains("429"));
+        assert!(!error.contains("private"));
+    }
+
+    #[gpui_kit::test]
+    fn browser_handoff_rejects_busy_preview_without_overwriting_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (win, home) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
+                let state = cx.new(|_| AppState::new_for_test());
+                cx.new(|cx| HomeView::new(state, window, cx))
+            },
+        );
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| {
+                home.last_url = "https://first.example/".into();
+                home.is_fetching = true;
+                assert!(!home.open_browser_url(
+                    "https://second.example/".into(),
+                    false,
+                    window,
+                    cx
+                ));
+                assert_eq!(home.last_url, "https://first.example/");
+                assert_eq!(home.preview_origin, RequestOrigin::Regular);
+                home.is_fetching = false;
+                home.is_batch_running = true;
+                assert!(!home.open_browser_url(
+                    "https://second.example/".into(),
+                    false,
+                    window,
+                    cx
+                ));
+                home.is_batch_running = false;
+                assert!(!home.open_browser_url("file:///home/test/".into(), true, window, cx));
+                assert_eq!(home.last_url, "https://first.example/");
+                assert!(home.open_browser_url(
+                    "https://second.example/clip#frag".into(),
+                    false,
+                    window,
+                    cx
+                ));
+                assert_eq!(home.last_url, "https://second.example/clip");
+                assert!(home.is_fetching);
+                assert_eq!(home.mode, HomeMode::Single);
+                assert_eq!(
+                    home.preview_origin,
+                    RequestOrigin::Browser {
+                        use_configured_cookies: false
+                    }
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    // Run the real Home metadata subprocess and completion callback with harmless
+    // local fixtures, never using a network site or a real browser profile.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn browser_handoff_previews_even_with_auto_enabled_and_keeps_scope_on_the_job(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = tmp.path().join("yt-dlp");
+        let captured = tmp.path().join("arguments");
+        std::fs::write(&binary, r#"#!/bin/sh
+printf '%s\n' "$@" > "${0%/*}/arguments"
+printf '%s\n' '{"id":"demo","title":"Browser fixture","duration":5,"webpage_url":"https://other.invalid/private","thumbnail":"https://thumb.invalid/path?ticket=synthetic","formats":[{"format_id":"18","ext":"mp4","vcodec":"avc1","acodec":"aac","height":360}]}'
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cx.update(gpui_kit::init);
+        let (win, home) = crate::ui_tests::open_test_window(
+            cx,
+            crate::ui_tests::DEFAULT_TEST_WINDOW_SIZE,
+            |window, cx| {
+                let state = cx.new(|_| {
+                    let mut state = AppState::new_for_test();
+                    state.config.auto_download_on_paste = true;
+                    state.config.cookie_source = "browser".into();
+                    state.config.browser = "fixture-profile".into();
+                    state.config.custom_yt_dlp_args = "--cookies hidden.txt".into();
+                    state.binaries.yt_dlp = Some(binary.clone());
+                    state
+                });
+                cx.new(|cx| HomeView::new(state, window, cx))
+            },
+        );
+        let url = "https://example.test/clip?ticket=synthetic";
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| {
+                assert!(home.open_browser_url(url.into(), false, window, cx))
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let argv = std::fs::read_to_string(captured).unwrap();
+        assert!(argv.lines().any(|arg| arg == url));
+        assert!(argv.lines().any(|arg| arg == "--ignore-config"));
+        assert!(!argv.contains("--cookies"));
+        cx.update_window(*win, |_, _, cx| {
+            home.update(cx, |home, cx| {
+                assert!(!home.is_fetching);
+                assert!(
+                    home.downloads.is_empty(),
+                    "Browser action must not submit Auto on paste"
+                );
+                let meta = home
+                    .loaded_meta
+                    .as_ref()
+                    .expect("format preview should remain open");
+                assert_eq!(meta.title, "Browser fixture");
+                assert!(meta.thumbnail.is_none());
+                assert_eq!(meta_url(meta, &home.last_url, home.preview_origin), url);
+                // Hold an updater gate so inspecting the confirmed job does not start yt-dlp.
+                let _gate = home.state.read(cx).ytdlp_update.try_begin().unwrap();
+                home.enqueue_primary_download(false, cx);
+                let job = home
+                    .downloads
+                    .first()
+                    .expect("confirming the preview should queue a job");
+                assert!(job.browser_origin);
+                assert_eq!(job.spec.url, url);
+                assert_eq!(job.spec.cookie_args, ["--ignore-config"]);
+                assert!(job.spec.custom_args.is_empty());
+                assert!(!job.command_preview.contains("synthetic"));
+                assert!(
+                    home.state
+                        .read(cx)
+                        .logs
+                        .snapshot()
+                        .iter()
+                        .all(|l| !l.message.contains("synthetic"))
+                );
+            });
+        })
+        .unwrap();
+        // A later opt-in uses the chosen Preferences source, but a change after
+        // preview must not substitute a different profile for the confirmed job.
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| {
+                assert!(home.open_browser_url(url.into(), true, window, cx));
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        let argv = std::fs::read_to_string(tmp.path().join("arguments")).unwrap();
+        assert!(argv.lines().any(|arg| arg == "--cookies-from-browser"));
+        assert!(argv.lines().any(|arg| arg == "fixture-profile"));
+        cx.update_window(*win, |_, _, cx| {
+            home.update(cx, |home, cx| {
+                assert!(home.loaded_meta.is_some());
+                home.state.update(cx, |st, _| st.config.browser = "changed-profile".into());
+                home.enqueue_primary_download(false, cx);
+                let job = home.downloads.first().unwrap();
+                assert!(matches!(&job.status, DownloadStatus::Failed(s) if s == BROWSER_COOKIE_SETTINGS_CHANGED));
+                assert!(job.spec.cookie_args.iter().any(|arg| arg == "fixture-profile"));
+                assert!(!job.spec.cookie_args.iter().any(|arg| arg == "changed-profile"));
+            });
+        }).unwrap();
+    }
 
     #[gpui_kit::test]
     fn old_home_batch_epoch_stays_invalid_after_a_new_run(cx: &mut TestAppContext) {

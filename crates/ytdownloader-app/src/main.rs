@@ -5,6 +5,8 @@ pub(crate) const APP_DISPLAY_NAME: &str = "YTDownloader RS";
 mod about_view;
 mod app_state;
 mod assets;
+mod browser_media;
+mod browser_view;
 mod compressor_view;
 mod history_view;
 mod home;
@@ -68,6 +70,7 @@ use ytdownloader_core::config::{acquire_single_instance_lock, user_data_dir};
 use ytdownloader_core::history::DownloadHistory;
 use ytdownloader_core::logs::LogLevel;
 use ytdownloader_core::ytdlp::CancelHandle;
+use browser_view::{BrowserEvent, BrowserView};
 use compressor_view::CompressorView;
 use history_view::HistoryView;
 use home::{HomeEvent, HomeView};
@@ -89,6 +92,7 @@ const PAGE_SLIDE_DURATION: Duration = Duration::from_millis(300);
 enum NavPage {
     Home,
     Search,
+    Browser,
     Playlist,
     Subscriptions,
     Compressor,
@@ -104,6 +108,7 @@ struct MainShell {
     nav_anim_epoch: u64,
     home: Entity<HomeView>,
     search_view: Option<Entity<SearchView>>,
+    browser_view: Option<Entity<BrowserView>>,
     playlist_view: Option<Entity<PlaylistView>>,
     compressor_view: Option<Entity<CompressorView>>,
     history_view: Option<Entity<HistoryView>>,
@@ -139,6 +144,24 @@ impl MainShell {
             self.subscriptions.push(subscription);
             self.subscriptions.push(cx.observe(&view, |this, _, cx| {
                 this.try_close_after_downloads(cx);
+            }));
+            view
+        })
+    }
+
+    fn browser(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Entity<BrowserView> {
+        self.browser_view.get_or_insert_with(|| {
+            let view = cx.new(|cx| BrowserView::new(self.state.clone(), window, cx));
+            self.subscriptions.push(cx.subscribe_in(&view, window, |this, view, ev: &BrowserEvent, window, cx| {
+                let BrowserEvent::Download { url, configured_cookies } = ev;
+                let accepted = this.home.update(cx, |home, cx| {
+                    home.open_browser_url(url.clone(), *configured_cookies, window, cx)
+                });
+                if accepted {
+                    this.switch_page(NavPage::Home, window, cx);
+                } else {
+                    view.update(cx, |browser, cx| browser.download_busy(cx));
+                }
             }));
             view
         })
@@ -207,12 +230,16 @@ impl MainShell {
 
     fn switch_page(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page != page {
+            if self.active_page == NavPage::Browser && let Some(view) = &self.browser_view {
+                view.update(cx, |browser, cx| browser.leave(cx));
+            }
             thumbnail_cache::finish_page(cx);
             self.active_page = page;
             self.nav_anim_epoch = self.nav_anim_epoch.wrapping_add(1);
         }
         match page {
             NavPage::Home => self.home.update(cx, |h, cx| h.focus(window, cx)),
+            NavPage::Browser => self.browser(window, cx).update(cx, |b, cx| b.enter(window, cx)),
             NavPage::Playlist => self.playlist(window, cx).update(cx, |p, cx| p.focus(window, cx)),
             _ => {}
         }
@@ -512,6 +539,7 @@ impl MainShell {
             nav_anim_epoch: 0,
             home,
             search_view: None,
+            browser_view: None,
             playlist_view: None,
             compressor_view: None,
             history_view: None,
@@ -531,7 +559,7 @@ impl MainShell {
 /// Translated strings and navigation entries shared by the shell chrome and startup overlays.
 struct ShellLabels {
     theme_header: String,
-    primary_nav: [(String, AppIcon, NavPage); 6],
+    primary_nav: [(String, AppIcon, NavPage); 7],
     utility_nav: [(String, AppIcon, NavPage); 3],
     app_update: Option<String>,
     downloading_title: String,
@@ -581,6 +609,11 @@ impl ShellLabels {
                     tr.t("navSearch").to_string(),
                     AppIcon::NavSearch,
                     NavPage::Search,
+                ),
+                (
+                    tr.t_or("navBrowser", "Browser").to_owned(),
+                    AppIcon::NavBrowser,
+                    NavPage::Browser,
                 ),
                 (
                     tr.t("navPlaylists").to_string(),
@@ -648,6 +681,7 @@ impl MainShell {
         match self.active_page {
             NavPage::Home => self.home.clone().into_any_element(),
             NavPage::Search => self.search(window, cx).clone().into_any_element(),
+            NavPage::Browser => self.browser(window, cx).clone().into_any_element(),
             NavPage::Playlist => self.playlist(window, cx).clone().into_any_element(),
             NavPage::Subscriptions => self
                 .subscriptions_view
@@ -1059,7 +1093,7 @@ impl MainShell {
         material: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let slide_page_in = self.active_page != NavPage::Home;
+        let slide_page_in = !matches!(self.active_page, NavPage::Home | NavPage::Browser);
 
         v_flex()
             .id("shell-content")
@@ -1329,6 +1363,11 @@ impl Render for MainShell {
             )
         };
         let (update_downloading, update_percent) = update_snapshot;
+        if self.active_page == NavPage::Browser && let Some(view) = &self.browser_view {
+            let blocked = update_downloading || downloading.is_some() || download_error.is_some()
+                || window.has_active_dialog(cx) || window.has_active_sheet(cx);
+            view.update(cx, |browser, cx| browser.set_blocked(blocked, cx));
+        }
         let show_update_banner =
             !cfg!(target_os = "macos") && self.active_page != NavPage::Preferences;
         let has_system_ytdlp = self.system_ytdlp.is_some();
@@ -1747,6 +1786,10 @@ fn sync_hotkey_with_state(
 }
 
 fn main() {
+    // WebView2 is an HWND child. GPUI DirectComposition otherwise paints the main
+    // window above it. Set this before starting any threads or creating a window.
+    #[cfg(windows)]
+    unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
     let mut args = std::env::args_os().skip(1);
     let mut startup_update_error = None;
     if let Some(arg) = args.next() {
@@ -1792,7 +1835,15 @@ fn main() {
 
     // Keep the app alive when the last window closes on Wayland (`QuitMode::Default` quits on
     // last window close on Windows & Linux); actual exits call `cx.quit()` explicitly.
-    let app = gpui_kit::application()
+    #[cfg(target_os = "linux")]
+    let app = if std::env::var("YTDOWNLOADER_BROWSER_X11").as_deref() == Ok("1") {
+        gpui_kit::platform::linux(gpui_kit::WindowingModes::X11)
+    } else {
+        gpui_kit::application()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let app = gpui_kit::application();
+    let app = app
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .with_assets(AppAssets)
         .with_http_client(std::sync::Arc::new(http_img::ThumbnailHttpClient));
@@ -2438,6 +2489,7 @@ mod ui_tests {
         cx.update_window(window.into(), |_, window, cx| {
             let initial = shell.read(cx);
             assert!(initial.search_view.is_none());
+            assert!(initial.browser_view.is_none());
             assert!(initial.subscriptions_view.is_none());
             assert!(initial.playlist_view.is_none());
             assert!(initial.logs_view.is_none());
@@ -2448,6 +2500,7 @@ mod ui_tests {
 
             for page in [
                 NavPage::Search,
+                NavPage::Browser,
                 NavPage::Playlist,
                 NavPage::Subscriptions,
                 NavPage::Logs,
@@ -2460,6 +2513,7 @@ mod ui_tests {
                 window.render_frame(cx);
             }
             let opened = shell.read(cx);
+            assert!(opened.browser_view.is_some());
             assert!(opened.subscriptions_view.is_some());
             let search_id = opened.search_view.as_ref().unwrap().entity_id();
             let playlist_id = opened.playlist_view.as_ref().unwrap().entity_id();

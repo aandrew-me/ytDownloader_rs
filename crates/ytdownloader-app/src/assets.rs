@@ -55,6 +55,7 @@ pub fn register_app_fonts(cx: &App) {
 pub enum AppIcon {
     NavHome,
     NavSearch,
+    NavBrowser,
     NavPlaylist,
     NavSubscriptions,
     NavCompressor,
@@ -78,6 +79,7 @@ impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         match self {
             Self::NavHome => "svg/nav-home.svg",
+            Self::NavBrowser => "svg/nav-browser.svg",
             Self::NavSearch => "svg/nav-search.svg",
             Self::NavPlaylist => "svg/nav-playlist.svg",
             Self::NavSubscriptions => "svg/nav-subscriptions.svg",
@@ -102,6 +104,13 @@ impl IconNamed for AppIcon {
 }
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
+    // Browser shortcut artwork ported from the Electron app.
+    ("svg/browser-youtube.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="cut"><rect width="24" height="24" fill="white"/><path fill="black" d="M10 8v8l6-4z"/></mask></defs><g mask="url(#cut)"><rect x="1" y="4" width="22" height="16" rx="5"/></g></svg>"##),
+    ("svg/browser-instagram.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="2" width="20" height="20" rx="6"/><circle cx="12" cy="12" r="4.6"/></g><circle cx="18" cy="6" r="1.3"/></svg>"##),
+    ("svg/browser-tiktok.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 2h3.5a5 5 0 0 0 5 5v3.6a9 9 0 0 1-5-1.6v6.6A6.6 6.6 0 1 1 10 9v3.6a3 3 0 1 0 3 3z"/></svg>"##),
+    ("svg/browser-soundcloud.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 7a6.6 6.6 0 0 1 11 4 3.6 3.6 0 0 1-1 7H10z"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M2 13v3m3-5v6m3-8v8"/></svg>"##),
+    ("svg/browser-twitch.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4 2h18v13l-6 6h-5l-3 3v-3H2V6zm2 2v13h4v3l3-3h4l3-3V4zm4 3h2v6h-2zm5 0h2v6h-2z"/></svg>"##),
+    ("svg/browser-facebook.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="cut"><rect width="24" height="24" fill="white"/><path fill="black" d="M14 23v-9h3l.5-3.5H14V9q0-2 2-2h1.7V4H15q-5 0-5 5v1.5H7V14h3v9z"/></mask></defs><g mask="url(#cut)"><circle cx="12" cy="12" r="11"/></g></svg>"##),
     // Original PNGs
     ("images/icon.png", APP_ICON_PNG),
     ("images/yt-dlp.png", include_bytes!("../assets/images/yt-dlp.png")),
@@ -130,6 +139,10 @@ const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     (
         "svg/nav-home.svg",
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>"#,
+    ),
+    (
+        "svg/nav-browser.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>"#,
     ),
     (
         "svg/nav-search.svg",

@@ -480,5 +480,18 @@
 	"presetUploader": "Uploader - Titel",
 	"presetDate": "Datum - Titel",
 	"presetIndex": "Index - Titel",
-	"errorSearch": "Suche fehlgeschlagen\nVersuche es gleich noch einmal."
+	"errorSearch": "Suche fehlgeschlagen\nVersuche es gleich noch einmal.",
+	"navBrowser": "Browser",
+	"browserBack": "Zurück",
+	"browserForward": "Vorwärts",
+	"browserReload": "Neu laden",
+	"browserHome": "Homepage",
+	"browserGo": "Los",
+	"browserAddress": "Webadresse eingeben",
+	"browserExternal": "Im externen Browser öffnen",
+	"browserPrivacy": "Datenschutz und Cookies",
+	"browserDownload": "Diese Seite herunterladen",
+	"browserBusy": "Warte, bis der aktuelle Vorgang abgeschlossen ist, und versuche es erneut.",
+	"detectedMedia": "Erkannte Medien",
+	"browserClear": "Browserdaten löschen"
 }

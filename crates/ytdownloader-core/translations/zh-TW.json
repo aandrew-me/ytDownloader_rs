@@ -480,5 +480,18 @@
 	"presetUploader": "上傳者 - 標題",
 	"presetDate": "日期 - 標題",
 	"presetIndex": "序號 - 標題",
-	"errorSearch": "搜尋失敗\n請稍後重新搜尋。"
+	"errorSearch": "搜尋失敗\n請稍後重新搜尋。",
+	"navBrowser": "瀏覽器",
+	"browserBack": "上一頁",
+	"browserForward": "下一頁",
+	"browserReload": "重新整理",
+	"browserHome": "首頁",
+	"browserGo": "前往",
+	"browserAddress": "輸入網址",
+	"browserExternal": "在外部瀏覽器中開啟",
+	"browserPrivacy": "隱私權與 Cookie",
+	"browserDownload": "下載此頁面",
+	"browserBusy": "請等目前的工作完成後再試。",
+	"detectedMedia": "偵測到的媒體",
+	"browserClear": "清除瀏覽資料"
 }

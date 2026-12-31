@@ -480,5 +480,18 @@
 	"presetUploader": "Autor de la subida - Título",
 	"presetDate": "Fecha - Título",
 	"presetIndex": "Índice - Título",
-	"errorSearch": "Error de búsqueda\nVuelve a buscar en unos instantes."
+	"errorSearch": "Error de búsqueda\nVuelve a buscar en unos instantes.",
+	"navBrowser": "Navegador",
+	"browserBack": "Atrás",
+	"browserForward": "Adelante",
+	"browserReload": "Recargar",
+	"browserHome": "Página web",
+	"browserGo": "Ir",
+	"browserAddress": "Introduce una dirección web",
+	"browserExternal": "Abrir en el navegador externo",
+	"browserPrivacy": "Privacidad y cookies",
+	"browserDownload": "Descargar esta página",
+	"browserBusy": "Espera a que termine la tarea actual y vuelve a intentarlo.",
+	"detectedMedia": "Multimedia detectado",
+	"browserClear": "Borrar datos de navegación"
 }
