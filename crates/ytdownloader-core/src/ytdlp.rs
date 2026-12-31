@@ -312,7 +312,7 @@ pub struct DownloadSpec {
     pub mode: DownloadMode,
     pub custom_args: String,
     pub proxy: Option<String>,
-    pub cookie_args: Vec<String>,
+    pub cookie_args: crate::config::PreparedCookieArgs,
     pub concurrent_fragments: u32,
     pub embed_thumbnail: bool,
     /// Optional `--download-sections` range, e.g. `"*0:00:10-0:01:20"`.
@@ -1073,7 +1073,7 @@ mod tests {
             },
             custom_args: String::new(),
             proxy: None,
-            cookie_args: vec![],
+            cookie_args: Default::default(),
             concurrent_fragments: 1,
             embed_thumbnail: true,
             range_cmd: Some("*0:00:05-0:00:25".into()),

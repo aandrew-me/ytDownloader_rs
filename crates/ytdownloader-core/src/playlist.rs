@@ -75,7 +75,7 @@ pub struct BatchPlaylistSpec {
     pub concurrent_fragments: u32,
     pub custom_args: String,
     pub proxy: Option<String>,
-    pub cookie_args: Vec<String>,
+    pub cookie_args: crate::config::PreparedCookieArgs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -793,7 +793,7 @@ bad json line
             concurrent_fragments: 4,
             custom_args: "--no-playlist --retries 3".into(),
             proxy: Some("http://proxy.example.invalid:8080".into()),
-            cookie_args: vec![],
+            cookie_args: Default::default(),
         };
         let args = build_batch_playlist_args(&bins, &spec);
         assert!(args.contains(&"--yes-playlist".to_string()));

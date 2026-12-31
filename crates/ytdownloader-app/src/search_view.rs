@@ -130,7 +130,13 @@ impl SearchView {
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
         let proxy = st.proxy_url();
-        let cookie_args = st.config.cookie_args();
+        let Ok(cookie_args) = st.config.cookie_args() else {
+            self.active = None;
+            self.more = true;
+            self.error_message = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
+            cx.notify();
+            return;
+        };
         let logs = st.logs.clone();
 
         let state_entity = self.state.clone();

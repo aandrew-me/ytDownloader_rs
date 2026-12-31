@@ -313,6 +313,100 @@ pub fn config_file_path() -> PathBuf {
     user_data_dir().join("ytdownloader.json")
 }
 
+/// A prepared cookie selection owns any temporary input jar until every
+/// clone (preview, queued download and worker) has released it.
+#[derive(Clone, Default)]
+pub struct PreparedCookieArgs {
+    args: Vec<String>,
+    _file: Option<std::sync::Arc<tempfile::NamedTempFile>>,
+}
+
+impl std::ops::Deref for PreparedCookieArgs {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.args
+    }
+}
+
+impl std::fmt::Debug for PreparedCookieArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreparedCookieArgs([private])")
+    }
+}
+
+impl PreparedCookieArgs {
+    pub fn ignore_config(mut self) -> Self {
+        self.args.insert(0, "--ignore-config".into());
+        self
+    }
+}
+
+const COOKIE_INPUT_PREFIX: &str = "imported-";
+const COOKIE_INPUT_RANDOM: usize = 24;
+
+/// Shared location for short-lived downloader inputs, separate from the
+/// compatible cookies.txt mirror. Only the single-instance owner cleans it.
+pub fn cookie_input_directory() -> PathBuf {
+    user_data_dir().join("cookie-inputs")
+}
+
+pub fn ensure_private_cookie_directory(path: &Path) -> io::Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::other("Cookie input directory is not a real directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("Cookie input directory is not private"));
+        }
+    }
+    Ok(())
+}
+
+pub fn cleanup_abandoned_cookie_inputs() -> io::Result<()> {
+    cleanup_cookie_inputs_at(&cookie_input_directory())
+}
+
+fn cleanup_cookie_inputs_at(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    ensure_private_cookie_directory(path)?;
+    for item in std::fs::read_dir(path)? {
+        let item = item?;
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        let own = name.strip_prefix(COOKIE_INPUT_PREFIX).is_some_and(|suffix| {
+            suffix.len() == COOKIE_INPUT_RANDOM
+                && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+        });
+        if own && item.file_type()?.is_file() {
+            std::fs::remove_file(item.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Safe message for all cookie-file preparation failures. Do not copy raw
+/// filesystem errors (which may reveal private paths) into diagnostics.
+pub const COOKIE_PREPARATION_ERROR: &str = "Could not prepare the cookies selected in Preferences. Check permissions and available disk space.";
+
 pub fn cookies_file_path() -> PathBuf {
     user_data_dir().join("cookies.txt")
 }
@@ -448,7 +542,7 @@ impl AppConfig {
             if self.netscape_cookies.trim().is_empty() {
                 let _ = std::fs::remove_file(&cookies_path);
             } else {
-                let _ = std::fs::write(&cookies_path, &self.netscape_cookies);
+                let _ = self.write_legacy_cookies(&cookies_path);
             }
         }
         Ok(())
@@ -458,21 +552,46 @@ impl AppConfig {
         self.save_to(&config_file_path())
     }
 
-    /// Returns `--cookies-from-browser` or `--cookies` args based on `cookie_source`.
-    pub fn cookie_args(&self) -> Vec<String> {
+    /// Keep the compatible on-disk mirror separate from job inputs.
+    fn write_legacy_cookies(&self, path: &Path) -> io::Result<()> {
+        let parent = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        io::Write::write_all(&mut file, self.netscape_cookies.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|err| err.error)?;
+        Ok(())
+    }
+
+    /// Prepare a unique input for the selected cookies. A failed write never
+    /// exposes an old path; distinct preparations cannot overwrite each other.
+    pub fn cookie_args(&self) -> io::Result<PreparedCookieArgs> {
+        self.cookie_args_at(&cookie_input_directory())
+    }
+
+    pub fn cookie_args_at(&self, directory: &Path) -> io::Result<PreparedCookieArgs> {
         match self.cookie_source.as_str() {
             "browser" if !self.browser.trim().is_empty() => {
-                vec!["--cookies-from-browser".into(), self.browser.trim().into()]
+                Ok(PreparedCookieArgs { args: vec!["--cookies-from-browser".into(), self.browser.trim().into()], _file: None })
             }
             "netscape" if !self.netscape_cookies.trim().is_empty() => {
-                let path = cookies_file_path();
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&path, &self.netscape_cookies);
-                vec!["--cookies".into(), path.to_string_lossy().into_owned()]
+                ensure_private_cookie_directory(directory)?;
+                let mut file = tempfile::Builder::new()
+                    .prefix(COOKIE_INPUT_PREFIX)
+                    .rand_bytes(COOKIE_INPUT_RANDOM)
+                    .tempfile_in(directory)?;
+                io::Write::write_all(&mut file, self.netscape_cookies.as_bytes())?;
+                file.as_file().sync_all()?;
+                let args = vec![
+                    "--cookies".into(),
+                    file.path().to_string_lossy().into_owned(),
+                ];
+                Ok(PreparedCookieArgs {
+                    args,
+                    _file: Some(std::sync::Arc::new(file)),
+                })
             }
-            _ => Vec::new(),
+            _ => Ok(PreparedCookieArgs::default()),
         }
     }
 
@@ -798,6 +917,119 @@ fn parse_windows_proxy_server(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn selected_cookie_snapshots_do_not_share_or_reuse_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("cookies.txt");
+        std::fs::write(&stale, "old synthetic cookie").unwrap();
+        let mut permissions = std::fs::metadata(&stale).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&stale, permissions).unwrap();
+        let cfg = AppConfig {
+            cookie_source: "netscape".into(),
+            netscape_cookies: "first synthetic cookie".into(),
+            ..Default::default()
+        };
+        let inputs = dir.path().join("cookie-inputs");
+        let first = cfg.cookie_args_at(&inputs).unwrap();
+        let mut second_cfg = cfg.clone();
+        second_cfg.netscape_cookies = "second synthetic cookie".into();
+        let second = second_cfg.cookie_args_at(&inputs).unwrap();
+        let path_a = PathBuf::from(&first[1]);
+        let path_b = PathBuf::from(&second[1]);
+        assert_ne!(path_a, path_b);
+        assert_ne!(path_a, stale);
+        assert_eq!(
+            std::fs::read_to_string(&path_a).unwrap(),
+            cfg.netscape_cookies
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path_b).unwrap(),
+            second_cfg.netscape_cookies
+        );
+        assert_eq!(
+            std::fs::read_to_string(&stale).unwrap(),
+            "old synthetic cookie"
+        );
+        #[cfg(windows)]
+        {
+            let mut permissions = std::fs::metadata(&stale).unwrap().permissions();
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&stale, permissions).unwrap();
+        }
+        let retained = first.clone();
+        drop(first);
+        assert!(path_a.exists(), "worker/queue clone must keep its file");
+        drop(retained);
+        drop(second);
+        assert!(
+            !path_a.exists() && !path_b.exists(),
+            "both files removed when last owner exits"
+        );
+    }
+
+    #[test]
+    fn cleanup_removes_only_our_abandoned_cookie_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = dir.path().join("cookie-inputs");
+        ensure_private_cookie_directory(&inputs).unwrap();
+        let abandoned = inputs.join(format!("{COOKIE_INPUT_PREFIX}{}", "a".repeat(COOKIE_INPUT_RANDOM)));
+        let unrelated = inputs.join("unrelated.txt");
+        std::fs::write(&abandoned, "synthetic").unwrap();
+        std::fs::write(&unrelated, "unrelated").unwrap();
+        let named_dir = inputs.join(format!("{COOKIE_INPUT_PREFIX}{}", "b".repeat(COOKIE_INPUT_RANDOM)));
+        std::fs::create_dir(&named_dir).unwrap();
+        #[cfg(unix)]
+        let symlink = {
+            use std::os::unix::fs::symlink;
+            let name = inputs.join(format!("{COOKIE_INPUT_PREFIX}{}", "c".repeat(COOKIE_INPUT_RANDOM)));
+            symlink(&unrelated, &name).unwrap();
+            name
+        };
+        cleanup_cookie_inputs_at(&inputs).unwrap();
+        assert!(!abandoned.exists());
+        assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "unrelated");
+        assert!(named_dir.is_dir());
+        #[cfg(unix)]
+        assert!(symlink.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn cookie_preparation_failure_never_dispatches_a_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let obstruction = dir.path().join("not-a-directory");
+        std::fs::write(&obstruction, "synthetic obstruction").unwrap();
+        let cfg = AppConfig {
+            cookie_source: "netscape".into(),
+            netscape_cookies: "new synthetic cookie".into(),
+            ..Default::default()
+        };
+        let cookie_path = obstruction.join("cookies.txt");
+        let dispatched = std::cell::Cell::new(false);
+        let result = cfg
+            .cookie_args_at(&cookie_path)
+            .map(|_| dispatched.set(true));
+        assert!(result.is_err());
+        assert!(!dispatched.get());
+        assert!(!cookie_path.exists());
+        // Other configured sources must not require writing a cookie file.
+        let browser = AppConfig {
+            cookie_source: "browser".into(),
+            browser: "fixture".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            &*browser.cookie_args_at(&cookie_path).unwrap(),
+            ["--cookies-from-browser", "fixture"]
+        );
+        assert!(
+            AppConfig::default()
+                .cookie_args_at(&cookie_path)
+                .unwrap()
+                .is_empty()
+        );
+    }
     use super::*;
 
     #[test]
