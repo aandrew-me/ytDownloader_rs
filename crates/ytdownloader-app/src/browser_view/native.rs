@@ -463,7 +463,8 @@ impl BrowserView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Result<(), Notice> {
-        if !self.matches_site_consent(&consent, &page)
+        if self.site_consent.as_ref() != Some(&consent)
+            || !self.matches_site_consent(&consent, &page)
             || self.live_url(_cx).as_deref() != Some(&page)
         {
             return Err(Notice::PageChanged);
@@ -499,12 +500,13 @@ impl BrowserView {
                     drop(handle);
                     let _ = view.update_in(cx, |v, _, cx| {
                         v.capturing_site = false;
-                        if v.site_consent.as_ref() == Some(&consent)
-                            && (!v.matches_site_consent(&consent, &page)
-                                || v.live_url(cx).as_deref() != Some(&page))
-                        {
+                        if v.site_consent.as_ref() == Some(&consent) {
+                            let changed = !v.matches_site_consent(&consent, &page)
+                                || v.live_url(cx).as_deref() != Some(&page);
                             v.cancel_site_consent();
-                            v.status = Some(Notice::PageChanged);
+                            if changed {
+                                v.status = Some(Notice::PageChanged);
+                            }
                         }
                         cx.notify();
                     });
@@ -852,8 +854,11 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
             b.home = false;
             b.loading = true;
             b.current = Some("https://example.test/fallback".into());
+            b.pending_initial_url = b.current.clone();
             b.finish_windows_creation(9, cx);
             assert!(!b.creating_guest() && !b.loading && b.unavailable);
+            assert!(b.pending_initial_url.is_none());
+            assert_eq!(b.current.as_deref(), Some("https://example.test/fallback"));
         });
     })
     .unwrap();
