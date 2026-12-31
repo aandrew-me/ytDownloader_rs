@@ -495,8 +495,8 @@
 	"detectedMedia": "Erkannte Medien",
 	"browserClear": "Browserdaten löschen",
 	"browserFindMedia": "Öffne eine Website, um Medien zum Herunterladen zu finden.",
-	"browserPrivateSession": "Der Browser nutzt eine private Sitzung, die beim Schließen der App verworfen wird. Wenn du dich entscheidest, eine Website-Anmeldung für einen Seitendownload zu verwenden, werden passende Cookies dieser Sitzung vorübergehend an yt-dlp übergeben. Manche Cookies sind möglicherweise nicht verfügbar; yt-dlp wendet eigene Cookie-Regeln an. In den Einstellungen ausgewählte Cookies bleiben eine separate Option.",
-	"browserClearPrivateConfirm": "Private Browsersitzung beenden, von allen Websites abmelden und Download-Anmeldungen widerrufen? Cookies aus den Einstellungen bleiben unverändert.",
+	"browserPrivateSession": "Der Browser nutzt eine private Sitzung, die beim Schließen der App verworfen wird. Auf geladenen HTTPS-Seiten ist die Nutzung der Website-Anmeldung standardmäßig aktiviert; deaktiviere sie für Downloads ohne diese Cookies. Passende Cookies werden nur beim ausdrücklich angeforderten Download der Seite vorübergehend an yt-dlp übergeben, niemals beim normalen Surfen. Manche Cookies sind möglicherweise nicht verfügbar; yt-dlp wendet eigene Cookie-Regeln an. Sind für die Seite keine Cookies vorhanden, wird der Download ohne sie fortgesetzt.",
+	"browserClearPrivateConfirm": "Private Browsersitzung beenden, von allen Websites abmelden und Download-Anmeldungen widerrufen?",
 	"browserScanning": "Seite wird durchsucht…",
 	"browserDirectHint": "Spiele ein Video ab und suche erneut. Es werden nur direkte Links zu Audio- und Videodateien dieser Website ohne Abfrageparameter oder URL-Fragmente angezeigt. Streaming-Manifeste werden nicht unterstützt.",
 	"browserScanAgain": "Erneut suchen",
@@ -512,10 +512,14 @@
 	"browserScanStale": "Die Seite hat sich geändert. Suche erneut.",
 	"browserPageChanged": "Die Seite hat sich geändert. Prüfe die Adresse und versuche es erneut.",
 	"browserSubmitDraft": "Drücke die Schaltfläche zum Aufrufen der Adresse oder Escape, um die aktuelle Seitenadresse wiederherzustellen.",
-	"browserPrivateDownloadHint": "Erlaube, passende Cookies aus der privaten Sitzung dieser Website für den Seitendownload vorübergehend an yt-dlp zu übergeben.",
+	"browserPrivateDownloadHint": "Diese Option ist auf geladenen HTTPS-Seiten standardmäßig aktiviert. Deaktiviere sie, um ohne Cookies dieses Browsers herunterzuladen. Sind für die Seite keine Cookies vorhanden, wird der Download ohne sie fortgesetzt.",
 	"browserUnavailableWindows": "Der integrierte Browser benötigt eine aktuelle Microsoft Edge WebView2 Runtime. Installiere oder aktualisiere WebView2 und versuche es erneut. Du kannst die Adresse weiterhin extern öffnen oder an die Downloads übergeben.",
 	"browserUseSiteSession": "Anmeldung dieser Website verwenden",
 	"browserPrivateMediaHint": "Schließe Erkannte Medien, um die Anmeldung dieser Website beim Download der Seite zu verwenden.",
 	"browserPrivateUnavailableHint": "Die Weitergabe von Anmeldungen ist nur auf einer geladenen HTTPS-Seite im integrierten Browser verfügbar.",
-	"browserCookieUnavailable": "Es konnten keine verwendbaren Cookies für den Download von dieser Website abgerufen werden. Prüfe, ob du angemeldet bist, oder deaktiviere die Website-Anmeldung und versuche es erneut."
+	"browserCookieUnavailable": "Es konnten keine verwendbaren Cookies für den Download von dieser Website abgerufen werden. Prüfe, ob du angemeldet bist, oder deaktiviere die Website-Anmeldung und versuche es erneut.",
+	"browserPreparingCookies": "Website-Anmeldung wird vorbereitet…",
+	"browserGrantRequired": "Die Download-Freigabe des integrierten Browsers ist abgelaufen oder wurde widerrufen. Kehre zum Browser zurück, um sie erneut zu erteilen.",
+	"browserGrantPrepareFailed": "Die Sitzung des integrierten Browsers konnte nicht für den Download vorbereitet werden.",
+	"browserGrantChapters": "Die Freigabe des integrierten Browsers gilt für einen Download. Wähle ein einzelnes Video, Audio, Untertitel oder einen Zeitbereich."
 }

@@ -495,8 +495,8 @@
 	"detectedMedia": "Contenuti rilevati",
 	"browserClear": "Cancella dati di navigazione",
 	"browserFindMedia": "Apri un sito web per trovare contenuti da scaricare.",
-	"browserPrivateSession": "Il browser usa una sessione privata che viene eliminata alla chiusura dell'app. Se scegli di usare l'accesso a un sito per scaricare una pagina, i cookie corrispondenti della sessione vengono passati temporaneamente a yt-dlp. Alcuni cookie potrebbero non essere disponibili e yt-dlp applica le proprie regole. I cookie delle preferenze restano un'opzione separata.",
-	"browserClearPrivateConfirm": "Terminare la sessione privata, disconnettersi da tutti i siti e revocare gli accessi utilizzati per i download? I cookie delle preferenze non verranno modificati.",
+	"browserPrivateSession": "Il browser usa una sessione privata che viene eliminata alla chiusura dell'app. Nelle pagine HTTPS caricate, l'uso dell'accesso al sito è attivato per impostazione predefinita; deselezionalo per scaricare senza questi cookie. I cookie corrispondenti vengono passati temporaneamente a yt-dlp solo quando richiedi il download della pagina, mai durante la semplice navigazione. Alcuni cookie potrebbero non essere disponibili e yt-dlp applica le proprie regole. Se non esistono cookie per la pagina, il download continua senza di essi.",
+	"browserClearPrivateConfirm": "Terminare la sessione privata, disconnettersi da tutti i siti e revocare gli accessi utilizzati per i download?",
 	"browserScanning": "Analisi della pagina…",
 	"browserDirectHint": "Riproduci un video e ripeti l'analisi. Vengono mostrati solo i link diretti ai file audio e video di questo sito senza parametri di query o frammenti di URL. I manifesti di streaming non sono supportati.",
 	"browserScanAgain": "Ripeti analisi",
@@ -512,10 +512,14 @@
 	"browserScanStale": "La pagina è cambiata. Ripeti l'analisi.",
 	"browserPageChanged": "La pagina è cambiata. Controlla l'indirizzo e riprova.",
 	"browserSubmitDraft": "Premi il pulsante di navigazione per aprire l'indirizzo o Esc per ripristinare quello attuale.",
-	"browserPrivateDownloadHint": "Autorizza il passaggio temporaneo dei cookie corrispondenti della sessione privata del sito a yt-dlp per scaricare questa pagina.",
+	"browserPrivateDownloadHint": "L'opzione è attiva per impostazione predefinita nelle pagine HTTPS caricate. Deselezionala per scaricare senza i cookie di questo browser. Se non esistono cookie per la pagina, il download continua senza di essi.",
 	"browserUnavailableWindows": "Il browser integrato richiede una versione aggiornata di Microsoft Edge WebView2 Runtime. Installa o aggiorna WebView2 e riprova. Puoi comunque aprire l'indirizzo in un browser esterno o inviarlo ai download.",
 	"browserUseSiteSession": "Usa l'accesso a questo sito",
 	"browserPrivateMediaHint": "Chiudi i contenuti rilevati per usare l'accesso al sito durante il download della pagina.",
 	"browserPrivateUnavailableHint": "La condivisione dell'accesso è disponibile solo su una pagina HTTPS caricata nel browser integrato.",
-	"browserCookieUnavailable": "Impossibile ottenere cookie utilizzabili per il download da questo sito. Verifica di aver effettuato l'accesso oppure disattiva l'uso dell'accesso al sito e riprova."
+	"browserCookieUnavailable": "Impossibile ottenere cookie utilizzabili per il download da questo sito. Verifica di aver effettuato l'accesso oppure disattiva l'uso dell'accesso al sito e riprova.",
+	"browserPreparingCookies": "Preparazione accesso al sito…",
+	"browserGrantRequired": "L'autorizzazione al download dal browser integrato è scaduta o è stata revocata. Torna al browser per autorizzare nuovamente.",
+	"browserGrantPrepareFailed": "Impossibile preparare la sessione del browser integrato per il download.",
+	"browserGrantChapters": "L'autorizzazione del browser integrato vale per un solo download. Seleziona un singolo video, audio, sottotitoli o intervallo di tempo."
 }

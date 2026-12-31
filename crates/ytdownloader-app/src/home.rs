@@ -423,18 +423,16 @@ enum HomeMode {
     Multiple,
 }
 
-const BROWSER_COOKIE_SETTINGS_CHANGED: &str = "The cookies selected in Preferences changed. Return to Browser to confirm this download again.";
-
 /// A browser handoff belongs to one preview, not to the app-wide preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestOrigin {
     Regular,
-    Browser { use_configured_cookies: bool },
+    Browser,
 }
 
 impl RequestOrigin {
     fn is_browser(self) -> bool {
-        matches!(self, Self::Browser { .. })
+        matches!(self, Self::Browser)
     }
 
     fn cookie_args(
@@ -443,39 +441,12 @@ impl RequestOrigin {
     ) -> std::io::Result<ytdownloader_core::config::PreparedCookieArgs> {
         match self {
             Self::Regular => config.cookie_args(),
-            Self::Browser {
-                use_configured_cookies,
-            } => {
-                // In particular, do not load a local yt-dlp config which may specify
-                // another browser profile even when no app cookie source is selected.
-                let args = if use_configured_cookies {
-                    config.cookie_args()?
-                } else {
-                    ytdownloader_core::config::PreparedCookieArgs::default()
-                };
-                Ok(args.ignore_config())
+            // The embedded browser either has its own explicit site grant or
+            // downloads anonymously. Never inherit Preference or yt-dlp config cookies.
+            Self::Browser => {
+                Ok(ytdownloader_core::config::PreparedCookieArgs::default().ignore_config())
             }
         }
-    }
-    /// A change detector only; never retained on disk or included in diagnostics.
-    fn cookie_scope(self, config: &ytdownloader_core::config::AppConfig) -> Option<u64> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        if !matches!(
-            self,
-            Self::Browser {
-                use_configured_cookies: true
-            }
-        ) {
-            return None;
-        }
-        let mut h = DefaultHasher::new();
-        config.cookie_source.hash(&mut h);
-        match config.cookie_source.as_str() {
-            "browser" => config.browser.hash(&mut h),
-            "netscape" => config.netscape_cookies.hash(&mut h),
-            _ => {}
-        }
-        Some(h.finish())
     }
 }
 
@@ -543,7 +514,6 @@ struct DownloadEntry {
     is_batch: bool,
     spec: DownloadSpec,
     browser_origin: bool,
-    browser_cookie_scope: Option<u64>,
     embedded_cookies: Option<EmbeddedCookieGrant>,
     command_preview: String,
     exit_started_at: Option<Instant>,
@@ -668,8 +638,6 @@ pub struct HomeView {
     // Inputs & selectors
     last_url: String,
     preview_origin: RequestOrigin,
-    preview_cookie_args: ytdownloader_core::config::PreparedCookieArgs,
-    preview_cookie_scope: Option<u64>,
     preview_embedded: Option<EmbeddedCookieGrant>,
     batch_input: Entity<TextareaState>,
     title_input: Entity<InputState>,
@@ -933,8 +901,6 @@ impl HomeView {
             preset_is_video: true,
             last_url: String::new(),
             preview_origin: RequestOrigin::Regular,
-            preview_cookie_args: Default::default(),
-            preview_cookie_scope: None,
             preview_embedded: None,
             batch_input,
             title_input,
@@ -1116,7 +1082,6 @@ impl HomeView {
     pub(crate) fn open_browser_url(
         &mut self,
         url: String,
-        use_configured_cookies: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1130,9 +1095,7 @@ impl HomeView {
         self.last_url = url.clone();
         self.start_fetch(
             url,
-            RequestOrigin::Browser {
-                use_configured_cookies,
-            },
+            RequestOrigin::Browser,
             window,
             cx,
         );
@@ -1160,7 +1123,7 @@ impl HomeView {
         }).detach();
         self.start_fetch_with_grant(
             url,
-            RequestOrigin::Browser { use_configured_cookies: false },
+            RequestOrigin::Browser,
             Ok(ytdownloader_core::config::PreparedCookieArgs::default().ignore_config()),
             Some(grant.clone()), window, cx,
         );
@@ -1218,18 +1181,10 @@ impl HomeView {
         let proxy = snapshot.proxy_url();
         let Ok(cookie_args) = prepared else {
             self.is_fetching = false;
-            self.preview_cookie_scope = None;
-            self.preview_cookie_args = Default::default();
+
             self.error_message = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
             cx.notify();
             return;
-        };
-        let scope = origin.cookie_scope(&snapshot.config);
-        self.preview_cookie_scope = scope;
-        self.preview_cookie_args = if origin.is_browser() {
-            cookie_args.clone()
-        } else {
-            Default::default()
         };
         let logs = snapshot.logs.clone();
         let raw_url = url.clone();
@@ -1239,28 +1194,6 @@ impl HomeView {
 
         cx.spawn(async move |this, cx| {
             wait_for_ytdlp_update(&state_entity, cx).await;
-            if scope.is_some() && state_entity.read_with(cx, |st, _| origin.cookie_scope(&st.config) != scope) {
-                let _ = this.update(cx, |view, cx| {
-                    view.is_fetching = false;
-                    view.error_message = Some(BROWSER_COOKIE_SETTINGS_CHANGED.into());
-                    cx.notify();
-                });
-                return;
-            }
-            let cookie_args = if scope.is_some() {
-                let prepared = state_entity.read_with(cx, |st, _| origin.cookie_args(&st.config));
-                let Ok(prepared) = prepared else {
-                    let _ = this.update(cx, |view, cx| {
-                        view.is_fetching = false;
-                        view.error_message = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
-                        cx.notify();
-                    });
-                    return;
-                };
-                prepared
-            } else {
-                cookie_args
-            };
             let metadata_grant = embedded.clone();
             let task = cx
                 .background_executor()
@@ -1308,7 +1241,7 @@ impl HomeView {
                             }
                         }
                         Err(YtdlError::PlaylistUrl) if origin.is_browser() => {
-                            view.preview_cookie_args = Default::default();
+
                             if let Some(grant) = view.preview_embedded.take() { grant.revoke(); }
                             // Playlist has its own global cookie and custom-args settings;
                             // never silently switch a Browser action to that credential scope.
@@ -1321,7 +1254,7 @@ impl HomeView {
                             cx.emit(HomeEvent::OpenPlaylist(raw_url.clone()));
                         }
                         Err(err) => {
-                            view.preview_cookie_args = Default::default();
+
                             if let Some(grant) = view.preview_embedded.take() { grant.revoke(); }
                             let msg = if origin.is_browser() {
                                 localized_grant_message(&view.state.read(cx).translations, &browser_error(&err))
@@ -1559,17 +1492,13 @@ impl HomeView {
         cx: &mut Context<Self>,
     ) -> Option<DownloadSpec> {
         let st = self.state.read(cx);
-        let cookie_args = if origin.is_browser() {
-            self.preview_cookie_args.clone()
-        } else {
-            match st.config.cookie_args() {
-                Ok(args) => args,
-                Err(_) => {
-                    self.error_message =
-                        Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
-                    cx.notify();
-                    return None;
-                }
+        let cookie_args = match origin.cookie_args(&st.config) {
+            Ok(args) => args,
+            Err(_) => {
+                self.error_message =
+                    Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
+                cx.notify();
+                return None;
             }
         };
         if self.error_message.as_deref() == Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR) {
@@ -1702,7 +1631,7 @@ impl HomeView {
         spec.target_duration_secs = target_dur;
 
         self.loaded_meta = None;
-        self.preview_cookie_args = Default::default();
+
         self.enqueue_job(
             title,
             download_channel(&meta),
@@ -1755,7 +1684,7 @@ impl HomeView {
             return;
         };
         self.loaded_meta = None;
-        self.preview_cookie_args = Default::default();
+
         self.enqueue_job(
             title,
             download_channel(&meta),
@@ -1883,7 +1812,6 @@ impl HomeView {
                 cx,
             );
         }
-        self.preview_cookie_args = Default::default();
     }
 
     fn download_subtitles_only(&mut self, cx: &mut Context<Self>) {
@@ -1916,7 +1844,7 @@ impl HomeView {
         };
         let thumbnail = meta.thumbnail.clone().unwrap_or_default();
         self.loaded_meta = None;
-        self.preview_cookie_args = Default::default();
+
         self.enqueue_job(
             title,
             download_channel(&meta),
@@ -2158,11 +2086,6 @@ impl HomeView {
                 is_batch,
                 spec,
                 browser_origin,
-                browser_cookie_scope: if browser_origin {
-                    self.preview_cookie_scope
-                } else {
-                    None
-                },
                 embedded_cookies,
                 command_preview,
                 exit_started_at: None,
@@ -2240,7 +2163,6 @@ impl HomeView {
                 is_batch: false,
                 spec,
                 browser_origin: false,
-                browser_cookie_scope: None,
                 embedded_cookies: None,
                 command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
                 exit_started_at: None,
@@ -2303,28 +2225,6 @@ impl HomeView {
         let Some(entry) = self.downloads.iter_mut().find(|d| d.id == id) else {
             return;
         };
-        // The metadata and queued/retried download must not silently switch to a
-        // new Preferences cookie source selected since the Browser handoff.
-        if let Some(expected) = entry.browser_cookie_scope {
-            let origin = RequestOrigin::Browser {
-                use_configured_cookies: true,
-            };
-            if origin.cookie_scope(&self.state.read(cx).config) != Some(expected) {
-                entry.status_text = "Failed".into();
-                entry.status = DownloadStatus::Failed(BROWSER_COOKIE_SETTINGS_CHANGED.into());
-                cx.notify();
-                return;
-            }
-            let Ok(args) = origin.cookie_args(&self.state.read(cx).config) else {
-                entry.status_text = "Failed".into();
-                entry.status = DownloadStatus::Failed(
-                    ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into(),
-                );
-                cx.notify();
-                return;
-            };
-            entry.spec.cookie_args = args;
-        }
         entry.status = DownloadStatus::Running;
         entry.status_text = "Preparing...".into();
         entry.speed_text.clear();
@@ -2677,7 +2577,7 @@ impl HomeView {
                 this.mode = HomeMode::Multiple;
                 this.mode_anim_epoch = this.mode_anim_epoch.wrapping_add(1);
                 this.loaded_meta = None;
-                this.preview_cookie_args = Default::default();
+
                 if let Some(grant) = this.preview_embedded.take() { grant.revoke(); }
                 this.error_message = None;
                 cx.notify();
@@ -3244,7 +3144,7 @@ impl HomeView {
                 if !view.meta_closing { return; }
                 view.preview_embedded = None;
                 view.loaded_meta = None;
-                view.preview_cookie_args = Default::default();
+
                 view.meta_closing = false;
                 cx.notify();
             });
@@ -5618,7 +5518,7 @@ fn browser_error(err: &YtdlError) -> String {
                 || text.contains("login required")
                 || text.contains("http error 401")
             {
-                "This page requires a sign-in. If you have configured cookies in Preferences, select them in Browser and try again."
+                "This page requires a sign-in. Sign in to the website in the embedded Browser and try again."
             } else if text.contains("http error 403") {
                 "The website refused access (HTTP 403)."
             } else if text.contains("http error 404") {
@@ -5672,19 +5572,9 @@ mod tests {
             browser: "firefox".into(),
             ..Default::default()
         };
-        let anonymous = RequestOrigin::Browser {
-            use_configured_cookies: false,
-        };
-        let opted_in = RequestOrigin::Browser {
-            use_configured_cookies: true,
-        };
         assert_eq!(
-            &*anonymous.cookie_args(&config).unwrap(),
+            &*RequestOrigin::Browser.cookie_args(&config).unwrap(),
             ["--ignore-config"]
-        );
-        assert_eq!(
-            &*opted_in.cookie_args(&config).unwrap(),
-            ["--ignore-config", "--cookies-from-browser", "firefox"]
         );
         assert_eq!(
             &*RequestOrigin::Regular.cookie_args(&config).unwrap(),
@@ -5692,13 +5582,13 @@ mod tests {
         );
         let mut changed = config.clone();
         changed.browser = "different-profile".into();
-        assert_ne!(
-            opted_in.cookie_scope(&config),
-            opted_in.cookie_scope(&changed)
+        assert_eq!(
+            &*RequestOrigin::Browser.cookie_args(&changed).unwrap(),
+            ["--ignore-config"]
         );
         assert_eq!(
-            anonymous.cookie_scope(&config),
-            anonymous.cookie_scope(&changed)
+            &*RequestOrigin::Regular.cookie_args(&changed).unwrap(),
+            ["--cookies-from-browser", "different-profile"]
         );
         let error = browser_error(&YtdlError::ProcessFailed("signed URL: private".into()));
         assert!(!error.contains("private"));
@@ -5709,7 +5599,7 @@ mod tests {
 
     #[cfg(unix)]
     #[gpui_kit::test]
-    fn browser_handoff_cookie_write_failure_never_launches_yt_dlp(cx: &mut TestAppContext) {
+    fn regular_cookie_write_failure_never_launches_yt_dlp(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("yt-dlp");
@@ -5739,7 +5629,7 @@ mod tests {
                 assert!(preparation.is_err());
                 home.start_fetch_prepared(
                     "https://example.test/clip".into(),
-                    RequestOrigin::Browser { use_configured_cookies: true },
+                    RequestOrigin::Regular,
                     preparation, window, cx);
                 assert!(!home.is_fetching);
                 assert_eq!(home.error_message.as_deref(), Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR));
@@ -5767,7 +5657,6 @@ mod tests {
                 home.is_fetching = true;
                 assert!(!home.open_browser_url(
                     "https://second.example/".into(),
-                    false,
                     window,
                     cx
                 ));
@@ -5777,16 +5666,14 @@ mod tests {
                 home.is_batch_running = true;
                 assert!(!home.open_browser_url(
                     "https://second.example/".into(),
-                    false,
                     window,
                     cx
                 ));
                 home.is_batch_running = false;
-                assert!(!home.open_browser_url("file:///home/test/".into(), true, window, cx));
+                assert!(!home.open_browser_url("file:///home/test/".into(), window, cx));
                 assert_eq!(home.last_url, "https://first.example/");
                 assert!(home.open_browser_url(
                     "https://second.example/clip#frag".into(),
-                    false,
                     window,
                     cx
                 ));
@@ -5795,9 +5682,7 @@ mod tests {
                 assert_eq!(home.mode, HomeMode::Single);
                 assert_eq!(
                     home.preview_origin,
-                    RequestOrigin::Browser {
-                        use_configured_cookies: false
-                    }
+                    RequestOrigin::Browser
                 );
             });
         })
@@ -5840,7 +5725,7 @@ printf '%s\n' '{"id":"demo","title":"Browser fixture","duration":5,"webpage_url"
         let url = "https://example.test/clip?ticket=synthetic";
         cx.update_window(*win, |_, window, cx| {
             home.update(cx, |home, cx| {
-                assert!(home.open_browser_url(url.into(), false, window, cx))
+                assert!(home.open_browser_url(url.into(), window, cx))
             });
         })
         .unwrap();
@@ -5886,28 +5771,41 @@ printf '%s\n' '{"id":"demo","title":"Browser fixture","duration":5,"webpage_url"
             });
         })
         .unwrap();
-        // A later opt-in uses the chosen Preferences source, but a change after
-        // preview must not substitute a different profile for the confirmed job.
+        // A later Browser handoff must still ignore Preferences, including a
+        // change to another configured profile during the format preview.
         cx.update_window(*win, |_, window, cx| {
             home.update(cx, |home, cx| {
-                assert!(home.open_browser_url(url.into(), true, window, cx));
+                assert!(home.open_browser_url(url.into(), window, cx));
             });
         }).unwrap();
         cx.run_until_parked();
         let argv = std::fs::read_to_string(tmp.path().join("arguments")).unwrap();
-        assert!(argv.lines().any(|arg| arg == "--cookies-from-browser"));
-        assert!(argv.lines().any(|arg| arg == "fixture-profile"));
+        assert!(!argv.contains("--cookies"));
         cx.update_window(*win, |_, _, cx| {
             home.update(cx, |home, cx| {
                 assert!(home.loaded_meta.is_some());
                 home.state.update(cx, |st, _| st.config.browser = "changed-profile".into());
+                let _gate = home.state.read(cx).ytdlp_update.try_begin().unwrap();
                 home.enqueue_primary_download(false, cx);
                 let job = home.downloads.first().unwrap();
-                assert!(matches!(&job.status, DownloadStatus::Failed(s) if s == BROWSER_COOKIE_SETTINGS_CHANGED));
-                assert!(job.spec.cookie_args.iter().any(|arg| arg == "fixture-profile"));
+                assert_eq!(&*job.spec.cookie_args, ["--ignore-config"]);
                 assert!(!job.spec.cookie_args.iter().any(|arg| arg == "changed-profile"));
             });
         }).unwrap();
+
+        // Ordinary Downloads still use the independently configured cookie source.
+        cx.update_window(*win, |_, window, cx| {
+            home.update(cx, |home, cx| {
+                home.state
+                    .update(cx, |st, _| st.config.auto_download_on_paste = false);
+                home.open_video_url(url.into(), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let argv = std::fs::read_to_string(tmp.path().join("arguments")).unwrap();
+        assert!(argv.lines().any(|arg| arg == "--cookies-from-browser"));
+        assert!(argv.lines().any(|arg| arg == "changed-profile"));
     }
 
     #[cfg(unix)]

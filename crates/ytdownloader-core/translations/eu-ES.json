@@ -495,8 +495,8 @@
 	"detectedMedia": "Detektatutako multimedia",
 	"browserClear": "Garbitu nabigazio-datuak",
 	"browserFindMedia": "Ireki webgune bat deskargatzeko multimedia aurkitzeko.",
-	"browserPrivateSession": "Arakatzaileak saio pribatua erabiltzen du, aplikazioa ixtean ezabatzen dena. Orria deskargatzeko webguneko saio-hasiera erabiltzea aukeratzen baduzu, saio honetako cookie egokiak aldi baterako yt-dlp-ri ematen zaizkio. Baliteke cookie batzuk eskuragarri ez egotea; yt-dlp-k bere cookie-arauak aplikatzen ditu. Hobespenetan ezarritako cookieak aukera bereizi gisa mantentzen dira.",
-	"browserClearPrivateConfirm": "Amaitu arakatze-saio pribatua, itxi saioa gune guztietan eta baliogabetu deskargetarako saio-hasierak? Hobespenetako cookieak ez dira aldatuko.",
+	"browserPrivateSession": "Arakatzaileak saio pribatua erabiltzen du, aplikazioa ixtean ezabatzen dena. Kargatutako HTTPS orrietan, guneko saio-hasiera erabiltzeko aukera lehenespenez gaituta dago; kendu marka cookie horiek gabe deskargatzeko. Cookie egokiak aldi baterako yt-dlp-ri ematen zaizkio orria deskargatzea eskatzen duzunean soilik, ez arakatzean. Baliteke cookie batzuk eskuragarri ez egotea; yt-dlp-k bere cookie-arauak aplikatzen ditu. Orriak cookierik ez badu, deskargak horiek gabe jarraitzen du.",
+	"browserClearPrivateConfirm": "Amaitu arakatze-saio pribatua, itxi saioa gune guztietan eta baliogabetu deskargetarako saio-hasierak?",
 	"browserScanning": "Orria aztertzen…",
 	"browserDirectHint": "Erreproduzitu bideo bat eta aztertu berriro. Gune honetako audio- eta bideo-fitxategien zuzeneko estekak bakarrik erakusten dira, kontsulta-parametrorik eta URL zatirik gabe. Ez dira streaming-manifestuak onartzen.",
 	"browserScanAgain": "Aztertu berriro",
@@ -512,10 +512,14 @@
 	"browserScanStale": "Orria aldatu da. Aztertu berriro.",
 	"browserPageChanged": "Orria aldatu da. Egiaztatu helbidea eta saiatu berriro.",
 	"browserSubmitDraft": "Sakatu joateko botoia helbidea irekitzeko, edo Escape uneko helbidea berrezartzeko.",
-	"browserPrivateDownloadHint": "Baimendu gune honetako saio pribatuko cookie egokiak aldi baterako yt-dlp-ri ematea orri hau deskargatzeko.",
+	"browserPrivateDownloadHint": "Aukera hau lehenespenez gaituta dago kargatutako HTTPS orrietan. Kendu marka arakatzaile honetako cookierik gabe deskargatzeko. Orriak cookierik ez badu, deskargak horiek gabe jarraitzen du.",
 	"browserUnavailableWindows": "Arakatzaile integratuak Microsoft Edge WebView2 Runtime-ren bertsio eguneratua behar du. Instalatu edo eguneratu WebView2 eta saiatu berriro. Helbidea kanpoko arakatzaile batean ireki edo Deskargetara bidal dezakezu.",
 	"browserUseSiteSession": "Erabili gune honetako saio-hasiera",
 	"browserPrivateMediaHint": "Itxi detektatutako multimedia, orria deskargatzean gune honetako saio-hasiera erabiltzeko.",
 	"browserPrivateUnavailableHint": "Saio-hasiera partekatzea arakatzaile integratuan kargatutako HTTPS orrietan soilik dago erabilgarri.",
-	"browserCookieUnavailable": "Ezin izan dira gune honetatik deskargatzeko cookie erabilgarriak eskuratu. Egiaztatu saioa hasi duzula edo desgaitu saio-hasiera eta saiatu berriro."
+	"browserCookieUnavailable": "Ezin izan dira gune honetatik deskargatzeko cookie erabilgarriak eskuratu. Egiaztatu saioa hasi duzula edo desgaitu saio-hasiera eta saiatu berriro.",
+	"browserPreparingCookies": "Guneko saio-hasiera prestatzen…",
+	"browserGrantRequired": "Arakatzaile integratuaren deskarga-baimena iraungi edo baliogabetu da. Itzuli Arakatzailera berriro baimentzeko.",
+	"browserGrantPrepareFailed": "Ezin izan da arakatzaile integratuko saioa deskargarako prestatu.",
+	"browserGrantChapters": "Arakatzaile integratuaren baimenak deskarga bakarrerako balio du. Hautatu bideo, audio, azpititulu edo denbora-tarte bakarra."
 }

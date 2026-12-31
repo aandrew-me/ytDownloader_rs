@@ -192,6 +192,21 @@ fn build_windows_guest(
     Ok((raw, context, parking))
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+fn cookie_grant(
+    authority: &crate::browser_session::SessionAuthority,
+    page: &str,
+    cookies: Result<Vec<wry::cookie::Cookie<'static>>, ()>,
+) -> Result<Option<crate::browser_session::EmbeddedCookieGrant>, ()> {
+    match cookies {
+        // No cookies at all is an ordinary public page. This is distinct from
+        // a native error or rejected cookie rows, which fail closed.
+        Ok(cookies) if cookies.is_empty() => Ok(None),
+        Ok(cookies) => authority.capture(page, cookies).map(Some).map_err(|_| ()),
+        Err(()) => Err(()),
+    }
+}
+
 impl BrowserView {
     pub(super) fn cancel_traversal(&mut self) {
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -231,10 +246,60 @@ impl BrowserView {
         }
     }
 
+    pub(super) fn prewarm_guest(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.home
+            && self.current.is_none()
+            && !self.unavailable
+            && !self.has_guest()
+            && !self.creating_guest()
+        {
+            let _ = self.start_windows_guest(None, _window, _cx);
+        }
+    }
+
+    fn accepts_initial_navigation(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.pending_guest == Some(self.generation)
+                && self.pending_initial_url.is_none()
+                && self.home
+                && self.current.is_none()
+                && !self.has_guest()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn creation_blocks_navigation(&self) -> bool {
+        self.creating_guest() && !self.accepts_initial_navigation()
+    }
+
+    pub(super) fn queue_initial_navigation(&mut self, _url: &str) -> bool {
+        #[cfg(windows)]
+        if self.accepts_initial_navigation() {
+            self.pending_initial_url = Some(_url.to_owned());
+            return true;
+        }
+        false
+    }
+
     #[cfg(windows)]
     pub(super) fn create_guest(
         &mut self,
         url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ()> {
+        self.start_windows_guest(Some(url), window, cx)
+    }
+
+    #[cfg(windows)]
+    fn start_windows_guest(
+        &mut self,
+        url: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ()> {
@@ -243,9 +308,9 @@ impl BrowserView {
         self.guest_navigation = Arc::new(AtomicU64::new(0));
         let epoch = self.generation;
         let native_navigation = self.guest_navigation.clone();
-        let url = url.to_owned();
         let tx = self.tx.clone();
         self.pending_guest = Some(epoch);
+        self.pending_initial_url = url.map(str::to_owned);
         // WebView2 creates its COM environment/controller by pumping the Win32
         // message loop. Doing this inside a GPUI event's mutable App borrow
         // re-enters timer/input handlers and can abort the process. Stay on the
@@ -306,12 +371,19 @@ impl BrowserView {
                     v.guest = Some(cx.new(|_| child));
                     v.context = context.take();
                     v.unavailable = false;
-                    v.loading = true;
+                    let requested = v.pending_initial_url.clone();
+                    v.loading = requested.is_some();
                     v.load_started = std::time::Instant::now();
-                    v.start_url_watch(w, cx);
+                    if requested.is_none() {
+                        // Warm-up completed without a page request. Leave the
+                        // guest blank, hidden, and idle until a deliberate Go.
+                        v.pending_guest = None;
+                    } else {
+                        v.start_url_watch(w, cx);
+                    }
                     v.sync_visibility(cx);
                     cx.notify();
-                    Some(handle)
+                    Some((handle, requested))
                 })
                 .ok()
                 .flatten();
@@ -320,7 +392,11 @@ impl BrowserView {
             drop(raw);
             drop(context);
             drop(parking);
-            let Some(handle) = handle else {
+            let Some((handle, requested)) = handle else {
+                return;
+            };
+            let Some(url) = requested else {
+                drop(handle);
                 return;
             };
             // Initial real navigation begins only after attachment; blank-page
@@ -329,6 +405,7 @@ impl BrowserView {
                 .update_in(cx, |v, w, _| {
                     v.pending_guest == Some(epoch)
                         && v.generation == epoch
+                        && v.pending_initial_url.as_deref() == Some(&url)
                         && v.has_guest()
                         && parent.matches(w)
                 })
@@ -343,6 +420,7 @@ impl BrowserView {
             let _ = view.update_in(cx, |v, _, cx| {
                 if v.pending_guest == Some(epoch) {
                     v.pending_guest = None;
+                    v.pending_initial_url = None;
                     if failed && v.generation == epoch && v.has_guest() {
                         v.loading = false;
                         v.navigation_failed = true;
@@ -362,6 +440,7 @@ impl BrowserView {
             return;
         }
         self.pending_guest = None;
+        self.pending_initial_url = None;
         if self.generation == epoch {
             self.loading = false;
             self.unavailable = !self.has_guest();
@@ -389,7 +468,7 @@ impl BrowserView {
         {
             return Err(Notice::PageChanged);
         }
-        if !self.site_session_available() || self.capturing_site {
+        if !self.site_session_selected() || self.capturing_site {
             return Err(Notice::CookieUnavailable);
         }
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -412,7 +491,7 @@ impl BrowserView {
                     .update_in(cx, |v, w, cx| {
                         v.site_consent.as_ref() == Some(&consent)
                             && v.matches_site_consent(&consent, &page)
-                            && v.site_session_available()
+                            && v.site_session_selected()
                             && v.displayed_target(w, cx).as_deref() == Some(&page)
                     })
                     .unwrap_or(false);
@@ -424,7 +503,7 @@ impl BrowserView {
                             && (!v.matches_site_consent(&consent, &page)
                                 || v.live_url(cx).as_deref() != Some(&page))
                         {
-                            v.reset_cookie_choices();
+                            v.cancel_site_consent();
                             v.status = Some(Notice::PageChanged);
                         }
                         cx.notify();
@@ -444,26 +523,22 @@ impl BrowserView {
                         return;
                     }
                     if !v.matches_site_consent(&consent, &page)
-                        || !v.site_session_available()
+                        || !v.site_session_selected()
                         || v.displayed_target(w, cx).as_deref() != Some(&page)
                     {
-                        v.reset_cookie_choices();
+                        v.cancel_site_consent();
                         v.status = Some(Notice::PageChanged);
                         cx.notify();
                         return;
                     }
-                    let grant = cookies
-                        .ok()
-                        .and_then(|cookies| v.cookie_authority.capture(&page, cookies).ok());
-                    if let Some(grant) = grant {
-                        v.reset_cookie_choices();
-                        cx.emit(super::BrowserEvent::Download {
+                    let grant = cookie_grant(&v.cookie_authority, &page, cookies);
+                    v.cancel_site_consent();
+                    match grant {
+                        Ok(embedded_cookies) => cx.emit(super::BrowserEvent::Download {
                             url: page,
-                            configured_cookies: false,
-                            embedded_cookies: Some(grant),
-                        });
-                    } else {
-                        v.status = Some(Notice::CookieUnavailable);
+                            embedded_cookies,
+                        }),
+                        Err(()) => v.status = Some(Notice::CookieUnavailable),
                     }
                     cx.notify();
                 });
@@ -630,7 +705,7 @@ impl BrowserView {
                 }
                 if loading {
                     self.invalidate_media();
-                    self.reset_cookie_choices();
+                    self.cancel_site_consent();
                 }
                 self.refresh_location(window, cx);
                 self.loading = loading;
@@ -682,6 +757,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_native_cookies_are_anonymous_but_errors_and_rejected_rows_are_not() {
+        let authority = crate::browser_session::SessionAuthority::new();
+        let page = "https://example.test/watch";
+        assert!(matches!(
+            cookie_grant(&authority, page, Ok(vec![])),
+            Ok(None)
+        ));
+        assert!(cookie_grant(&authority, page, Err(())).is_err());
+        let bad = wry::cookie::Cookie::build(("synthetic", "value"))
+            .domain("other.test")
+            .path("/")
+            .build();
+        assert!(cookie_grant(&authority, page, Ok(vec![bad])).is_err());
+        let valid = wry::cookie::Cookie::build(("synthetic", "value"))
+            .domain("example.test")
+            .path("/")
+            .secure(true)
+            .build();
+        assert!(
+            matches!(cookie_grant(&authority, page, Ok(vec![valid])), Ok(Some(grant)) if grant.valid(page))
+        );
+    }
+
+    #[test]
     fn history_probe_only_confirms_the_moved_ready_document_for_this_traversal() {
         let before = "https://example.test/a";
         let after = "https://example.test/b";
@@ -725,15 +824,26 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
             // test window. The actual Windows CI smoke constructs a real child.
             b.generation = 7;
             b.pending_guest = Some(7);
-            b.home = false;
-            b.loading = true;
-            b.current = Some("https://example.test/first".into());
+            b.home = true;
+            b.current = None;
+            b.loading = false;
+            assert!(
+                !b.creation_blocks_navigation(),
+                "blank warming guest accepts first URL"
+            );
+            b.navigate("https://example.test/first", window, cx);
+            assert_eq!(
+                b.pending_initial_url.as_deref(),
+                Some("https://example.test/first")
+            );
+            assert!(b.creation_blocks_navigation() && b.loading && !b.home);
             b.navigate("https://example.test/other", window, cx);
             assert_eq!(b.current.as_deref(), Some("https://example.test/first"));
             assert_eq!(b.pending_guest, Some(7));
             b.clear(window, cx);
             assert_eq!(b.generation, 8);
             assert_eq!(b.pending_guest, Some(7));
+            assert!(b.pending_initial_url.is_none());
             b.finish_windows_creation(7, cx);
             assert!(b.home && !b.unavailable && !b.loading);
             assert!(!b.creating_guest() && b.current.is_none());

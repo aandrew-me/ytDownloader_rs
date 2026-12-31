@@ -495,8 +495,8 @@
 	"detectedMedia": "偵測到的媒體",
 	"browserClear": "清除瀏覽資料",
 	"browserFindMedia": "開啟網站以尋找要下載的媒體。",
-	"browserPrivateSession": "瀏覽器使用私密工作階段，關閉應用程式時即會清除。如果選擇使用網站登入狀態下載頁面，此工作階段中相符的 Cookie 會暫時傳給 yt-dlp。部分 Cookie 可能無法取得，且 yt-dlp 會套用自身的 Cookie 規則。偏好設定中指定的 Cookie 仍是獨立選項。",
-	"browserClearPrivateConfirm": "結束私密瀏覽工作階段、登出所有網站，並撤銷下載使用此登入狀態的許可？偏好設定中的 Cookie 不會變更。",
+	"browserPrivateSession": "瀏覽器使用私密工作階段，關閉應用程式時即會清除。已載入的 HTTPS 頁面預設啟用網站登入狀態；取消勾選即可不使用這些 Cookie 進行下載。只有在您要求下載此頁面時，相符的 Cookie 才會暫時傳給 yt-dlp，一般瀏覽時不會傳送。部分 Cookie 可能無法取得，且 yt-dlp 會套用自身的 Cookie 規則。若此頁面沒有 Cookie，下載將繼續進行，不使用 Cookie。",
+	"browserClearPrivateConfirm": "結束私密瀏覽工作階段、登出所有網站並撤銷下載使用此登入狀態的許可？",
 	"browserScanning": "正在掃描頁面…",
 	"browserDirectHint": "播放影片後重新掃描。僅顯示此網站不含查詢參數或 URL 片段的音訊與影片檔案直接連結。不支援串流資訊清單。",
 	"browserScanAgain": "重新掃描",
@@ -512,10 +512,14 @@
 	"browserScanStale": "頁面已變更，請重新掃描。",
 	"browserPageChanged": "頁面已變更，請檢查網址後重試。",
 	"browserSubmitDraft": "按前往按鈕開啟網址，或按 Esc 還原目前的網址。",
-	"browserPrivateDownloadHint": "允許暫時將此網站私密工作階段中相符的 Cookie 分享給 yt-dlp，以便下載此頁面。",
+	"browserPrivateDownloadHint": "此選項在已載入的 HTTPS 頁面上預設啟用。取消勾選即可不使用此瀏覽器的 Cookie 進行下載。若此頁面沒有 Cookie，下載將繼續進行，不使用 Cookie。",
 	"browserUnavailableWindows": "內建瀏覽器需要最新的 Microsoft Edge WebView2 Runtime。請安裝或更新 WebView2 後重試。您仍可使用外部瀏覽器開啟網址，或將它傳送至下載頁面。",
 	"browserUseSiteSession": "使用此網站的登入狀態",
 	"browserPrivateMediaHint": "關閉偵測到的媒體，即可在下載此頁面時使用此網站的登入狀態。",
 	"browserPrivateUnavailableHint": "僅能在內建瀏覽器已載入的 HTTPS 頁面分享網站登入狀態。",
-	"browserCookieUnavailable": "無法取得可用於下載此網站內容的 Cookie。請確認已登入，或關閉網站登入狀態選項後重試。"
+	"browserCookieUnavailable": "無法取得可用於下載此網站內容的 Cookie。請確認已登入，或關閉網站登入狀態選項後重試。",
+	"browserPreparingCookies": "正在準備網站登入狀態…",
+	"browserGrantRequired": "內建瀏覽器的下載許可已過期或撤銷。請返回瀏覽器重新授權。",
+	"browserGrantPrepareFailed": "無法準備內建瀏覽器的工作階段以供下載。",
+	"browserGrantChapters": "內建瀏覽器的許可僅適用於一次下載。請選擇單個影片、音訊、字幕或時間範圍。"
 }

@@ -495,8 +495,8 @@
 	"detectedMedia": "Észlelt média",
 	"browserClear": "Böngészési adatok törlése",
 	"browserFindMedia": "Nyisson meg egy webhelyet a letölthető média kereséséhez.",
-	"browserPrivateSession": "A böngésző privát munkamenetet használ, amely az alkalmazás bezárásakor törlődik. Ha az oldal letöltéséhez a webhely bejelentkezését választja, a munkamenet megfelelő sütijei ideiglenesen átkerülnek az yt-dlp-hez. Előfordulhat, hogy egyes sütik nem érhetők el; az yt-dlp saját sütiszabályait alkalmazza. A beállításokban megadott sütik külön lehetőségként maradnak meg.",
-	"browserClearPrivateConfirm": "Befejezi a privát munkamenetet, kijelentkezik minden webhelyről, és visszavonja a letöltésekhez adott bejelentkezési engedélyeket? A beállítások sütijei nem változnak.",
+	"browserPrivateSession": "A böngésző privát munkamenetet használ, amely az alkalmazás bezárásakor törlődik. A betöltött HTTPS-oldalakon a webhely bejelentkezésének használata alapértelmezés szerint engedélyezett; törölje a jelölést a sütik nélküli letöltéshez. A megfelelő sütik csak az oldal letöltésekor kerülnek át ideiglenesen az yt-dlp-hez, nem pusztán böngészéskor. Egyes sütik nem feltétlenül érhetők el; az yt-dlp saját sütiszabályait alkalmazza. Ha az oldalhoz nincsenek sütik, a letöltés nélkülük folytatódik.",
+	"browserClearPrivateConfirm": "Befejezi a privát munkamenetet, kijelentkezik minden webhelyről, és visszavonja a letöltésekhez adott bejelentkezési engedélyeket?",
 	"browserScanning": "Az oldal vizsgálata…",
 	"browserDirectHint": "Indítson el egy videót, majd vizsgálja meg újra az oldalt. Csak az oldal hang- és videófájljainak közvetlen hivatkozásai jelennek meg lekérdezési paraméterek és URL-töredékek nélkül. A streamelési jegyzékfájlok nem támogatottak.",
 	"browserScanAgain": "Új keresés",
@@ -512,10 +512,14 @@
 	"browserScanStale": "Az oldal megváltozott. Vizsgálja meg újra.",
 	"browserPageChanged": "Az oldal megváltozott. Ellenőrizze a címet, és próbálja újra.",
 	"browserSubmitDraft": "A cím megnyitásához nyomja meg az ugrás gombot, az aktuális cím visszaállításához pedig az Escape billentyűt.",
-	"browserPrivateDownloadHint": "Engedélyezze a webhely privát munkamenetéhez tartozó megfelelő sütik ideiglenes átadását az yt-dlp-nek az oldal letöltéséhez.",
+	"browserPrivateDownloadHint": "Ez a lehetőség alapértelmezés szerint be van kapcsolva a betöltött HTTPS-oldalakon. Törölje a jelölést a böngésző sütijei nélküli letöltéshez. Ha az oldalhoz nincsenek sütik, a letöltés nélkülük folytatódik.",
 	"browserUnavailableWindows": "A beépített böngésző naprakész Microsoft Edge WebView2 Runtime-ot igényel. Telepítse vagy frissítse a WebView2-t, majd próbálja újra. A címet külső böngészőben is megnyithatja, vagy elküldheti a letöltésekhez.",
 	"browserUseSiteSession": "A webhely bejelentkezésének használata",
 	"browserPrivateMediaHint": "Zárja be az észlelt média listáját a webhely bejelentkezésének használatához az oldal letöltésekor.",
 	"browserPrivateUnavailableHint": "A bejelentkezés megosztása csak a beépített böngészőben betöltött HTTPS-oldalon érhető el.",
-	"browserCookieUnavailable": "Nem sikerült használható sütiket szerezni a webhelyről történő letöltéshez. Ellenőrizze, hogy bejelentkezett-e, vagy kapcsolja ki a webhely bejelentkezésének használatát, és próbálja újra."
+	"browserCookieUnavailable": "Nem sikerült használható sütiket szerezni a webhelyről történő letöltéshez. Ellenőrizze, hogy bejelentkezett-e, vagy kapcsolja ki a webhely bejelentkezésének használatát, és próbálja újra.",
+	"browserPreparingCookies": "Webhely-bejelentkezés előkészítése…",
+	"browserGrantRequired": "A beépített böngésző letöltési engedélye lejárt vagy visszavonták. Térjen vissza a böngészőbe az ismételt engedélyezéshez.",
+	"browserGrantPrepareFailed": "Nem sikerült előkészíteni a beépített böngésző munkamenetét a letöltéshez.",
+	"browserGrantChapters": "A beépített böngésző engedélye egy letöltésre szól. Válasszon egyetlen videót, hangot, feliratot vagy időtartományt."
 }

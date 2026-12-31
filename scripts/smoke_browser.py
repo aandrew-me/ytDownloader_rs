@@ -21,15 +21,25 @@ from pathlib import Path
 
 MARKER = (11, 250, 109)
 SESSION_COOKIE = "fixture_session=synthetic-test-value"
+SPA_SUFFIX = "?view=next#next"
+
+
+class FixtureServer(ThreadingHTTPServer):
+    def get_request(self):
+        connection, address = super().get_request()
+        # Even a connection that has not sent an HTTP request yet counts.
+        self.request_seen.set()
+        return connection, address
 
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/painted":
-            if self.server.tls and SESSION_COOKIE not in self.headers.get("Cookie", "").split("; "):
+            if self.server.session_cookies and SESSION_COOKIE not in self.headers.get("Cookie", "").split("; "):
                 # Native opt-out is meaningful only if the page actually holds a cookie.
                 self.send_error(403)
                 return
+            self.server.painted_at = time.monotonic()
             self.server.loaded.set()
             self.send_response(204)
             self.end_headers()
@@ -39,14 +49,14 @@ class Fixture(BaseHTTPRequestHandler):
                 if not self.server.release_slow.wait(15):
                     self.send_error(504)
                     return
-            script = (b"history.pushState({}, '', '/fixture#next');" if self.path == "/fixture" else b"")
+            script = (b"history.pushState({}, '', '/fixture?view=next#next');" if self.path == "/fixture" else b"")
             page = b"""<!doctype html><meta charset=utf-8><title>Browser smoke fixture</title>
                 <style>html,body{height:100%;margin:0;background:#0bfa6d}</style>
                 <script>addEventListener('load', () => {""" + script + b"""fetch('/painted')})</script>"""
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))
-            if self.server.tls:
+            if self.server.session_cookies:
                 self.send_header("Set-Cookie", SESSION_COOKIE + "; Path=/; Secure; HttpOnly")
                 self.send_header("Set-Cookie", "fixture_other=wrong-path; Path=/private; Secure; HttpOnly")
             self.end_headers()
@@ -76,10 +86,16 @@ def marker_visible():
     return sum(count for count, color in pixels.getcolors(3072) if color == MARKER) > 30
 
 
-def run(exe, url, fixture, tmp, fallback, use_site_session, windows_runtime):
+def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime):
     profile = Path(tmp, "config", "ytdownloader-rs")
     profile.mkdir(parents=True)
-    (profile / "ytdownloader.json").write_text(json.dumps({"autoUpdate": False}))
+    # A configured synthetic Preferences cookie must never flow through Browser.
+    (profile / "ytdownloader.json").write_text(json.dumps({
+        "autoUpdate": False,
+        "cookieSource": "netscape",
+        "netscapeCookies": "# Netscape HTTP Cookie File\nlocalhost\tFALSE\t/\tTRUE\t0\tfixture_preferences\tignored-test-value\n",
+    }))
+    expect_session_jar = fixture.session_cookies and not disable_site_session
     # Exercise the actual metadata worker without downloading online media. The
     # fixture records the argv it was called with and answers in yt-dlp's format.
     extractor = Path(tmp, "fixture-yt-dlp")
@@ -164,15 +180,24 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
 
         try:
             wait_for("app sidebar", lambda: command("find id:sidebar-label-Browser")["count"])
+            entered_browser = time.monotonic()
             command("click id:sidebar-label-Browser")
             wait_for("Browser landing page", lambda: command("find id:browser-welcome")["count"])
+            if windows_runtime:
+                print(f"TIMING: Windows Browser entry to visible welcome: {(time.monotonic() - entered_browser) * 1000:.0f} ms")
+            if fixture.request_seen.is_set():
+                raise RuntimeError("Loopback fixture was contacted before the user chose a URL")
             command("type " + url)
+            if fixture.request_seen.is_set():
+                raise RuntimeError("Loopback fixture was contacted before submitting the URL")
+            first_submit = time.monotonic()
             command("key enter")
             if windows_runtime:
                 if not fixture.loaded.wait(45):
                     raise RuntimeError(f"WebView2 did not execute the fixture (app exit: {app.poll()})")
+                print(f"TIMING: Windows first Enter to local fixture page loaded: {(fixture.painted_at - first_submit) * 1000:.0f} ms")
                 wait_for("Windows browser address updated after webview creation",
-                         lambda: address_is(url + "#next") and button_ready("browser-download"), timeout=10)
+                         lambda: address_is(url + SPA_SUFFIX) and button_ready("browser-download"), timeout=10)
                 # Re-enter the address input and navigate again with a live guest.
                 # This issues real key events while the input's cursor timer runs.
                 command("click role:textinput")
@@ -181,9 +206,11 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 command("type " + slow_url)
                 fixture.loaded.clear()
                 fixture.release_slow.set()
+                second_submit = time.monotonic()
                 command("key enter")
                 if not fixture.loaded.wait(45):
                     raise RuntimeError(f"WebView2 did not finish the second navigation (app exit: {app.poll()})")
+                print(f"TIMING: Windows second Enter to local fixture page loaded: {(fixture.painted_at - second_submit) * 1000:.0f} ms")
                 wait_for("Windows app remained interactive after native navigation",
                          lambda: address_is(slow_url) and button_ready("browser-download"), timeout=10)
                 command("wait 1000")
@@ -210,7 +237,7 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
 
                 # pushState doesn't deliver a new document-load callback. Both
                 # native history directions must promptly settle the toolbar.
-                pushed = url + "#next"
+                pushed = url + SPA_SUFFIX
                 wait_for("same-document address", lambda: address_is(pushed), timeout=5)
                 wait_for("Back available", lambda: button_ready("browser-back"), timeout=5)
                 command("click id:browser-back")
@@ -223,25 +250,33 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 wait_for("native page visible after history traversal", marker_visible, timeout=5)
                 print("PASS: pushState, Back/Forward update address without a 30s load timeout")
                 url = pushed
+            def site_session_checked(expected):
+                return any(element.get("checked") is expected and
+                           (not element.get("disabled"))
+                           for element in command("find id:browser-use-site-session")["elements"])
+
+            if command("find id:browser-use-configured")["count"]:
+                raise RuntimeError("Browser must not expose Preferences cookie forwarding")
             if fixture.tls:
-                consent = command("find id:browser-use-site-session")["elements"]
-                if len(consent) != 1 or consent[0].get("checked") is not False:
-                    raise RuntimeError("HTTPS private session sharing was not explicitly opt-in")
-                if use_site_session:
+                wait_for("eligible HTTPS site sign-in enabled by default",
+                         lambda: site_session_checked(True), timeout=5)
+                if disable_site_session:
                     command("click id:browser-use-site-session")
-                    def site_session_selected():
-                        return any(element.get("checked") is True
-                                   for element in command("find id:browser-use-site-session")["elements"])
-                    wait_for("explicit site session selection", site_session_selected, timeout=5)
+                    wait_for("site-session opt-out applied",
+                             lambda: site_session_checked(False), timeout=5)
             else:
                 wait_for("site-session transfer disabled on HTTP or unavailable guest",
                          lambda: button_disabled("browser-use-site-session"), timeout=5)
             command("click id:browser-download")
             wait_for("page handoff to Downloads", lambda: command("find id:home-media-panel")["count"])
             args = recorded.read_text().splitlines()
-            if args[-2:] != ["--", url]:
+            # Home intentionally strips fragments (not part of HTTP requests, and
+            # may contain auth tokens). The changed SPA query still proves the
+            # current URL rather than the previous entry went to the extractor.
+            worker_url = url.split("#", 1)[0]
+            if args[-2:] != ["--", worker_url]:
                 raise RuntimeError("Wrong page in the download handoff")
-            if use_site_session:
+            if expect_session_jar:
                 if ("--ignore-config" not in args or args.count("--cookies") != 1 or
                         any(arg.startswith("--cookies-from-browser") for arg in args)):
                     raise RuntimeError("Private session handoff did not use only its temporary jar")
@@ -255,8 +290,10 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                         lines[0][:4] != ["#HttpOnly_localhost", "FALSE", "/", "TRUE"] or
                         lines[0][-2:] != [expected_name, expected_value]):
                     raise RuntimeError("Private session jar did not contain exactly the expected scoped cookie")
-                if not (time.time() < int(lines[0][4]) <= time.time() + 15 * 60 + 1):
-                    raise RuntimeError("Private session cookie expiry was not bounded")
+                # Fixture Set-Cookie is a session cookie (no Expires/Max-Age).
+                # The grant's independent 15-minute lifetime is covered by Rust tests.
+                if int(lines[0][4]) != 0:
+                    raise RuntimeError("Session cookie expiry was not preserved")
                 if (not cookie_path.is_absolute() or not cookie_path.is_relative_to(Path(tmp)) or
                         not cookie_path.name.startswith("embedded-") or cookie_path.parent.name != "cookie-inputs"):
                     raise RuntimeError("Expected a temporary cookie input inside the isolated app profile")
@@ -264,11 +301,13 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                         Path(tmp, "fixture-cookie-dir-mode").read_text().strip() != "700"):
                     raise RuntimeError("Private session cookie input was not owner-only")
                 wait_for("temporary cookie jar removed after extractor exits", lambda: not cookie_path.exists(), timeout=10)
-                print("PASS: explicitly opted-in private session sent only matching HTTPS cookie; temporary file removed")
+                print("PASS: default-enabled private session sent only matching HTTPS cookie; temporary file removed")
             else:
                 if any(arg.startswith("--cookies") for arg in args) or recorded_cookie.exists():
                     raise RuntimeError("Unrequested cookies in the download handoff")
-                print("PASS: Downloads showed format preview for this page, no cookies requested")
+                if "--ignore-config" not in args:
+                    raise RuntimeError("Browser worker could inherit unrelated extractor configuration")
+                print("PASS: Downloads showed format preview with no cookies from other sources")
 
             if not fallback:
                 # A different document must not become downloadable merely
@@ -291,6 +330,9 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 wait_for("different-document navigation settled",
                          lambda: address_is(slow_url) and button_ready("browser-download"), timeout=5)
                 print("PASS: full navigation remains gated until new document loads")
+                if fixture.tls:
+                    wait_for("site-session preference preserved across navigation",
+                             lambda: site_session_checked(not disable_site_session), timeout=5)
         finally:
             fixture.release_slow.set()
             app.terminate()
@@ -312,26 +354,34 @@ if __name__ == "__main__":
                        help="native WebView2 navigation/crash check on Windows, no screenshots")
     parser.add_argument("--tls-cert", type=Path, help="trusted test localhost leaf certificate PEM")
     parser.add_argument("--tls-key", type=Path, help="test-only localhost private key PEM")
-    parser.add_argument("--use-site-session", action="store_true", help="explicitly transfer the synthetic private session")
+    parser.add_argument("--no-site-session", action="store_true",
+                        help="explicitly uncheck the default-enabled private session transfer")
+    parser.add_argument("--no-fixture-cookies", action="store_true",
+                        help="serve HTTPS without browser cookies, ensuring public pages still work")
     args = parser.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key are required together")
-    if args.windows_runtime and (os.name != "nt" or args.tls_cert or args.use_site_session):
+    if args.windows_runtime and (os.name != "nt" or args.tls_cert or args.no_site_session or args.no_fixture_cookies):
         parser.error("--windows-runtime requires Windows and the HTTP fixture")
-    if args.use_site_session and (args.fallback or not args.tls_cert):
-        parser.error("--use-site-session requires native HTTPS fixture")
-    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as tmp:
+    if args.fallback and args.tls_cert:
+        parser.error("The TLS fixture requires native rendering, not fallback mode")
+    if (args.no_site_session or args.no_fixture_cookies) and not args.tls_cert:
+        parser.error("Cookie test modes require native HTTPS fixture")
+    with FixtureServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as tmp:
         server.tls = args.tls_cert is not None
+        server.session_cookies = server.tls and not args.no_fixture_cookies
         if server.tls:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(args.tls_cert, args.tls_key)
             server.socket = context.wrap_socket(server.socket, server_side=True)
         server.loaded = threading.Event()
+        server.request_seen = threading.Event()
+        server.painted_at = None
         server.slow_started = threading.Event()
         server.release_slow = threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             base = "https://localhost" if server.tls else "http://127.0.0.1"
-            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.use_site_session, args.windows_runtime)
+            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.no_site_session, args.windows_runtime)
         finally:
             server.shutdown()
