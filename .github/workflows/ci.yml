@@ -87,7 +87,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
           /usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs
 
-      - name: Verify explicit private browser cookie handoff over trusted loopback TLS
+      - name: Verify default browser sign-in, opt-out and public pages over trusted loopback TLS
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -120,8 +120,9 @@ jobs:
           sudo update-ca-certificates
           openssl verify -verify_hostname localhost -CAfile /etc/ssl/certs/ca-certificates.crt "$tls_dir/server.crt"
           # Fresh separate app profile for each invocation, with no saved cookies.
-          for mode in anonymous private; do
+          for mode in private anonymous public; do
             args=(--tls-cert "$tls_dir/server.crt" --tls-key "$tls_dir/server.key")
-            if [[ "$mode" == private ]]; then args+=(--use-site-session); fi
+            if [[ "$mode" == anonymous ]]; then args+=(--no-site-session); fi
+            if [[ "$mode" == public ]]; then args+=(--no-fixture-cookies); fi
             xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py "${args[@]}" target/debug/ytdownloader-rs
           done

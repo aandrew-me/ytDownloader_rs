@@ -87,7 +87,7 @@ impl BrowserView {
                     .small()
                     .primary()
                     .label(self.t(cx, "browserGo", "Go"))
-                    .disabled(self.creating_guest())
+                    .disabled(self.creation_blocks_navigation())
                     .on_click(cx.listener(|b, _, w, cx| b.submit(w, cx))),
             )
             .child(
@@ -110,19 +110,19 @@ impl BrowserView {
             .child(div().text_sm().text_color(muted).child(self.t(cx,"browserFindMedia","Open a website to find media to download.")))
             .child(h_flex().flex_wrap().justify_center().gap_2().children(SITES.iter().enumerate().map(|(i,site)| {
                 let color=site.color.map(|c|gpui_kit::Hsla::from(gpui_kit::rgb(c))).unwrap_or(cx.theme().foreground);
-                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creating_guest())
+                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creation_blocks_navigation())
                     .icon(Icon::empty().path(site.icon).size(px(16.)).text_color(color))
                     .on_click(cx.listener(move |b,_,w,cx|b.navigate(site.url,w,cx)))
             })))
             .child(Button::new("browser-privacy").ghost().small().label(self.t(cx,"browserPrivacy","Privacy & cookies"))
                 .on_click(cx.listener(|b,_,_,cx|{b.privacy = !b.privacy; cx.notify();})))
             .when(self.privacy,|el|el.child(div().max_w(px(580.)).text_sm().text_color(muted)
-                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. If you choose to use a site's sign-in for a page download, matching cookies from this session are temporarily passed to yt-dlp. Some cookies may be unavailable, and yt-dlp applies its own cookie rules. Cookies configured in Preferences remain a separate option."))))
+                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. On loaded HTTPS pages, “Use this site's sign-in” starts enabled; uncheck it to download without these cookies. Matching cookies are temporarily passed to yt-dlp only when you request Download this page, never just while browsing. If no cookies exist for the page, the download continues without them. Some cookies may be unavailable, and yt-dlp applies its own cookie rules."))))
     }
     fn content(&self, cx: &Context<Self>) -> gpui_kit::AnyElement {
         if self.confirm_clear {
             return v_flex().size_full().items_center().justify_center().gap_3().p_4().text_center()
-                .child(self.t(cx,"browserClearPrivateConfirm","End the private browsing session, sign out of all sites, and revoke its download sign-ins? Cookies from Preferences will not be changed."))
+                .child(self.t(cx,"browserClearPrivateConfirm","End the private browsing session, sign out of all sites, and revoke its download sign-ins?"))
                 .child(h_flex().gap_2()
                     .child(Button::new("browser-cancel-clear").label(self.t(cx,"cancel","Cancel"))
                         .on_click(cx.listener(|b,_,_,cx|{b.confirm_clear=false;b.sync_visibility(cx);cx.notify();})))
@@ -275,7 +275,7 @@ impl Render for BrowserView {
                             .disabled(self.current.is_none())
                             .on_click(cx.listener(|b, _, _, cx| {
                                 b.confirm_clear = true;
-                                b.reset_cookie_choices();
+                                b.cancel_site_consent();
                                 b.invalidate_media();
                                 b.sync_visibility(cx);
                                 cx.notify();
@@ -286,20 +286,9 @@ impl Render for BrowserView {
                             Checkbox::new("browser-use-site-session")
                                 .small()
                                 .label(self.t(cx, "browserUseSiteSession", "Use this site's sign-in"))
-                                .checked(self.site_consent.is_some())
+                                .checked(self.site_session_selected())
                                 .disabled(!self.site_session_available() || self.capturing_site)
                                 .on_click(cx.listener(|b, yes: &bool, w, cx| b.choose_site_session(*yes, w, cx))),
-                        ).child(
-                            Checkbox::new("browser-use-configured")
-                                .small()
-                                .label(self.t(
-                                    cx,
-                                    "browserUseConfigured",
-                                    "Use cookies from Preferences",
-                                ))
-                                .checked(self.configured_cookies)
-                                .disabled(self.loading || self.navigation_failed || self.confirm_clear || self.capturing_site)
-                                .on_click(cx.listener(|b, yes: &bool, w, cx| b.choose_configured_cookies(*yes, w, cx))),
                         )
                     })
                     .child(div().flex_1())
@@ -343,7 +332,7 @@ impl Render for BrowserView {
                         } else if !self.site_session_available() {
                             self.t(cx, "browserPrivateUnavailableHint", "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.")
                         } else {
-                            self.t(cx, "browserPrivateDownloadHint", "Opt in to temporarily share matching cookies from this site's private session with yt-dlp for this page download.")
+                            self.t(cx, "browserPrivateDownloadHint", "This option starts on for loaded HTTPS pages. Uncheck it to download without cookies from this browser. If no cookies exist for the page, the download continues without them.")
                         }),
                 )
             })

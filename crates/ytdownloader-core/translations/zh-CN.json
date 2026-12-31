@@ -495,8 +495,8 @@
 	"detectedMedia": "检测到的媒体",
 	"browserClear": "清除浏览数据",
 	"browserFindMedia": "打开网站以查找要下载的媒体。",
-	"browserPrivateSession": "浏览器使用隐私会话，关闭应用时会清除该会话。如果选择使用网站登录状态下载页面，此会话中匹配的 Cookie 会暂时传递给 yt-dlp。部分 Cookie 可能无法获取，且 yt-dlp 会应用自己的 Cookie 规则。偏好设置中指定的 Cookie 仍是独立选项。",
-	"browserClearPrivateConfirm": "结束隐私浏览会话、退出所有网站并撤销下载使用此登录状态的许可？偏好设置中的 Cookie 不会更改。",
+	"browserPrivateSession": "浏览器使用隐私会话，关闭应用时会清除该会话。已加载的 HTTPS 页面默认启用使用网站登录状态；取消勾选即可不使用这些 Cookie 进行下载。仅在您请求下载此页面时，匹配的 Cookie 才会暂时传递给 yt-dlp，普通浏览时不会传递。部分 Cookie 可能无法获取，且 yt-dlp 会应用自己的 Cookie 规则。如果此页面没有 Cookie，下载将继续进行，不使用 Cookie。",
+	"browserClearPrivateConfirm": "结束隐私浏览会话、退出所有网站并撤销下载使用此登录状态的许可？",
 	"browserScanning": "正在扫描页面…",
 	"browserDirectHint": "播放视频后重新扫描。仅显示本站不含查询参数或 URL 片段的音频和视频文件直链。不支持流媒体清单。",
 	"browserScanAgain": "重新扫描",
@@ -512,10 +512,14 @@
 	"browserScanStale": "页面已更改，请重新扫描。",
 	"browserPageChanged": "页面已更改，请检查地址后重试。",
 	"browserSubmitDraft": "按前往按钮打开地址，或按 Esc 恢复当前地址。",
-	"browserPrivateDownloadHint": "允许将此网站隐私会话中匹配的 Cookie 暂时共享给 yt-dlp，用于下载当前页面。",
+	"browserPrivateDownloadHint": "此选项在已加载的 HTTPS 页面上默认启用。取消勾选即可不使用此浏览器的 Cookie 进行下载。如果此页面没有 Cookie，下载将继续进行，不使用 Cookie。",
 	"browserUnavailableWindows": "内置浏览器需要最新的 Microsoft Edge WebView2 Runtime。请安装或更新 WebView2 后重试。您仍可在外部浏览器打开地址或将其发送至下载页面。",
 	"browserUseSiteSession": "使用此网站的登录状态",
 	"browserPrivateMediaHint": "关闭检测到的媒体，即可在下载此页面时使用此网站的登录状态。",
 	"browserPrivateUnavailableHint": "仅在内置浏览器已加载的 HTTPS 页面上才能共享网站登录状态。",
-	"browserCookieUnavailable": "无法获取可用于从此网站下载的 Cookie。请确认已登录，或关闭网站登录状态选项后重试。"
+	"browserCookieUnavailable": "无法获取可用于从此网站下载的 Cookie。请确认已登录，或关闭网站登录状态选项后重试。",
+	"browserPreparingCookies": "正在准备网站登录状态…",
+	"browserGrantRequired": "内置浏览器的下载许可已过期或撤销。请返回浏览器重新授权。",
+	"browserGrantPrepareFailed": "无法为下载准备内置浏览器的会话。",
+	"browserGrantChapters": "内置浏览器的许可仅适用于一次下载。请选择单个视频、音频、字幕或时间范围。"
 }

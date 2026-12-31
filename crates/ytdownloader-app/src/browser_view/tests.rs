@@ -75,6 +75,8 @@ fn private_browser_starts_without_a_guest_and_rejects_nonweb_addresses(
         );
         window.render_frame(cx);
         assert!(window.try_find("browser-open-system").is_some());
+        assert!(window.try_find("browser-use-configured").is_none());
+        assert!(window.try_find("browser-use-site-session").is_some());
         window.click("browser-clear", cx);
         window.render_frame(cx);
         assert!(view.read(cx).confirm_clear);
@@ -160,7 +162,7 @@ fn a_redirect_rejects_the_handoff_and_preserves_a_blurred_address_draft(
             b.unavailable = true;
             b.current = Some(original.into());
             b.address.update(cx, |a, cx| a.set_value(draft, window, cx));
-            b.configured_cookies = true;
+            b.site_consent = Some(b.site_consent_for(original.into()));
             b.media_open = true;
             b.media.push(MediaCandidate {
                 url: "https://example.test/a.mp4".into(),
@@ -176,7 +178,11 @@ fn a_redirect_rejects_the_handoff_and_preserves_a_blurred_address_draft(
             assert_eq!(b.current.as_deref(), Some(redirected));
             assert_eq!(b.address.read(cx).value().as_str(), draft);
             assert_eq!(b.status, Some(Notice::PageChanged));
-            assert!(!b.configured_cookies && !b.media_open && b.media.is_empty());
+            assert!(b.site_consent.is_none() && !b.media_open && b.media.is_empty());
+            assert!(
+                b.share_site_sign_in,
+                "default preference survives a redirect; only an active request is cancelled"
+            );
             assert_ne!(b.scan_generation, scan);
             assert!(
                 b.validate_displayed_target(redirected.into(), window, cx)
@@ -224,51 +230,55 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
         cx.subscribe(&view, move |_, event: &BrowserEvent, _| {
             let BrowserEvent::Download {
                 url,
-                configured_cookies,
                 embedded_cookies,
             } = event;
-            observed.borrow_mut().push((
-                url.clone(),
-                *configured_cookies,
-                embedded_cookies.is_some(),
-            ));
+            observed
+                .borrow_mut()
+                .push((url.clone(), embedded_cookies.is_some()));
         })
     });
     let page = "https://example.test/watch";
     cx.update_window(window.into(), |_, window, cx| {
         view.update(cx, |b, cx| {
-            assert!(b.site_consent.is_none() && !b.configured_cookies);
+            assert!(b.site_consent.is_none() && b.share_site_sign_in);
             b.home = false;
             b.unavailable = true;
             b.current = Some(page.into());
             b.address.update(cx, |a, cx| a.set_value(page, window, cx));
-            assert!(!b.site_session_available());
+            assert!(
+                !b.site_session_selected(),
+                "no native guest cannot offer sign-in"
+            );
             b.choose_site_session(true, window, cx);
-            assert!(b.site_consent.is_none());
-            // Deliberately simulate a previously selected private option whose
-            // guest is unavailable. Even a conflicting Preferences flag must
-            // not cause a different account to be used on collection failure.
-            b.site_consent = Some(b.site_consent_for(page.into()));
-            b.configured_cookies = true;
+            assert!(
+                b.site_consent.is_none(),
+                "choosing preference does not read or authorize cookies"
+            );
+            // An explicitly authenticated request whose guest is unavailable
+            // must fail at the native query boundary rather than try another profile.
+            let consent = b.site_consent_for(page.into());
+            assert_eq!(
+                b.begin_site_session_download(consent, page.into(), window, cx),
+                Err(Notice::CookieUnavailable)
+            );
+            // Normal download with a visibly unavailable option is anonymous.
             b.download(None, window, cx);
-            assert_eq!(b.status, Some(Notice::CookieUnavailable));
-            assert!(b.site_consent.is_some());
-            b.choose_site_session(false, window, cx);
-            b.choose_configured_cookies(false, window, cx);
+            assert!(b.site_consent.is_none() && b.share_site_sign_in);
 
-            // The exact committed URL and native guest navigation epoch are
-            // both part of consent, even for an identical-URL reload.
+            // Actual authorization snapshots are bound to exact committed URL
+            // and guest epoch, even for an identical-URL reload.
             let consent = b.site_consent_for(page.into());
             assert!(b.matches_site_consent(&consent, page));
             assert!(!b.matches_site_consent(&consent, "https://example.test/other"));
-            b.site_consent = Some(consent);
             b.guest_navigation.fetch_add(1, Ordering::AcqRel);
-            b.download(None, window, cx);
-            assert_eq!(b.status, Some(Notice::PageChanged));
-            assert!(b.site_consent.is_none() && !b.configured_cookies);
+            assert_eq!(
+                b.begin_site_session_download(consent, page.into(), window, cx),
+                Err(Notice::PageChanged)
+            );
+            assert!(b.site_consent.is_none());
 
-            // Existing ordinary direct-file choices cannot use stale page
-            // consent even if a future UI change accidentally leaves it set.
+            // Direct media always uses anonymous handoff, even with site sign-in
+            // enabled by default, and cannot accidentally reuse a page grant.
             b.site_consent = Some(b.site_consent_for(page.into()));
             b.media_open = true;
             b.media.push(MediaCandidate {
@@ -276,40 +286,39 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
                 label: "MP3".into(),
             });
             b.download(Some(0), window, cx);
-            assert_eq!(b.status, Some(Notice::PageChanged));
-            assert!(b.site_consent.is_none());
+            assert!(b.site_consent.is_none() && b.share_site_sign_in);
             b.invalidate_media();
 
-            // Leaving, showing an overlay, or reconciling a redirected page
-            // always clears permission. Preferences is a separate choice.
+            // An explicit opt-out survives a reload/navigation/overlay/leave.
+            b.choose_site_session(false, window, cx);
+            assert!(!b.share_site_sign_in);
             b.site_consent = Some(b.site_consent_for(page.into()));
             b.leave(cx);
-            assert!(b.site_consent.is_none());
+            assert!(b.site_consent.is_none() && !b.share_site_sign_in);
             b.enter(window, cx);
             b.site_consent = Some(b.site_consent_for(page.into()));
             b.set_blocked(true, cx);
-            assert!(b.site_consent.is_none());
+            assert!(b.site_consent.is_none() && !b.share_site_sign_in);
             b.set_blocked(false, cx);
             b.site_consent = Some(b.site_consent_for(page.into()));
             let redirected = "https://example.test/moved";
             assert!(b.reconcile_location(redirected.into(), window, cx));
-            assert!(b.site_consent.is_none());
-            b.site_consent = Some(b.site_consent_for(redirected.into()));
-            b.choose_configured_cookies(true, window, cx);
-            assert!(b.configured_cookies && b.site_consent.is_none());
+            assert!(b.site_consent.is_none() && !b.share_site_sign_in);
             b.download(None, window, cx);
-            assert!(!b.configured_cookies && b.site_consent.is_none());
-            b.download(None, window, cx);
+            assert!(b.site_consent.is_none() && !b.share_site_sign_in);
+            b.show_home(window, cx);
+            assert!(!b.share_site_sign_in);
         });
     })
     .unwrap();
-    // Only the two intentionally selected unauthenticated/Preferences
-    // handoffs were emitted; all failed embedded attempts produced no event.
+    // All three valid no-guest/direct/opt-out handoffs are anonymous, with
+    // no Preferences profile path. Failed embedded attempts emit nothing.
     assert_eq!(
         events.borrow().as_slice(),
         &[
-            ("https://example.test/moved".into(), true, false),
-            ("https://example.test/moved".into(), false, false),
+            ("https://example.test/watch".into(), false),
+            ("https://example.test/audio.mp3".into(), false),
+            ("https://example.test/moved".into(), false),
         ]
     );
 }
@@ -346,8 +355,9 @@ fn clearing_browser_data_revokes_only_that_sessions_synthetic_grants(
             let other = separate.capture(page, cookies()).unwrap();
             let grant = b.cookie_authority.capture(page, cookies()).unwrap();
             b.site_consent = Some(b.site_consent_for(page.into()));
+            b.share_site_sign_in = false;
             b.clear(window, cx);
-            assert!(b.home && b.site_consent.is_none());
+            assert!(b.home && b.site_consent.is_none() && !b.share_site_sign_in);
             assert!(!grant.valid(page));
             assert!(other.valid(page));
             let fresh = b.cookie_authority.capture(page, cookies()).unwrap();

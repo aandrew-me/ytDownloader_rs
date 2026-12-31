@@ -495,8 +495,8 @@
 	"detectedMedia": "Nội dung đã phát hiện",
 	"browserClear": "Xóa dữ liệu duyệt web",
 	"browserFindMedia": "Mở một trang web để tìm nội dung đa phương tiện cần tải xuống.",
-	"browserPrivateSession": "Trình duyệt sử dụng phiên riêng tư được xóa khi đóng ứng dụng. Nếu chọn dùng đăng nhập của trang web để tải trang xuống, cookie phù hợp của phiên này sẽ được chuyển tạm thời cho yt-dlp. Một số cookie có thể không khả dụng và yt-dlp áp dụng quy tắc cookie riêng. Cookie đã chọn trong tùy chọn vẫn là lựa chọn riêng biệt.",
-	"browserClearPrivateConfirm": "Kết thúc phiên riêng tư, đăng xuất khỏi tất cả trang web và thu hồi quyền sử dụng đăng nhập để tải xuống? Cookie trong tùy chọn sẽ không thay đổi.",
+	"browserPrivateSession": "Trình duyệt sử dụng phiên riêng tư được xóa khi đóng ứng dụng. Trên trang HTTPS đã tải, việc sử dụng đăng nhập của trang web được bật mặc định; bỏ chọn để tải xuống mà không dùng các cookie này. Cookie phù hợp chỉ được chuyển tạm thời cho yt-dlp khi bạn yêu cầu tải trang xuống, không phải khi duyệt web thông thường. Một số cookie có thể không khả dụng và yt-dlp áp dụng quy tắc riêng. Nếu không có cookie cho trang này, quá trình tải xuống sẽ tiếp tục mà không dùng cookie.",
+	"browserClearPrivateConfirm": "Kết thúc phiên riêng tư, đăng xuất khỏi tất cả trang web và thu hồi quyền sử dụng đăng nhập để tải xuống?",
 	"browserScanning": "Đang quét trang…",
 	"browserDirectHint": "Phát video rồi quét lại. Chỉ hiển thị liên kết trực tiếp đến tệp âm thanh và video của trang web này không có tham số truy vấn hoặc đoạn định danh URL. Không hỗ trợ tệp manifest phát trực tuyến.",
 	"browserScanAgain": "Quét lại",
@@ -512,10 +512,14 @@
 	"browserScanStale": "Trang đã thay đổi. Hãy quét lại.",
 	"browserPageChanged": "Trang đã thay đổi. Kiểm tra địa chỉ và thử lại.",
 	"browserSubmitDraft": "Nhấn nút Đi để mở địa chỉ hoặc phím Escape để khôi phục địa chỉ hiện tại.",
-	"browserPrivateDownloadHint": "Cho phép chia sẻ tạm thời cookie phù hợp từ phiên riêng tư của trang web này với yt-dlp để tải trang này xuống.",
+	"browserPrivateDownloadHint": "Tùy chọn này được bật mặc định trên trang HTTPS đã tải. Bỏ chọn để tải xuống mà không dùng cookie của trình duyệt này. Nếu không có cookie cho trang này, quá trình tải xuống sẽ tiếp tục mà không dùng cookie.",
 	"browserUnavailableWindows": "Trình duyệt tích hợp cần phiên bản mới của Microsoft Edge WebView2 Runtime. Cài đặt hoặc cập nhật WebView2 rồi thử lại. Bạn vẫn có thể mở địa chỉ bằng trình duyệt ngoài hoặc gửi đến mục tải xuống.",
 	"browserUseSiteSession": "Dùng đăng nhập của trang web này",
 	"browserPrivateMediaHint": "Đóng danh sách nội dung đã phát hiện để dùng đăng nhập của trang web khi tải trang này xuống.",
 	"browserPrivateUnavailableHint": "Chỉ có thể chia sẻ đăng nhập trên trang HTTPS đã tải trong trình duyệt tích hợp.",
-	"browserCookieUnavailable": "Không thể lấy cookie sử dụng được để tải xuống từ trang web này. Hãy kiểm tra xem bạn đã đăng nhập chưa hoặc tắt sử dụng đăng nhập rồi thử lại."
+	"browserCookieUnavailable": "Không thể lấy cookie sử dụng được để tải xuống từ trang web này. Hãy kiểm tra xem bạn đã đăng nhập chưa hoặc tắt sử dụng đăng nhập rồi thử lại.",
+	"browserPreparingCookies": "Đang chuẩn bị đăng nhập trang web…",
+	"browserGrantRequired": "Quyền tải xuống của trình duyệt tích hợp đã hết hạn hoặc bị thu hồi. Quay lại trình duyệt để cấp quyền lại.",
+	"browserGrantPrepareFailed": "Không thể chuẩn bị phiên trình duyệt tích hợp để tải xuống.",
+	"browserGrantChapters": "Quyền của trình duyệt tích hợp chỉ dành cho một lượt tải xuống. Chọn một video, âm thanh, phụ đề hoặc khoảng thời gian."
 }

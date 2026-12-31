@@ -495,8 +495,8 @@
 	"detectedMedia": "Havaittu media",
 	"browserClear": "Poista selaustiedot",
 	"browserFindMedia": "Avaa verkkosivusto löytääksesi ladattavaa mediaa.",
-	"browserPrivateSession": "Selain käyttää yksityistä istuntoa, joka poistetaan sovelluksen sulkeutuessa. Jos valitset sivuston kirjautumisen käytön sivun lataamiseen, istunnon sopivat evästeet välitetään tilapäisesti yt-dlp:lle. Jotkin evästeet eivät välttämättä ole saatavilla, ja yt-dlp soveltaa omia evästesääntöjään. Asetuksissa valitut evästeet ovat erillinen vaihtoehto.",
-	"browserClearPrivateConfirm": "Lopetetaanko yksityinen selausistunto, kirjaudutaanko ulos kaikilta sivustoilta ja peruutetaanko latausten kirjautumisluvat? Asetusten evästeet eivät muutu.",
+	"browserPrivateSession": "Selain käyttää yksityistä istuntoa, joka poistetaan sovelluksen sulkeutuessa. Ladatuilla HTTPS-sivuilla sivuston kirjautumisen käyttö on oletusarvoisesti käytössä; poista valinta ladataksesi ilman näitä evästeitä. Sopivat evästeet välitetään tilapäisesti yt-dlp:lle vain, kun pyydät sivun lataamista, ei tavallisen selailun aikana. Jotkin evästeet eivät välttämättä ole saatavilla, ja yt-dlp soveltaa omia evästesääntöjään. Jos sivulla ei ole evästeitä, lataus jatkuu ilman niitä.",
+	"browserClearPrivateConfirm": "Lopetetaanko yksityinen selausistunto, kirjaudutaanko ulos kaikilta sivustoilta ja peruutetaanko latausten kirjautumisluvat?",
 	"browserScanning": "Tutkitaan sivua…",
 	"browserDirectHint": "Toista video ja tutki sivu uudelleen. Vain tämän sivuston suorat ääni- ja videotiedostolinkit ilman kyselyparametreja tai URL:n fragmentteja näytetään. Suoratoistomanifesteja ei tueta.",
 	"browserScanAgain": "Tutki uudelleen",
@@ -512,10 +512,14 @@
 	"browserScanStale": "Sivu muuttui. Tutki se uudelleen.",
 	"browserPageChanged": "Sivu muuttui. Tarkista osoite ja yritä uudelleen.",
 	"browserSubmitDraft": "Avaa osoite siirtymispainikkeella tai palauta nykyinen osoite Escape-näppäimellä.",
-	"browserPrivateDownloadHint": "Salli tämän sivuston yksityisen istunnon sopivien evästeiden väliaikainen jakaminen yt-dlp:lle tämän sivun lataamista varten.",
+	"browserPrivateDownloadHint": "Tämä vaihtoehto on oletusarvoisesti käytössä ladatuilla HTTPS-sivuilla. Poista valinta ladataksesi ilman tämän selaimen evästeitä. Jos sivulla ei ole evästeitä, lataus jatkuu ilman niitä.",
 	"browserUnavailableWindows": "Sisäinen selain vaatii ajantasaisen Microsoft Edge WebView2 Runtime -ympäristön. Asenna tai päivitä WebView2 ja yritä uudelleen. Voit avata osoitteen ulkoisessa selaimessa tai lähettää sen latauksiin.",
 	"browserUseSiteSession": "Käytä tämän sivuston kirjautumista",
 	"browserPrivateMediaHint": "Sulje Havaittu media, jos haluat käyttää tämän sivuston kirjautumista sivun lataamiseen.",
 	"browserPrivateUnavailableHint": "Kirjautumisen jakaminen on mahdollista vain sisäisessä selaimessa ladatulla HTTPS-sivulla.",
-	"browserCookieUnavailable": "Tämän sivuston lataamiseen ei saatu käyttökelpoisia evästeitä. Tarkista, että olet kirjautunut sisään, tai poista sivuston kirjautumisen käyttö ja yritä uudelleen."
+	"browserCookieUnavailable": "Tämän sivuston lataamiseen ei saatu käyttökelpoisia evästeitä. Tarkista, että olet kirjautunut sisään, tai poista sivuston kirjautumisen käyttö ja yritä uudelleen.",
+	"browserPreparingCookies": "Valmistellaan sivuston kirjautumista…",
+	"browserGrantRequired": "Sisäisen selaimen latauslupa on vanhentunut tai peruttu. Palaa selaimeen ja myönnä lupa uudelleen.",
+	"browserGrantPrepareFailed": "Sisäisen selaimen istuntoa ei voitu valmistella latausta varten.",
+	"browserGrantChapters": "Sisäisen selaimen lupa koskee yhtä latausta. Valitse yksittäinen video, ääni, tekstitys tai aikaväli."
 }

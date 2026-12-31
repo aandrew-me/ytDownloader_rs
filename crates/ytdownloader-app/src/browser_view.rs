@@ -157,15 +157,14 @@ impl Notice {
 pub(crate) enum BrowserEvent {
     Download {
         url: String,
-        configured_cookies: bool,
         embedded_cookies: Option<EmbeddedCookieGrant>,
     },
 }
 
 impl EventEmitter<BrowserEvent> for BrowserView {}
 
-/// The checkbox is only a consent record, never a cookie cache. Native cookies
-/// are read when Download this page is clicked, after checking the actual URL.
+/// One explicit Download this page request, not the checkbox preference.
+/// No page visit or checkbox change queries the native cookie manager.
 #[derive(Clone, PartialEq, Eq)]
 struct SiteConsent {
     page: String,
@@ -200,7 +199,9 @@ pub(crate) struct BrowserView {
     confirm_clear: bool,
     media_open: bool,
     scanning: bool,
-    configured_cookies: bool,
+    // Default-on for eligible embedded HTTPS pages. An explicit opt-out is
+    // remembered for this browser session across reloads and navigation.
+    share_site_sign_in: bool,
     site_consent: Option<SiteConsent>,
     capturing_site: bool,
     cookie_authority: SessionAuthority,
@@ -213,7 +214,7 @@ pub(crate) struct BrowserView {
     scan_generation: u64,
     _input: Subscription,
     // URL changes via pushState/replaceState have no page-load event. Poll only while a
-    // real page is visible; no polling or web engine exists on start or the empty page.
+    // real page is visible; no polling or engine exists before Browser is opened.
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     url_watch: Option<gpui_kit::Task<()>>,
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -224,6 +225,9 @@ pub(crate) struct BrowserView {
     context: Option<wry::WebContext>,
     #[cfg(windows)]
     pending_guest: Option<u64>,
+    // While the hidden Windows child warms, remember the first requested URL.
+    #[cfg(windows)]
+    pending_initial_url: Option<String>,
 }
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -287,7 +291,7 @@ impl BrowserView {
             confirm_clear: false,
             media_open: false,
             scanning: false,
-            configured_cookies: false,
+            share_site_sign_in: true,
             site_consent: None,
             capturing_site: false,
             cookie_authority: SessionAuthority::new(),
@@ -307,6 +311,8 @@ impl BrowserView {
             context: None,
             #[cfg(windows)]
             pending_guest: None,
+            #[cfg(windows)]
+            pending_initial_url: None,
         }
     }
 
@@ -317,8 +323,7 @@ impl BrowserView {
             .t_or(key, fallback)
             .to_owned()
     }
-    fn reset_cookie_choices(&mut self) {
-        self.configured_cookies = false;
+    fn cancel_site_consent(&mut self) {
         self.site_consent = None;
     }
 
@@ -336,7 +341,7 @@ impl BrowserView {
                 .current
                 .as_deref()
                 .and_then(web_url)
-                .is_some_and(|url| url.scheme() == "https")
+                .is_some_and(|url| url.scheme() == "https" && url.domain().is_some())
     }
 
     fn site_consent_for(&self, page: String) -> SiteConsent {
@@ -353,36 +358,19 @@ impl BrowserView {
             && consent.native_navigation == self.guest_navigation.load(Ordering::Acquire)
     }
 
-    fn choose_site_session(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.capturing_site {
-            return;
-        }
-        if !yes {
-            self.site_consent = None;
-            if self.status == Some(Notice::CookieUnavailable) {
-                self.status = None;
-            }
-        } else if self.site_session_available()
-            && let Some(page) = self.displayed_target(window, cx)
-        {
-            self.configured_cookies = false;
-            self.site_consent = Some(self.site_consent_for(page));
-            self.status = None;
-        }
-        cx.notify();
+    fn site_session_selected(&self) -> bool {
+        self.share_site_sign_in && self.site_session_available()
     }
 
-    fn choose_configured_cookies(
-        &mut self,
-        yes: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !yes {
-            self.configured_cookies = false;
-        } else if self.displayed_target(window, cx).is_some() {
-            self.site_consent = None;
-            self.configured_cookies = true;
+    fn choose_site_session(&mut self, yes: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing_site || (yes && !self.site_session_available()) {
+            return;
+        }
+        // Turning it off is always a safe action. The preference authorizes
+        // nothing on its own: a later explicit page download gets a fresh grant.
+        self.share_site_sign_in = yes;
+        self.cancel_site_consent();
+        if self.status == Some(Notice::CookieUnavailable) {
             self.status = None;
         }
         cx.notify();
@@ -396,6 +384,10 @@ impl BrowserView {
     }
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
+        // Windows only: begin the private WebView2 cold start when Browser is
+        // opened, without navigating or reading cookies, so the first selected
+        // site can use the engine as soon as the user requests it.
+        self.prewarm_guest(window, cx);
         self.start_url_watch(window, cx);
         self.address.focus_handle(cx).focus(window, cx);
         self.sync_visibility(cx);
@@ -405,7 +397,7 @@ impl BrowserView {
         self.active = false;
         self.stop_url_watch();
         self.confirm_clear = false;
-        self.reset_cookie_choices();
+        self.cancel_site_consent();
         self.invalidate_media();
         self.sync_visibility(cx);
         cx.notify();
@@ -414,7 +406,7 @@ impl BrowserView {
         if self.blocked != blocked {
             self.blocked = blocked;
             if blocked {
-                self.reset_cookie_choices();
+                self.cancel_site_consent();
             }
             self.sync_visibility(cx);
             cx.notify();
@@ -447,7 +439,7 @@ impl BrowserView {
     }
 
     fn navigate(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating_guest() {
+        if self.creation_blocks_navigation() {
             return;
         }
         let Some(url) = web_url(value) else {
@@ -459,10 +451,14 @@ impl BrowserView {
             .filter(|previous| previous != url.as_str());
         self.invalidate_media();
         self.confirm_clear = false;
-        self.reset_cookie_choices();
+        self.cancel_site_consent();
         self.status = None;
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        let result = if let Some(view) = &self.guest {
+        let result = if self.queue_initial_navigation(url.as_str()) {
+            // A blank native Windows child is already warming up. Do not lose
+            // the first actual page request or create another engine.
+            Ok(())
+        } else if let Some(view) = &self.guest {
             view.read(cx).raw().load_url(url.as_str()).map_err(|_| ())
         } else {
             self.create_guest(url.as_str(), window, cx)
@@ -496,7 +492,7 @@ impl BrowserView {
         self.invalidate_media();
         self.confirm_clear = false;
         self.status = None;
-        self.reset_cookie_choices();
+        self.cancel_site_consent();
         self.address.update(cx, |s, cx| s.set_value("", window, cx));
         self.sync_visibility(cx);
         cx.notify();
@@ -541,7 +537,7 @@ impl BrowserView {
             }
         }
         self.invalidate_media();
-        self.reset_cookie_choices();
+        self.cancel_site_consent();
         self.sync_visibility(cx);
         cx.notify();
     }
@@ -555,7 +551,7 @@ impl BrowserView {
         if let Some(view) = &self.guest {
             let result = view.read(cx).raw().reload();
             self.invalidate_media();
-            self.reset_cookie_choices();
+            self.cancel_site_consent();
             self.loading = result.is_ok();
             self.navigation_failed = result.is_err();
             self.load_started = std::time::Instant::now();
@@ -602,7 +598,7 @@ impl BrowserView {
             None => draft.is_empty(),
         };
         self.current = Some(url.clone());
-        self.reset_cookie_choices();
+        self.cancel_site_consent();
         self.invalidate_media();
         if !self.home && displayed_prior {
             self.address
@@ -658,6 +654,7 @@ impl BrowserView {
         #[cfg(windows)]
         {
             self.context = None;
+            self.pending_initial_url = None;
         }
         self.current = None;
         self.departing = None;
@@ -725,19 +722,14 @@ impl BrowserView {
         } else {
             page.clone()
         };
-        if let Some(consent) = self.site_consent.clone() {
-            // Never silently downgrade an explicitly authenticated request to an
-            // anonymous one or to another cookie profile. Detected direct files
-            // do not offer private-session sharing in this version.
-            if media.is_some() || !self.matches_site_consent(&consent, &page) {
-                self.reset_cookie_choices();
-                self.status = Some(Notice::PageChanged);
-                cx.notify();
-                return;
-            }
+        if media.is_none() && self.site_session_selected() {
+            // Only a deliberate page-download action creates this URL-bound
+            // authorization. The checkbox alone never reads/exports cookies.
+            let consent = self.site_consent_for(page.clone());
+            self.site_consent = Some(consent.clone());
             if let Err(notice) = self.begin_site_session_download(consent, page, window, cx) {
+                self.cancel_site_consent();
                 if notice == Notice::PageChanged {
-                    self.reset_cookie_choices();
                     // Restore the live committed URL without replacing a draft.
                     let _ = self.displayed_target(window, cx);
                 }
@@ -746,11 +738,11 @@ impl BrowserView {
             cx.notify();
             return;
         }
-        let configured_cookies = self.configured_cookies;
-        self.reset_cookie_choices();
+        // Direct media, a disabled/absent guest, non-HTTPS and explicit opt-out
+        // all use the ordinary anonymous browser handoff, never Preferences.
+        self.cancel_site_consent();
         cx.emit(BrowserEvent::Download {
             url,
-            configured_cookies,
             embedded_cookies: None,
         });
         cx.notify();

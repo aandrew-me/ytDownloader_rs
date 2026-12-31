@@ -495,8 +495,8 @@
 	"detectedMedia": "Médias détectés",
 	"browserClear": "Effacer les données de navigation",
 	"browserFindMedia": "Ouvrez un site web pour trouver des médias à télécharger.",
-	"browserPrivateSession": "Le navigateur utilise une session privée qui est supprimée à la fermeture de l'application. Si vous choisissez d'utiliser la connexion à un site pour télécharger une page, les cookies correspondants de cette session sont transmis temporairement à yt-dlp. Certains cookies peuvent être indisponibles ; yt-dlp applique ses propres règles en matière de cookies. Les cookies définis dans les préférences restent une option distincte.",
-	"browserClearPrivateConfirm": "Terminer la session privée, se déconnecter de tous les sites et révoquer les autorisations de connexion utilisées pour les téléchargements ? Les cookies des préférences ne seront pas modifiés.",
+	"browserPrivateSession": "Le navigateur utilise une session privée qui est supprimée à la fermeture de l'application. Sur les pages HTTPS chargées, l'utilisation de la connexion au site est activée par défaut ; décochez l'option pour télécharger sans ces cookies. Les cookies correspondants sont temporairement transmis à yt-dlp uniquement lorsque vous demandez de télécharger la page, jamais pendant la simple navigation. Certains cookies peuvent être indisponibles ; yt-dlp applique ses propres règles en matière de cookies. Si aucun cookie n'existe pour cette page, le téléchargement se poursuit sans cookies.",
+	"browserClearPrivateConfirm": "Terminer la session privée, se déconnecter de tous les sites et révoquer les autorisations de connexion utilisées pour les téléchargements ?",
 	"browserScanning": "Analyse de la page…",
 	"browserDirectHint": "Lancez une vidéo puis relancez l'analyse. Seuls les liens directs vers des fichiers audio et vidéo de ce site sans paramètres de requête ni fragments d'URL sont affichés. Les manifestes de streaming ne sont pas pris en charge.",
 	"browserScanAgain": "Relancer l'analyse",
@@ -512,10 +512,14 @@
 	"browserScanStale": "La page a changé. Relancez l'analyse.",
 	"browserPageChanged": "La page a changé. Vérifiez l'adresse et réessayez.",
 	"browserSubmitDraft": "Appuyez sur le bouton d'accès pour ouvrir l'adresse, ou sur Échap pour rétablir l'adresse actuelle.",
-	"browserPrivateDownloadHint": "Autorisez le partage temporaire des cookies correspondants de la session privée de ce site avec yt-dlp pour télécharger cette page.",
+	"browserPrivateDownloadHint": "Cette option est activée par défaut sur les pages HTTPS chargées. Décochez-la pour télécharger sans les cookies de ce navigateur. Si aucun cookie n'existe pour cette page, le téléchargement se poursuit sans cookies.",
 	"browserUnavailableWindows": "Le navigateur intégré nécessite une version récente de Microsoft Edge WebView2 Runtime. Installez ou mettez à jour WebView2, puis réessayez. Vous pouvez ouvrir cette adresse dans un autre navigateur ou l'envoyer aux téléchargements.",
 	"browserUseSiteSession": "Utiliser la connexion à ce site",
 	"browserPrivateMediaHint": "Fermez les médias détectés pour utiliser la connexion à ce site lors du téléchargement de la page.",
 	"browserPrivateUnavailableHint": "Le partage de la connexion est disponible uniquement sur une page HTTPS chargée dans le navigateur intégré.",
-	"browserCookieUnavailable": "Impossible d'obtenir des cookies utilisables pour télécharger depuis ce site. Vérifiez que vous êtes connecté, ou désactivez l'utilisation de la connexion et réessayez."
+	"browserCookieUnavailable": "Impossible d'obtenir des cookies utilisables pour télécharger depuis ce site. Vérifiez que vous êtes connecté, ou désactivez l'utilisation de la connexion et réessayez.",
+	"browserPreparingCookies": "Préparation de la connexion au site…",
+	"browserGrantRequired": "L'autorisation de téléchargement du navigateur intégré a expiré ou a été révoquée. Revenez au navigateur pour l'autoriser à nouveau.",
+	"browserGrantPrepareFailed": "Impossible de préparer la session du navigateur intégré pour le téléchargement.",
+	"browserGrantChapters": "L'autorisation du navigateur intégré vaut pour un seul téléchargement. Sélectionnez une seule vidéo, un audio, des sous-titres ou un intervalle de temps."
 }
