@@ -228,6 +228,12 @@ pub(crate) struct BrowserView {
     // While the hidden Windows child warms, remember the first requested URL.
     #[cfg(windows)]
     pending_initial_url: Option<String>,
+    // Scheduled idle warm-up is deliberately distinct from an in-flight child
+    // creation: an immediate Go must not wait for the welcome-frame delay.
+    #[cfg(windows)]
+    scheduled_prewarm: Option<u64>,
+    #[cfg(windows)]
+    prewarm_sequence: u64,
 }
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -313,6 +319,10 @@ impl BrowserView {
             pending_guest: None,
             #[cfg(windows)]
             pending_initial_url: None,
+            #[cfg(windows)]
+            scheduled_prewarm: None,
+            #[cfg(windows)]
+            prewarm_sequence: 0,
         }
     }
 
@@ -384,9 +394,9 @@ impl BrowserView {
     }
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
-        // Windows only: begin the private WebView2 cold start when Browser is
-        // opened, without navigating or reading cookies, so the first selected
-        // site can use the engine as soon as the user requests it.
+        // Windows only: schedule the private WebView2 cold start after the
+        // welcome page has a chance to paint. A real Go takes priority over
+        // this idle task; neither path reads cookies just by visiting Browser.
         self.prewarm_guest(window, cx);
         self.start_url_watch(window, cx);
         self.address.focus_handle(cx).focus(window, cx);
@@ -395,6 +405,7 @@ impl BrowserView {
     }
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.active = false;
+        self.cancel_prewarm();
         self.stop_url_watch();
         self.confirm_clear = false;
         self.cancel_site_consent();
@@ -445,6 +456,7 @@ impl BrowserView {
         let Some(url) = web_url(value) else {
             return;
         };
+        self.cancel_prewarm();
         self.cancel_traversal();
         self.departing = self
             .live_url(cx)
@@ -639,6 +651,7 @@ impl BrowserView {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Reset only this app's ephemeral WebView, never a user's desktop-browser
         // profile, saved Preferences, history, or downloaded files.
+        self.cancel_prewarm();
         self.cancel_traversal();
         // Clear revokes only grants made from this private browser session.
         self.cookie_authority.revoke();

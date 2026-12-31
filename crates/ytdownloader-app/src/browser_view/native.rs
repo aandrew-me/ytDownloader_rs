@@ -246,15 +246,66 @@ impl BrowserView {
         }
     }
 
-    pub(super) fn prewarm_guest(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    pub(super) fn cancel_prewarm(&mut self) {
         #[cfg(windows)]
-        if self.home
+        {
+            self.scheduled_prewarm = None;
+        }
+    }
+
+    #[cfg(windows)]
+    fn prewarm_eligible(&self) -> bool {
+        self.active
+            && !self.blocked
+            && self.home
             && self.current.is_none()
             && !self.unavailable
             && !self.has_guest()
             && !self.creating_guest()
-        {
-            let _ = self.start_windows_guest(None, _window, _cx);
+    }
+
+    pub(super) fn prewarm_guest(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.prewarm_eligible() && self.scheduled_prewarm.is_none() {
+            self.prewarm_sequence = self.prewarm_sequence.wrapping_add(1);
+            let ticket = self.prewarm_sequence;
+            self.scheduled_prewarm = Some(ticket);
+            let (after_welcome, welcome) = async_channel::bounded::<()>(1);
+            // GPUI delivers next-frame callbacks before drawing the upcoming
+            // frame. Two consecutive callbacks give the dirty welcome frame a
+            // chance to draw/present between them. The callbacks only signal;
+            // neither holds the native COM message pump or a blocking App borrow.
+            _window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, _| {
+                    let _ = after_welcome.try_send(());
+                });
+            });
+            _cx.spawn_in(_window, async move |view, cx| {
+                if welcome.recv().await.is_err() {
+                    return;
+                }
+                // Leave time after the welcome frame for a real navigation to
+                // win immediately. WebView2's actual creation remains on the
+                // UI thread and can be costly; do not start it during painting.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(225))
+                    .await;
+                let _ = view.update_in(cx, |v, w, cx| {
+                    if v.scheduled_prewarm != Some(ticket) {
+                        return;
+                    }
+                    v.scheduled_prewarm = None;
+                    // If the user has started typing/pasting, prioritize their
+                    // pending address rather than warming in the middle of input.
+                    if v.prewarm_eligible()
+                        && w.is_visible()
+                        && v.address.read(cx).value().trim().is_empty()
+                    {
+                        let _ = v.start_windows_guest(None, w, cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -303,6 +354,9 @@ impl BrowserView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ()> {
+        // Explicit navigation must supersede an idle warm-up ticket even if
+        // native creation subsequently fails. No 225ms wait on this path.
+        self.cancel_prewarm();
         let parent = WindowsParent::from_window(window).ok_or(())?;
         self.generation = self.generation.wrapping_add(1);
         self.guest_navigation = Arc::new(AtomicU64::new(0));
@@ -822,6 +876,27 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
     );
     cx.update_window(window.into(), |_, window, cx| {
         view.update(cx, |b, cx| {
+            // Entering Browser schedules warm-up, but must not start a child or
+            // block an immediate real Go. The GPUI test window has no native
+            // handle, so navigating can safely exercise the fallback without Wry.
+            b.enter(window, cx);
+            let first_ticket = b
+                .scheduled_prewarm
+                .expect("cold Browser schedules idle warm-up");
+            assert!(!b.creating_guest() && !b.creation_blocks_navigation());
+            b.leave(cx);
+            assert!(b.scheduled_prewarm.is_none());
+            b.enter(window, cx);
+            assert_ne!(b.scheduled_prewarm, Some(first_ticket));
+            assert!(b.scheduled_prewarm.is_some());
+            b.navigate("https://example.test/priority", window, cx);
+            assert!(
+                b.scheduled_prewarm.is_none(),
+                "explicit Go cancels the delayed warm-up"
+            );
+            assert_eq!(b.current.as_deref(), Some("https://example.test/priority"));
+            assert!(!b.creating_guest() && b.unavailable);
+            b.clear(window, cx);
             // Fake the pending native operation without calling WebView2 from a
             // test window. The actual Windows CI smoke constructs a real child.
             b.generation = 7;
