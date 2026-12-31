@@ -21,7 +21,7 @@ Download video and audio from hundreds of sites on **Windows, macOS, and Linux**
 
 ### Browser
 
-Open **Browser** in the sidebar and enter a web address or pick a site shortcut. Use **Download this page** to pass the page to the existing yt-dlp download flow. **Detected media** can find direct same-origin audio and video file links on the current page; it is not a network sniffer or a recorder, and does not list signed links, streaming manifests (HLS/DASH), or Media Source Extensions (MSE) streams. A site may still work via **Download this page** even when the list is empty.
+Open **Browser** in the sidebar and enter a web address or pick a site shortcut. Use **Download this page** to pass the page to the existing yt-dlp download flow. **Detected media** can find direct same-origin audio and video file links on the current page; it is not a network sniffer or a recorder, and does not list links with query strings or fragments, streaming manifests (HLS/DASH), or Media Source Extensions (MSE) streams. A site may still work via **Download this page** even when the list is empty.
 
 The embedded browser uses the system web engine and its network/proxy settings, **not** the custom download proxy set in Preferences. The embedded session is private and is discarded on exit. Its cookies are **not** exported or sent to yt-dlp. If a download requires your existing cookie settings, explicitly select **Use cookies from Preferences** for that handoff. **Clear browsing data** ends the private session without changing cookies imported in Preferences.
 

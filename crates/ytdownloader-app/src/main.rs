@@ -1819,6 +1819,11 @@ fn main() {
             return;
         }
     };
+    // Only the primary instance may reclaim abandoned private cookie inputs;
+    // a secondary process must never remove files an active download is using.
+    if ytdownloader_core::config::cleanup_abandoned_cookie_inputs().is_err() {
+        eprintln!("Could not clean up abandoned private cookie inputs.");
+    }
     #[cfg(windows)]
     let _primary_pid = match instance_activation::windows_foreground::PrimaryPid::publish(&data_dir) {
         Ok(pid) => Some(pid),

@@ -270,10 +270,14 @@ impl Runtime {
             .yt_dlp
             .as_deref()
             .ok_or_else(|| YtdlError::YtDlpNotFound.to_string())?;
+        let prepared = self
+            .config
+            .cookie_args()
+            .map_err(|_| crate::config::COOKIE_PREPARATION_ERROR.to_string())?;
         let mut cmd = new_command(path);
         cmd.stdin(Stdio::null())
             .arg("--ignore-config")
-            .args(self.config.cookie_args());
+            .args(prepared.iter());
         if let Some(proxy) = self.proxy.url() {
             cmd.args(["--proxy", proxy]);
         } else if self.proxy == ProxyPolicy::Direct {

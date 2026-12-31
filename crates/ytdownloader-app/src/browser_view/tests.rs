@@ -54,6 +54,12 @@ fn private_browser_starts_without_a_guest_and_rejects_nonweb_addresses(
                 "no handoff during in-flight navigation"
             );
             b.loading = false;
+            b.navigation_failed = true;
+            assert!(
+                b.displayed_target(window, cx).is_none(),
+                "a timeout is not proof of a committed page"
+            );
+            b.navigation_failed = false;
         });
         view.update(cx, |b, cx| {
             b.enter(window, cx);
@@ -128,4 +134,70 @@ fn guest_actions_require_explicit_http_authorities() {
     for site in &SITES {
         assert!(web_url(site.url).is_some());
     }
+}
+
+#[gpui_kit::test]
+fn a_redirect_rejects_the_handoff_and_preserves_a_blurred_address_draft(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let state = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let st = AppState::new_for_test();
+        crate::themes::apply_theme(&st.config.theme, cx);
+        cx.new(|_| st)
+    });
+    let (window, view) =
+        crate::ui_tests::open_test_window(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| BrowserView::new(state, window, cx))
+        });
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |b, cx| {
+            let original = "https://example.test/first";
+            let redirected = "https://example.test/second";
+            let draft = "https://another.test/typed";
+            b.home = false;
+            b.unavailable = true;
+            b.current = Some(original.into());
+            b.address.update(cx, |a, cx| a.set_value(draft, window, cx));
+            b.configured_cookies = true;
+            b.media_open = true;
+            b.media.push(MediaCandidate {
+                url: "https://example.test/a.mp4".into(),
+                label: "MP4".into(),
+            });
+            let scan = b.scan_generation;
+            // Supply the native location at the instant a toolbar click rejects
+            // the stale handoff, before the ordinary URL observer has run.
+            assert!(
+                b.validate_displayed_target(redirected.into(), window, cx)
+                    .is_none()
+            );
+            assert_eq!(b.current.as_deref(), Some(redirected));
+            assert_eq!(b.address.read(cx).value().as_str(), draft);
+            assert_eq!(b.status, Some(Notice::PageChanged));
+            assert!(!b.configured_cookies && !b.media_open && b.media.is_empty());
+            assert_ne!(b.scan_generation, scan);
+            assert!(
+                b.validate_displayed_target(redirected.into(), window, cx)
+                    .is_none()
+            );
+            assert_eq!(b.status, Some(Notice::Unsubmitted));
+            // A real committed address (including a canonical equivalent) is
+            // updated, not mistaken for an independently edited draft.
+            b.address
+                .update(cx, |a, cx| a.set_value("example.test/second", window, cx));
+            let third = "https://example.test/third";
+            assert!(
+                b.validate_displayed_target(third.into(), window, cx)
+                    .is_none()
+            );
+            assert_eq!(b.address.read(cx).value().as_str(), third);
+            assert_eq!(
+                b.validate_displayed_target(third.into(), window, cx)
+                    .as_deref(),
+                Some(third)
+            );
+        });
+    })
+    .unwrap();
 }

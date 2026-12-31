@@ -164,7 +164,15 @@ pub(crate) struct BrowserView {
     blocked: bool,
     unavailable: bool,
     loading: bool,
+    // Timeout/failure is recoverable via a fresh navigation, but not a
+    // signal that a possibly provisional URL is safe to hand off.
+    navigation_failed: bool,
     load_started: std::time::Instant,
+    // Native Back/Forward can traverse history within one document without a load event.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    traversal: Option<native::HistoryTraversal>,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    traversal_generation: u64,
     scan_started: std::time::Instant,
     can_back: bool,
     can_forward: bool,
@@ -192,8 +200,9 @@ pub(crate) struct BrowserView {
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 enum GuestEvent {
-    Load(u64, bool),
+    Load(u64, bool, std::time::Instant),
     Media(u64, u64, String, String),
+    TraversalReady(u64, u64, String, String),
 }
 
 impl BrowserView {
@@ -237,7 +246,12 @@ impl BrowserView {
             blocked: false,
             unavailable: false,
             loading: false,
+            navigation_failed: false,
             load_started: std::time::Instant::now(),
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            traversal: None,
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            traversal_generation: 0,
             scan_started: std::time::Instant::now(),
             can_back: false,
             can_forward: false,
@@ -328,6 +342,7 @@ impl BrowserView {
         let Some(url) = web_url(value) else {
             return;
         };
+        self.cancel_traversal();
         self.departing = self
             .live_url(cx)
             .filter(|previous| previous != url.as_str());
@@ -355,8 +370,9 @@ impl BrowserView {
         self.start_url_watch(window, cx);
         self.unavailable = result.is_err() && !self.has_guest();
         self.loading = result.is_ok();
+        self.navigation_failed = result.is_err() && !self.unavailable;
         self.load_started = std::time::Instant::now();
-        if result.is_err() && !self.unavailable {
+        if self.navigation_failed {
             self.status = Some(Notice::NavigationFailed);
         }
         self.sync_visibility(cx);
@@ -384,13 +400,32 @@ impl BrowserView {
                 .unwrap_or_default();
             self.address
                 .update(cx, |s, cx| s.set_value(url, window, cx));
+            if self.navigation_failed {
+                self.status = Some(Notice::NavigationFailed);
+            }
         } else {
+            // An in-flight traversal must finish before another history action; a
+            // new typed navigation or Reload still explicitly supersedes it.
+            if self.loading {
+                return;
+            }
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             if let Some(view) = &self.guest {
                 let w = view.read(cx).raw();
+                let previous = w.url().ok().and_then(|u| web_url(&u)).map(String::from);
+                let started = std::time::Instant::now();
                 let result = if back { w.go_back() } else { w.go_forward() };
+                self.traversal_generation = self.traversal_generation.wrapping_add(1);
+                self.traversal = if result.is_ok() {
+                    previous
+                        .map(|url| native::HistoryTraversal::new(self.traversal_generation, url))
+                } else {
+                    None
+                };
+                self.departing = None;
                 self.loading = result.is_ok();
-                self.load_started = std::time::Instant::now();
+                self.navigation_failed = result.is_err();
+                self.load_started = started;
                 self.status = result.err().map(|_| Notice::NavigationFailed);
             }
         }
@@ -400,12 +435,15 @@ impl BrowserView {
         cx.notify();
     }
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_traversal();
+        self.departing = None;
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         if let Some(view) = &self.guest {
             let result = view.read(cx).raw().reload();
             self.invalidate_media();
             self.configured_cookies = false;
             self.loading = result.is_ok();
+            self.navigation_failed = result.is_err();
             self.load_started = std::time::Instant::now();
             self.status = result.err().map(|_| Notice::NavigationFailed);
             self.sync_visibility(cx);
@@ -420,16 +458,47 @@ impl BrowserView {
     /// particular a page cannot keep a cookie opt-in after redirecting between a
     /// pointer-down and pointer-up. Never replace a draft as a side effect of Save.
     fn displayed_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        if self.loading || self.confirm_clear || !self.active {
+        if self.loading || self.navigation_failed || self.confirm_clear || !self.active {
             return None;
         }
         let actual = self.live_url(cx)?;
-        if self.current.as_deref() != Some(&actual) {
-            self.configured_cookies = false;
-            self.invalidate_media();
-            self.current = Some(actual.clone());
+        self.validate_displayed_target(actual, window, cx)
+    }
+
+    /// Apply a redirected/SPA location without destroying an independent typed draft.
+    /// A draft is not necessarily focused: pointer-down on a toolbar action can
+    /// blur it before the action's handler validates the native URL.
+    fn reconcile_location(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.current.as_deref() == Some(&url) {
+            return false;
+        }
+        let draft = self.address.read(cx).value();
+        let displayed_prior = match self.current.as_deref() {
+            Some(prior) => address_url(&draft).as_ref().map(Url::as_str) == Some(prior),
+            None => draft.is_empty(),
+        };
+        self.current = Some(url.clone());
+        self.configured_cookies = false;
+        self.invalidate_media();
+        if !self.home && displayed_prior {
             self.address
-                .update(cx, |a, cx| a.set_value(actual, window, cx));
+                .update(cx, |a, cx| a.set_value(url, window, cx));
+        }
+        true
+    }
+
+    fn validate_displayed_target(
+        &mut self,
+        actual: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.reconcile_location(actual.clone(), window, cx) {
             self.status = Some(Notice::PageChanged);
             self.sync_visibility(cx);
             cx.notify();
@@ -455,6 +524,7 @@ impl BrowserView {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Reset only this app's ephemeral WebView, never a user's desktop-browser
         // profile, saved Preferences, history, or downloaded files.
+        self.cancel_traversal();
         self.generation = self.generation.wrapping_add(1);
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         if let Some(guest) = self.guest.take() {
@@ -472,6 +542,7 @@ impl BrowserView {
         self.can_forward = false;
         self.unavailable = false;
         self.loading = false;
+        self.navigation_failed = false;
         self.show_home(window, cx);
         self.status = Some(Notice::Cleared);
         cx.notify();

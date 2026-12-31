@@ -787,6 +787,11 @@ impl PlaylistView {
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
         let logs = st.logs.clone();
+        let Ok(cookie_args) = st.config.cookie_args() else {
+            self.batch_error = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
+            cx.notify();
+            return;
+        };
         let spec = BatchPlaylistSpec {
             url,
             download_dir: st.download_dir(),
@@ -825,7 +830,7 @@ impl PlaylistView {
             concurrent_fragments: st.config.concurrent_fragments,
             custom_args: st.config.custom_yt_dlp_args.clone(),
             proxy: st.proxy_url(),
-            cookie_args: st.config.cookie_args(),
+            cookie_args,
         };
 
         let kind_label = match kind {
@@ -1045,7 +1050,12 @@ impl PlaylistView {
         let st = self.state.read(cx);
         let binaries = st.binaries.clone();
         let proxy = st.proxy_url();
-        let cookie_args = st.config.cookie_args();
+        let Ok(cookie_args) = st.config.cookie_args() else {
+            self.selective_is_fetching = false;
+            self.selective_error = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
+            cx.notify();
+            return;
+        };
         let logs = st.logs.clone();
         let def_q = st.config.preferred_video_quality.to_string();
         let def_a = st.config.preferred_audio_format.clone();
@@ -1167,6 +1177,13 @@ impl PlaylistView {
             return;
         }
 
+        let Ok(cookie_args) = self.state.read(cx).config.cookie_args() else {
+            self.selective_error = Some(ytdownloader_core::config::COOKIE_PREPARATION_ERROR.into());
+            cx.notify();
+            return;
+        };
+        self.selective_error = None;
+        self.selective_show_error_details = false;
         self.selective_is_downloading = true;
         self.selective_download_epoch += 1;
         let epoch = self.selective_download_epoch;
@@ -1204,7 +1221,6 @@ impl PlaylistView {
         let preferred_codec = st.config.preferred_video_codec.clone();
         let custom_args = st.config.custom_yt_dlp_args.clone();
         let proxy = st.proxy_url();
-        let cookie_args = st.config.cookie_args();
         let concurrent_fragments = st.config.concurrent_fragments;
         let embed_thumbnail = st.config.embed_thumbnail;
         self.batch_playlist_name = safe_folder.clone();

@@ -36,7 +36,7 @@ impl BrowserView {
                     if self.home {
                         self.current.is_none()
                     } else {
-                        !self.can_back
+                        self.loading || !self.can_back
                     },
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.history(true, w, cx))),
@@ -46,7 +46,7 @@ impl BrowserView {
                     "browser-forward",
                     Lucide::ArrowRight,
                     self.t(cx, "browserForward", "Forward"),
-                    self.home || !self.can_forward,
+                    self.home || self.loading || !self.can_forward,
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.history(false, w, cx))),
             )
@@ -94,7 +94,7 @@ impl BrowserView {
                     "browser-external",
                     Lucide::ExternalLink,
                     self.t(cx, "browserExternal", "Open in external browser"),
-                    self.home || self.loading,
+                    self.home || self.loading || self.navigation_failed,
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.external(w, cx))),
             )
@@ -132,7 +132,7 @@ impl BrowserView {
             let hint = if self.scanning {
                 self.t(cx, "browserScanning", "Scanning the page…")
             } else {
-                self.t(cx,"browserDirectHint","Play a video, then scan again. Only direct audio and video files from this site are listed, not protected media, signed links or streaming manifests.")
+                self.t(cx,"browserDirectHint","Play a video, then scan again. Only direct audio and video file links from this site without query strings or fragments are listed. Streaming manifests are not supported.")
             };
             return v_flex()
                 .size_full()
@@ -297,7 +297,11 @@ impl Render for BrowserView {
                             .small()
                             .label(self.t(cx, "detectedMedia", "Detected media"))
                             .disabled(
-                                !page || self.loading || !self.has_guest() || self.confirm_clear,
+                                !page
+                                    || self.loading
+                                    || self.navigation_failed
+                                    || !self.has_guest()
+                                    || self.confirm_clear,
                             )
                             .on_click(cx.listener(|b, _, w, cx| b.scan(w, cx))),
                     )
@@ -306,7 +310,12 @@ impl Render for BrowserView {
                             .small()
                             .primary()
                             .label(self.t(cx, "browserDownload", "Download this page"))
-                            .disabled(!page || self.loading || self.confirm_clear)
+                            .disabled(
+                                !page
+                                    || self.loading
+                                    || self.navigation_failed
+                                    || self.confirm_clear,
+                            )
                             .on_click(cx.listener(|b, _, w, cx| b.download(None, w, cx))),
                     ),
             )
