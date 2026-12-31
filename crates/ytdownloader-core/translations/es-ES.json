@@ -495,8 +495,8 @@
 	"detectedMedia": "Multimedia detectado",
 	"browserClear": "Borrar datos de navegación",
 	"browserFindMedia": "Abre un sitio web para encontrar contenido multimedia que descargar.",
-	"browserPrivateSession": "El navegador usa una sesión privada que se descarta al cerrar la aplicación. Las descargas no reciben las cookies de esta sesión. Puedes autorizar por separado las cookies configuradas en Preferencias.",
-	"browserClearPrivateConfirm": "¿Finalizar la sesión de navegación privada y cerrar sesión en todos los sitios? Las cookies de Preferencias no cambiarán.",
+	"browserPrivateSession": "El navegador usa una sesión privada que se descarta al cerrar la aplicación. Si eliges usar el inicio de sesión de un sitio para descargar una página, las cookies correspondientes de esta sesión se pasan temporalmente a yt-dlp. Puede que algunas cookies no estén disponibles; yt-dlp aplica sus propias reglas de cookies. Las cookies configuradas en Preferencias siguen siendo una opción independiente.",
+	"browserClearPrivateConfirm": "¿Finalizar la sesión privada, cerrar sesión en todos los sitios y revocar sus inicios de sesión para las descargas? Las cookies de Preferencias no cambiarán.",
 	"browserScanning": "Analizando la página…",
 	"browserDirectHint": "Reproduce un vídeo y vuelve a analizar. Solo se muestran enlaces directos a archivos de audio y vídeo de este sitio sin parámetros de consulta ni fragmentos de URL. No se admiten manifiestos de streaming.",
 	"browserScanAgain": "Volver a analizar",
@@ -512,6 +512,10 @@
 	"browserScanStale": "La página ha cambiado. Vuelve a analizarla.",
 	"browserPageChanged": "La página ha cambiado. Comprueba la dirección y vuelve a intentarlo.",
 	"browserSubmitDraft": "Pulsa el botón Ir para abrir la dirección o Escape para recuperar la dirección actual.",
-	"browserPrivateDownloadHint": "Las descargas no usan los inicios de sesión de este navegador privado.",
-	"browserUnavailableWindows": "El navegador integrado necesita una versión reciente de Microsoft Edge WebView2 Runtime. Instala o actualiza WebView2 y vuelve a intentarlo. Aún puedes abrir esta dirección en otro navegador o enviarla a Descargas."
+	"browserPrivateDownloadHint": "Autoriza el uso temporal de las cookies correspondientes de la sesión privada de este sitio en yt-dlp para descargar esta página.",
+	"browserUnavailableWindows": "El navegador integrado necesita una versión reciente de Microsoft Edge WebView2 Runtime. Instala o actualiza WebView2 y vuelve a intentarlo. Aún puedes abrir esta dirección en otro navegador o enviarla a Descargas.",
+	"browserUseSiteSession": "Usar el inicio de sesión de este sitio",
+	"browserPrivateMediaHint": "Cierra Multimedia detectada para usar el inicio de sesión del sitio al descargar esta página.",
+	"browserPrivateUnavailableHint": "Solo se puede compartir el inicio de sesión desde una página HTTPS cargada en el navegador integrado.",
+	"browserCookieUnavailable": "No se pudieron obtener cookies utilizables para descargar desde este sitio. Comprueba que has iniciado sesión o desactiva el uso del inicio de sesión y vuelve a intentarlo."
 }

@@ -6,6 +6,7 @@ mod about_view;
 mod app_state;
 mod assets;
 mod browser_media;
+mod browser_session;
 mod browser_view;
 mod compressor_view;
 mod history_view;
@@ -153,9 +154,13 @@ impl MainShell {
         self.browser_view.get_or_insert_with(|| {
             let view = cx.new(|cx| BrowserView::new(self.state.clone(), window, cx));
             self.subscriptions.push(cx.subscribe_in(&view, window, |this, view, ev: &BrowserEvent, window, cx| {
-                let BrowserEvent::Download { url, configured_cookies } = ev;
+                let BrowserEvent::Download { url, configured_cookies, embedded_cookies } = ev;
                 let accepted = this.home.update(cx, |home, cx| {
-                    home.open_browser_url(url.clone(), *configured_cookies, window, cx)
+                    if let Some(grant) = embedded_cookies {
+                        home.open_browser_session_url(url.clone(), grant, window, cx)
+                    } else {
+                        home.open_browser_url(url.clone(), *configured_cookies, window, cx)
+                    }
                 });
                 if accepted {
                     this.switch_page(NavPage::Home, window, cx);

@@ -495,8 +495,8 @@
 	"detectedMedia": "Algılanan medya",
 	"browserClear": "Tarama verilerini temizle",
 	"browserFindMedia": "İndirilecek medya bulmak için bir web sitesi açın.",
-	"browserPrivateSession": "Tarayıcı, uygulama kapatıldığında silinen özel bir oturum kullanır. İndirmelere bu oturumun çerezleri aktarılmaz. Tercihlerde belirlenen çerezlerin kullanımına ayrıca izin verebilirsiniz.",
-	"browserClearPrivateConfirm": "Özel tarama oturumu sonlandırılsın ve tüm sitelerde oturum kapatılsın mı? Tercihlerdeki çerezler değişmeyecek.",
+	"browserPrivateSession": "Tarayıcı, uygulama kapatıldığında silinen özel bir oturum kullanır. Sayfa indirmek için sitenin oturum açma bilgilerini kullanmayı seçerseniz, bu oturumun eşleşen çerezleri geçici olarak yt-dlp'ye aktarılır. Bazı çerezler kullanılamayabilir ve yt-dlp kendi çerez kurallarını uygular. Tercihlerdeki çerezler ayrı bir seçenek olarak kalır.",
+	"browserClearPrivateConfirm": "Özel tarama oturumu sonlandırılsın, tüm sitelerde oturum kapatılsın ve indirmeler için verilen oturum açma izinleri iptal edilsin mi? Tercihlerdeki çerezler değişmeyecek.",
 	"browserScanning": "Sayfa taranıyor…",
 	"browserDirectHint": "Bir video oynatıp yeniden tarayın. Yalnızca bu sitenin sorgu parametresi veya URL parçası içermeyen doğrudan ses ve video dosyası bağlantıları listelenir. Akış bildirim dosyaları desteklenmez.",
 	"browserScanAgain": "Yeniden tara",
@@ -512,6 +512,10 @@
 	"browserScanStale": "Sayfa değişti. Yeniden tarayın.",
 	"browserPageChanged": "Sayfa değişti. Adresi kontrol edip yeniden deneyin.",
 	"browserSubmitDraft": "Adresi açmak için Git düğmesine, geçerli adresi geri almak için Escape tuşuna basın.",
-	"browserPrivateDownloadHint": "İndirmeler bu özel tarayıcıdaki hesap oturumlarını kullanmaz.",
-	"browserUnavailableWindows": "Yerleşik tarayıcı için güncel Microsoft Edge WebView2 Runtime gerekir. WebView2'yi yükleyin veya güncelleyip yeniden deneyin. Adresi harici tarayıcıda açabilir veya İndirilenler'e gönderebilirsiniz."
+	"browserPrivateDownloadHint": "Bu sayfayı indirmek için sitenin özel oturumundaki eşleşen çerezlerin geçici olarak yt-dlp ile paylaşılmasına izin verin.",
+	"browserUnavailableWindows": "Yerleşik tarayıcı için güncel Microsoft Edge WebView2 Runtime gerekir. WebView2'yi yükleyin veya güncelleyip yeniden deneyin. Adresi harici tarayıcıda açabilir veya İndirilenler'e gönderebilirsiniz.",
+	"browserUseSiteSession": "Bu sitenin oturum açma bilgilerini kullan",
+	"browserPrivateMediaHint": "Bu sayfayı indirirken sitenin oturum açma bilgilerini kullanmak için algılanan medya listesini kapatın.",
+	"browserPrivateUnavailableHint": "Site oturumunun paylaşımı yalnızca yerleşik tarayıcıda yüklenmiş HTTPS sayfalarında kullanılabilir.",
+	"browserCookieUnavailable": "Bu siteden indirme için kullanılabilir çerezler alınamadı. Oturum açtığınızdan emin olun veya site oturumunu kullanmayı kapatıp yeniden deneyin."
 }

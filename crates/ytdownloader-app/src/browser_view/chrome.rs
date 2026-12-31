@@ -36,7 +36,7 @@ impl BrowserView {
                     if self.home {
                         self.current.is_none()
                     } else {
-                        self.loading || !self.can_back
+                        self.loading || self.creating_guest() || !self.can_back
                     },
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.history(true, w, cx))),
@@ -46,7 +46,7 @@ impl BrowserView {
                     "browser-forward",
                     Lucide::ArrowRight,
                     self.t(cx, "browserForward", "Forward"),
-                    self.home || self.loading || !self.can_forward,
+                    self.home || self.loading || self.creating_guest() || !self.can_forward,
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.history(false, w, cx))),
             )
@@ -55,7 +55,7 @@ impl BrowserView {
                     "browser-reload",
                     Lucide::RefreshCw,
                     self.t(cx, "browserReload", "Reload"),
-                    self.home,
+                    self.home || self.creating_guest(),
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.reload(w, cx))),
             )
@@ -87,6 +87,7 @@ impl BrowserView {
                     .small()
                     .primary()
                     .label(self.t(cx, "browserGo", "Go"))
+                    .disabled(self.creating_guest())
                     .on_click(cx.listener(|b, _, w, cx| b.submit(w, cx))),
             )
             .child(
@@ -94,7 +95,7 @@ impl BrowserView {
                     "browser-external",
                     Lucide::ExternalLink,
                     self.t(cx, "browserExternal", "Open in external browser"),
-                    self.home || self.loading || self.navigation_failed,
+                    self.home || self.loading || self.creating_guest() || self.navigation_failed,
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.external(w, cx))),
             )
@@ -109,19 +110,19 @@ impl BrowserView {
             .child(div().text_sm().text_color(muted).child(self.t(cx,"browserFindMedia","Open a website to find media to download.")))
             .child(h_flex().flex_wrap().justify_center().gap_2().children(SITES.iter().enumerate().map(|(i,site)| {
                 let color=site.color.map(|c|gpui_kit::Hsla::from(gpui_kit::rgb(c))).unwrap_or(cx.theme().foreground);
-                Button::new(("browser-shortcut",i)).small().label(site.name)
+                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creating_guest())
                     .icon(Icon::empty().path(site.icon).size(px(16.)).text_color(color))
                     .on_click(cx.listener(move |b,_,w,cx|b.navigate(site.url,w,cx)))
             })))
             .child(Button::new("browser-privacy").ghost().small().label(self.t(cx,"browserPrivacy","Privacy & cookies"))
                 .on_click(cx.listener(|b,_,_,cx|{b.privacy = !b.privacy; cx.notify();})))
             .when(self.privacy,|el|el.child(div().max_w(px(580.)).text_sm().text_color(muted)
-                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. Downloads do not receive this session’s cookies. You may separately opt into the cookies configured in Preferences."))))
+                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. If you choose to use a site's sign-in for a page download, matching cookies from this session are temporarily passed to yt-dlp. Some cookies may be unavailable, and yt-dlp applies its own cookie rules. Cookies configured in Preferences remain a separate option."))))
     }
     fn content(&self, cx: &Context<Self>) -> gpui_kit::AnyElement {
         if self.confirm_clear {
             return v_flex().size_full().items_center().justify_center().gap_3().p_4().text_center()
-                .child(self.t(cx,"browserClearPrivateConfirm","End the private browsing session and sign out of all sites? Cookies from Preferences will not be changed."))
+                .child(self.t(cx,"browserClearPrivateConfirm","End the private browsing session, sign out of all sites, and revoke its download sign-ins? Cookies from Preferences will not be changed."))
                 .child(h_flex().gap_2()
                     .child(Button::new("browser-cancel-clear").label(self.t(cx,"cancel","Cancel"))
                         .on_click(cx.listener(|b,_,_,cx|{b.confirm_clear=false;b.sync_visibility(cx);cx.notify();})))
@@ -235,9 +236,13 @@ impl Render for BrowserView {
                 .update(cx, |s, cx| s.set_placeholder(prompt, window, cx));
         }
         let page = !self.home && self.current.is_some();
-        let notice = self
-            .status_text(cx)
-            .or_else(|| (self.loading && page).then(|| self.t(cx, "browserLoading", "Loading…")));
+        let notice = if self.capturing_site && page {
+            Some(self.t(cx, "browserPreparingCookies", "Preparing site sign-in…"))
+        } else {
+            self.status_text(cx).or_else(|| {
+                (self.loading && page).then(|| self.t(cx, "browserLoading", "Loading…"))
+            })
+        };
         v_flex()
             .id("browser-view")
             .test_support()
@@ -270,6 +275,7 @@ impl Render for BrowserView {
                             .disabled(self.current.is_none())
                             .on_click(cx.listener(|b, _, _, cx| {
                                 b.confirm_clear = true;
+                                b.reset_cookie_choices();
                                 b.invalidate_media();
                                 b.sync_visibility(cx);
                                 cx.notify();
@@ -277,6 +283,13 @@ impl Render for BrowserView {
                     )
                     .when(page, |row| {
                         row.child(
+                            Checkbox::new("browser-use-site-session")
+                                .small()
+                                .label(self.t(cx, "browserUseSiteSession", "Use this site's sign-in"))
+                                .checked(self.site_consent.is_some())
+                                .disabled(!self.site_session_available() || self.capturing_site)
+                                .on_click(cx.listener(|b, yes: &bool, w, cx| b.choose_site_session(*yes, w, cx))),
+                        ).child(
                             Checkbox::new("browser-use-configured")
                                 .small()
                                 .label(self.t(
@@ -285,10 +298,8 @@ impl Render for BrowserView {
                                     "Use cookies from Preferences",
                                 ))
                                 .checked(self.configured_cookies)
-                                .on_click(cx.listener(|b, yes: &bool, _, cx| {
-                                    b.configured_cookies = *yes;
-                                    cx.notify();
-                                })),
+                                .disabled(self.loading || self.navigation_failed || self.confirm_clear || self.capturing_site)
+                                .on_click(cx.listener(|b, yes: &bool, w, cx| b.choose_configured_cookies(*yes, w, cx))),
                         )
                     })
                     .child(div().flex_1())
@@ -299,6 +310,7 @@ impl Render for BrowserView {
                             .disabled(
                                 !page
                                     || self.loading
+                                    || self.creating_guest()
                                     || self.navigation_failed
                                     || !self.has_guest()
                                     || self.confirm_clear,
@@ -313,8 +325,10 @@ impl Render for BrowserView {
                             .disabled(
                                 !page
                                     || self.loading
+                                    || self.creating_guest()
                                     || self.navigation_failed
-                                    || self.confirm_clear,
+                                    || self.confirm_clear
+                                    || self.capturing_site,
                             )
                             .on_click(cx.listener(|b, _, w, cx| b.download(None, w, cx))),
                     ),
@@ -324,11 +338,13 @@ impl Render for BrowserView {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(self.t(
-                            cx,
-                            "browserPrivateDownloadHint",
-                            "Downloads do not use sign-ins from this private browser.",
-                        )),
+                        .child(if self.media_open {
+                            self.t(cx, "browserPrivateMediaHint", "Close Detected media to use this site's sign-in for Download this page.")
+                        } else if !self.site_session_available() {
+                            self.t(cx, "browserPrivateUnavailableHint", "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.")
+                        } else {
+                            self.t(cx, "browserPrivateDownloadHint", "Opt in to temporarily share matching cookies from this site's private session with yt-dlp for this page download.")
+                        }),
                 )
             })
             .when_some(notice, |col, text| {

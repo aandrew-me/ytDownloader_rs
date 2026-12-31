@@ -495,8 +495,8 @@
 	"detectedMedia": "Havaittu media",
 	"browserClear": "Poista selaustiedot",
 	"browserFindMedia": "Avaa verkkosivusto löytääksesi ladattavaa mediaa.",
-	"browserPrivateSession": "Selain käyttää yksityistä istuntoa, joka poistetaan sovelluksen sulkeutuessa. Lataukset eivät saa tämän istunnon evästeitä. Voit erikseen sallia asetuksissa valittujen evästeiden käytön.",
-	"browserClearPrivateConfirm": "Lopetetaanko yksityinen selausistunto ja kirjaudutaanko ulos kaikilta sivustoilta? Asetuksissa valitut evästeet eivät muutu.",
+	"browserPrivateSession": "Selain käyttää yksityistä istuntoa, joka poistetaan sovelluksen sulkeutuessa. Jos valitset sivuston kirjautumisen käytön sivun lataamiseen, istunnon sopivat evästeet välitetään tilapäisesti yt-dlp:lle. Jotkin evästeet eivät välttämättä ole saatavilla, ja yt-dlp soveltaa omia evästesääntöjään. Asetuksissa valitut evästeet ovat erillinen vaihtoehto.",
+	"browserClearPrivateConfirm": "Lopetetaanko yksityinen selausistunto, kirjaudutaanko ulos kaikilta sivustoilta ja peruutetaanko latausten kirjautumisluvat? Asetusten evästeet eivät muutu.",
 	"browserScanning": "Tutkitaan sivua…",
 	"browserDirectHint": "Toista video ja tutki sivu uudelleen. Vain tämän sivuston suorat ääni- ja videotiedostolinkit ilman kyselyparametreja tai URL:n fragmentteja näytetään. Suoratoistomanifesteja ei tueta.",
 	"browserScanAgain": "Tutki uudelleen",
@@ -512,6 +512,10 @@
 	"browserScanStale": "Sivu muuttui. Tutki se uudelleen.",
 	"browserPageChanged": "Sivu muuttui. Tarkista osoite ja yritä uudelleen.",
 	"browserSubmitDraft": "Avaa osoite siirtymispainikkeella tai palauta nykyinen osoite Escape-näppäimellä.",
-	"browserPrivateDownloadHint": "Lataukset eivät käytä tämän yksityisen selaimen kirjautumistietoja.",
-	"browserUnavailableWindows": "Sisäinen selain vaatii ajantasaisen Microsoft Edge WebView2 Runtime -ympäristön. Asenna tai päivitä WebView2 ja yritä uudelleen. Voit avata osoitteen ulkoisessa selaimessa tai lähettää sen latauksiin."
+	"browserPrivateDownloadHint": "Salli tämän sivuston yksityisen istunnon sopivien evästeiden väliaikainen jakaminen yt-dlp:lle tämän sivun lataamista varten.",
+	"browserUnavailableWindows": "Sisäinen selain vaatii ajantasaisen Microsoft Edge WebView2 Runtime -ympäristön. Asenna tai päivitä WebView2 ja yritä uudelleen. Voit avata osoitteen ulkoisessa selaimessa tai lähettää sen latauksiin.",
+	"browserUseSiteSession": "Käytä tämän sivuston kirjautumista",
+	"browserPrivateMediaHint": "Sulje Havaittu media, jos haluat käyttää tämän sivuston kirjautumista sivun lataamiseen.",
+	"browserPrivateUnavailableHint": "Kirjautumisen jakaminen on mahdollista vain sisäisessä selaimessa ladatulla HTTPS-sivulla.",
+	"browserCookieUnavailable": "Tämän sivuston lataamiseen ei saatu käyttökelpoisia evästeitä. Tarkista, että olet kirjautunut sisään, tai poista sivuston kirjautumisen käyttö ja yritä uudelleen."
 }

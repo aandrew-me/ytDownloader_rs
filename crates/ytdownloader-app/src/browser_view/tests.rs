@@ -19,6 +19,7 @@ fn private_browser_starts_without_a_guest_and_rejects_nonweb_addresses(
         window.render_frame(cx);
         assert!(window.try_find("browser-welcome").is_some());
         assert!(window.try_find("browser-use-configured").is_none());
+        assert!(window.try_find("browser-use-site-session").is_none());
         assert!(!view.read(cx).has_guest());
         window.click("browser-privacy", cx);
         assert!(view.read(cx).privacy);
@@ -197,6 +198,160 @@ fn a_redirect_rejects_the_handoff_and_preserves_a_blurred_address_draft(
                     .as_deref(),
                 Some(third)
             );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let state = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let st = AppState::new_for_test();
+        crate::themes::apply_theme(&st.config.theme, cx);
+        cx.new(|_| st)
+    });
+    let (window, view) =
+        crate::ui_tests::open_test_window(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| BrowserView::new(state, window, cx))
+        });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let observed = events.clone();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &BrowserEvent, _| {
+            let BrowserEvent::Download {
+                url,
+                configured_cookies,
+                embedded_cookies,
+            } = event;
+            observed.borrow_mut().push((
+                url.clone(),
+                *configured_cookies,
+                embedded_cookies.is_some(),
+            ));
+        })
+    });
+    let page = "https://example.test/watch";
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |b, cx| {
+            assert!(b.site_consent.is_none() && !b.configured_cookies);
+            b.home = false;
+            b.unavailable = true;
+            b.current = Some(page.into());
+            b.address.update(cx, |a, cx| a.set_value(page, window, cx));
+            assert!(!b.site_session_available());
+            b.choose_site_session(true, window, cx);
+            assert!(b.site_consent.is_none());
+            // Deliberately simulate a previously selected private option whose
+            // guest is unavailable. Even a conflicting Preferences flag must
+            // not cause a different account to be used on collection failure.
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            b.configured_cookies = true;
+            b.download(None, window, cx);
+            assert_eq!(b.status, Some(Notice::CookieUnavailable));
+            assert!(b.site_consent.is_some());
+            b.choose_site_session(false, window, cx);
+            b.choose_configured_cookies(false, window, cx);
+
+            // The exact committed URL and native guest navigation epoch are
+            // both part of consent, even for an identical-URL reload.
+            let consent = b.site_consent_for(page.into());
+            assert!(b.matches_site_consent(&consent, page));
+            assert!(!b.matches_site_consent(&consent, "https://example.test/other"));
+            b.site_consent = Some(consent);
+            b.guest_navigation.fetch_add(1, Ordering::AcqRel);
+            b.download(None, window, cx);
+            assert_eq!(b.status, Some(Notice::PageChanged));
+            assert!(b.site_consent.is_none() && !b.configured_cookies);
+
+            // Existing ordinary direct-file choices cannot use stale page
+            // consent even if a future UI change accidentally leaves it set.
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            b.media_open = true;
+            b.media.push(MediaCandidate {
+                url: "https://example.test/audio.mp3".into(),
+                label: "MP3".into(),
+            });
+            b.download(Some(0), window, cx);
+            assert_eq!(b.status, Some(Notice::PageChanged));
+            assert!(b.site_consent.is_none());
+            b.invalidate_media();
+
+            // Leaving, showing an overlay, or reconciling a redirected page
+            // always clears permission. Preferences is a separate choice.
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            b.leave(cx);
+            assert!(b.site_consent.is_none());
+            b.enter(window, cx);
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            b.set_blocked(true, cx);
+            assert!(b.site_consent.is_none());
+            b.set_blocked(false, cx);
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            let redirected = "https://example.test/moved";
+            assert!(b.reconcile_location(redirected.into(), window, cx));
+            assert!(b.site_consent.is_none());
+            b.site_consent = Some(b.site_consent_for(redirected.into()));
+            b.choose_configured_cookies(true, window, cx);
+            assert!(b.configured_cookies && b.site_consent.is_none());
+            b.download(None, window, cx);
+            assert!(!b.configured_cookies && b.site_consent.is_none());
+            b.download(None, window, cx);
+        });
+    })
+    .unwrap();
+    // Only the two intentionally selected unauthenticated/Preferences
+    // handoffs were emitted; all failed embedded attempts produced no event.
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[
+            ("https://example.test/moved".into(), true, false),
+            ("https://example.test/moved".into(), false, false),
+        ]
+    );
+}
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+#[gpui_kit::test]
+fn clearing_browser_data_revokes_only_that_sessions_synthetic_grants(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let state = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let st = AppState::new_for_test();
+        crate::themes::apply_theme(&st.config.theme, cx);
+        cx.new(|_| st)
+    });
+    let (window, view) =
+        crate::ui_tests::open_test_window(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| BrowserView::new(state, window, cx))
+        });
+    let page = "https://example.test/watch";
+    let cookies = || {
+        vec![
+            wry::cookie::Cookie::build(("synthetic", "fixture-only"))
+                .domain("example.test")
+                .path("/")
+                .secure(true)
+                .http_only(true)
+                .build(),
+        ]
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |b, cx| {
+            let separate = SessionAuthority::new();
+            let other = separate.capture(page, cookies()).unwrap();
+            let grant = b.cookie_authority.capture(page, cookies()).unwrap();
+            b.site_consent = Some(b.site_consent_for(page.into()));
+            b.clear(window, cx);
+            assert!(b.home && b.site_consent.is_none());
+            assert!(!grant.valid(page));
+            assert!(other.valid(page));
+            let fresh = b.cookie_authority.capture(page, cookies()).unwrap();
+            assert!(fresh.valid(page));
         });
     })
     .unwrap();

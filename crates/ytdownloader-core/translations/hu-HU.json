@@ -495,8 +495,8 @@
 	"detectedMedia": "Észlelt média",
 	"browserClear": "Böngészési adatok törlése",
 	"browserFindMedia": "Nyisson meg egy webhelyet a letölthető média kereséséhez.",
-	"browserPrivateSession": "A böngésző privát munkamenetet használ, amely az alkalmazás bezárásakor törlődik. A letöltések nem kapják meg a munkamenet sütijeit. Külön engedélyezheti a beállításokban megadott sütik használatát.",
-	"browserClearPrivateConfirm": "Befejezi a privát böngészési munkamenetet, és kijelentkezik minden webhelyről? A beállításokban megadott sütik nem változnak.",
+	"browserPrivateSession": "A böngésző privát munkamenetet használ, amely az alkalmazás bezárásakor törlődik. Ha az oldal letöltéséhez a webhely bejelentkezését választja, a munkamenet megfelelő sütijei ideiglenesen átkerülnek az yt-dlp-hez. Előfordulhat, hogy egyes sütik nem érhetők el; az yt-dlp saját sütiszabályait alkalmazza. A beállításokban megadott sütik külön lehetőségként maradnak meg.",
+	"browserClearPrivateConfirm": "Befejezi a privát munkamenetet, kijelentkezik minden webhelyről, és visszavonja a letöltésekhez adott bejelentkezési engedélyeket? A beállítások sütijei nem változnak.",
 	"browserScanning": "Az oldal vizsgálata…",
 	"browserDirectHint": "Indítson el egy videót, majd vizsgálja meg újra az oldalt. Csak az oldal hang- és videófájljainak közvetlen hivatkozásai jelennek meg lekérdezési paraméterek és URL-töredékek nélkül. A streamelési jegyzékfájlok nem támogatottak.",
 	"browserScanAgain": "Új keresés",
@@ -512,6 +512,10 @@
 	"browserScanStale": "Az oldal megváltozott. Vizsgálja meg újra.",
 	"browserPageChanged": "Az oldal megváltozott. Ellenőrizze a címet, és próbálja újra.",
 	"browserSubmitDraft": "A cím megnyitásához nyomja meg az ugrás gombot, az aktuális cím visszaállításához pedig az Escape billentyűt.",
-	"browserPrivateDownloadHint": "A letöltések nem használják a privát böngésző bejelentkezéseit.",
-	"browserUnavailableWindows": "A beépített böngésző naprakész Microsoft Edge WebView2 Runtime-ot igényel. Telepítse vagy frissítse a WebView2-t, majd próbálja újra. A címet külső böngészőben is megnyithatja, vagy elküldheti a letöltésekhez."
+	"browserPrivateDownloadHint": "Engedélyezze a webhely privát munkamenetéhez tartozó megfelelő sütik ideiglenes átadását az yt-dlp-nek az oldal letöltéséhez.",
+	"browserUnavailableWindows": "A beépített böngésző naprakész Microsoft Edge WebView2 Runtime-ot igényel. Telepítse vagy frissítse a WebView2-t, majd próbálja újra. A címet külső böngészőben is megnyithatja, vagy elküldheti a letöltésekhez.",
+	"browserUseSiteSession": "A webhely bejelentkezésének használata",
+	"browserPrivateMediaHint": "Zárja be az észlelt média listáját a webhely bejelentkezésének használatához az oldal letöltésekor.",
+	"browserPrivateUnavailableHint": "A bejelentkezés megosztása csak a beépített böngészőben betöltött HTTPS-oldalon érhető el.",
+	"browserCookieUnavailable": "Nem sikerült használható sütiket szerezni a webhelyről történő letöltéshez. Ellenőrizze, hogy bejelentkezett-e, vagy kapcsolja ki a webhely bejelentkezésének használatát, és próbálja újra."
 }
