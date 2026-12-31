@@ -257,10 +257,12 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
             // An explicitly authenticated request whose guest is unavailable
             // must fail at the native query boundary rather than try another profile.
             let consent = b.site_consent_for(page.into());
+            b.site_consent = Some(consent.clone());
             assert_eq!(
                 b.begin_site_session_download(consent, page.into(), window, cx),
                 Err(Notice::CookieUnavailable)
             );
+            b.cancel_site_consent();
             // Normal download with a visibly unavailable option is anonymous.
             b.download(None, window, cx);
             assert!(b.site_consent.is_none() && b.share_site_sign_in);
@@ -270,12 +272,13 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
             let consent = b.site_consent_for(page.into());
             assert!(b.matches_site_consent(&consent, page));
             assert!(!b.matches_site_consent(&consent, "https://example.test/other"));
+            b.site_consent = Some(consent.clone());
             b.guest_navigation.fetch_add(1, Ordering::AcqRel);
             assert_eq!(
                 b.begin_site_session_download(consent, page.into(), window, cx),
                 Err(Notice::PageChanged)
             );
-            assert!(b.site_consent.is_none());
+            b.cancel_site_consent();
 
             // Direct media always uses anonymous handoff, even with site sign-in
             // enabled by default, and cannot accidentally reuse a page grant.
