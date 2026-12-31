@@ -86,7 +86,7 @@ def marker_visible():
     return sum(count for count, color in pixels.getcolors(3072) if color == MARKER) > 30
 
 
-def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime):
+def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime, windows_warm_idle):
     profile = Path(tmp, "config", "ytdownloader-rs")
     profile.mkdir(parents=True)
     # A configured synthetic Preferences cookie must never flow through Browser.
@@ -102,7 +102,14 @@ def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime)
     recorded = Path(tmp, "fixture-args")
     recorded_cookie = Path(tmp, "fixture-cookie-capture")
     extractor.write_text("""#!/bin/sh
-if [ "$1" = "--version" ]; then echo 2026.01.01; exit 0; fi
+# Startup can also probe/update the supplied extractor asynchronously.
+# Keep those harmless stub invocations separate from the metadata capture.
+case "$1" in
+    --version) echo 2026.01.01; exit 0 ;;
+    --update|--update-to) exit 0 ;;
+    -j) ;;
+    *) exit 2 ;;
+esac
 umask 077
 printf '%s\\n' "$@" > "${0%/*}/fixture-args"
 for arg do
@@ -182,12 +189,25 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
             wait_for("app sidebar", lambda: command("find id:sidebar-label-Browser")["count"])
             entered_browser = time.monotonic()
             command("click id:sidebar-label-Browser")
+            click_complete = time.monotonic()
             wait_for("Browser landing page", lambda: command("find id:browser-welcome")["count"])
+            welcome_ready = time.monotonic()
             if windows_runtime:
-                print(f"TIMING: Windows Browser entry to visible welcome: {(time.monotonic() - entered_browser) * 1000:.0f} ms")
+                print(f"TIMING: Windows Browser click driver roundtrip: {(click_complete - entered_browser) * 1000:.0f} ms")
+                print(f"TIMING: Windows Browser entry to visible welcome: {(welcome_ready - entered_browser) * 1000:.0f} ms")
             if fixture.request_seen.is_set():
                 raise RuntimeError("Loopback fixture was contacted before the user chose a URL")
+            if windows_warm_idle:
+                idle_started = time.monotonic()
+                # Give deferred prewarming a chance to start on a fresh profile,
+                # independently of the immediate URL-priority scenario.
+                time.sleep(0.75)
+                print(f"TIMING: Windows deliberate welcome idle (warm scenario): {(time.monotonic() - idle_started) * 1000:.0f} ms")
+                if fixture.request_seen.is_set():
+                    raise RuntimeError("Prewarming contacted the fixture before submitting a URL")
+            typing_started = time.monotonic()
             command("type " + url)
+            typing_finished = time.monotonic()
             if fixture.request_seen.is_set():
                 raise RuntimeError("Loopback fixture was contacted before submitting the URL")
             first_submit = time.monotonic()
@@ -196,6 +216,9 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 if not fixture.loaded.wait(45):
                     raise RuntimeError(f"WebView2 did not execute the fixture (app exit: {app.poll()})")
                 print(f"TIMING: Windows first Enter to local fixture page loaded: {(fixture.painted_at - first_submit) * 1000:.0f} ms")
+                print(f"TIMING: Windows typing URL driver roundtrip: {(typing_finished - typing_started) * 1000:.0f} ms")
+                print(f"TIMING: Windows welcome to first Enter: {(first_submit - welcome_ready) * 1000:.0f} ms")
+                print(f"TIMING: Windows Browser entry to first local fixture page loaded: {(fixture.painted_at - entered_browser) * 1000:.0f} ms")
                 wait_for("Windows browser address updated after webview creation",
                          lambda: address_is(url + SPA_SUFFIX) and button_ready("browser-download"), timeout=10)
                 # Re-enter the address input and navigate again with a live guest.
@@ -352,6 +375,8 @@ if __name__ == "__main__":
                        help="exercise the no-native-view path without a display server")
     modes.add_argument("--windows-runtime", action="store_true",
                        help="native WebView2 navigation/crash check on Windows, no screenshots")
+    parser.add_argument("--windows-warm-idle", action="store_true",
+                        help="add a 750ms idle interval before typing in the Windows runtime scenario")
     parser.add_argument("--tls-cert", type=Path, help="trusted test localhost leaf certificate PEM")
     parser.add_argument("--tls-key", type=Path, help="test-only localhost private key PEM")
     parser.add_argument("--no-site-session", action="store_true",
@@ -361,6 +386,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key are required together")
+    if args.windows_warm_idle and not args.windows_runtime:
+        parser.error("--windows-warm-idle requires --windows-runtime")
     if args.windows_runtime and (os.name != "nt" or args.tls_cert or args.no_site_session or args.no_fixture_cookies):
         parser.error("--windows-runtime requires Windows and the HTTP fixture")
     if args.fallback and args.tls_cert:
@@ -382,6 +409,6 @@ if __name__ == "__main__":
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             base = "https://localhost" if server.tls else "http://127.0.0.1"
-            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.no_site_session, args.windows_runtime)
+            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.no_site_session, args.windows_runtime, args.windows_warm_idle)
         finally:
             server.shutdown()
