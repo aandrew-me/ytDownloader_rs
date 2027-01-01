@@ -2,40 +2,49 @@
 // after playback begins. Never expose a native IPC or filesystem API.
 (() => {
     // Playlist following works even on native HLS players without MediaSource.
-    let following;
-    function restore() {
-        if (!following) return;
-        const {video, muted, rate, paused, time} = following;
+    let following, nextHandle = 0;
+    const handles = new WeakMap();
+    // A handle identifies both the element and its current source. Never
+    // broadcast a signed media URL to locate an embedded player.
+    Object.defineProperty(window, "__ytdHandle", { value(video) {
+        const src = video.currentSrc;
+        if (!src || video.localName !== "video") return 0;
+        if (handles.get(video)?.src !== src)
+            handles.set(video, {src, id: ++nextHandle});
+        return handles.get(video).id;
+    }});
+    function restore(owner) {
+        if (!following || following.owner !== owner) return;
+        const {video, muted, rate, paused, time, src} = following;
         following = undefined;
-        if (paused) { video.pause(); video.currentTime = time; }
+        if (paused && video.currentSrc === src) { video.pause(); video.currentTime = time; }
         video.muted = muted;
         video.playbackRate = rate;
     }
-    window.addEventListener("pagehide", restore);
-    function follow(action) {
-        if (action === "restore") { restore(); return {}; }
+    window.addEventListener("pagehide", () => restore(following?.owner));
+    function follow(action, id, owner) {
+        if (action === "restore") { restore(owner); return {}; }
         if (action === "seen") {
-            if (!following || following.video.mediaKeys || following.video.webkitKeys) return null;
+            if (!following || following.owner !== owner || following.video.currentSrc !== following.src ||
+                following.video.mediaKeys || following.video.webkitKeys) return null;
             return {...window.__ytdSeen(), ended: following.video.ended};
         }
-        if (action !== "follow" || following || active) return null;
-        const videos = [...document.querySelectorAll("video")].filter(v =>
-            (v.currentSrc || v.src) && !v.mediaKeys && !v.webkitKeys);
-        const playing = videos.filter(v => !v.paused && !v.ended);
-        const video = playing.length === 1 ? playing[0] : videos.length === 1 ? videos[0] : null;
+        if (action !== "follow" || following || active || !id) return null;
+        const video = [...document.querySelectorAll("video")].find(v =>
+            handles.get(v)?.id === id && handles.get(v).src === v.currentSrc && !v.mediaKeys && !v.webkitKeys);
         if (!video) return null;
-        following = {video, muted:video.muted, rate:video.playbackRate, paused:video.paused, time:video.currentTime};
+        following = {owner, video, src:video.currentSrc, muted:video.muted, rate:video.playbackRate, paused:video.paused, time:video.currentTime};
         try {
             video.muted = true;
             if (video.currentTime > 0) video.currentTime = 0;
             video.playbackRate = 3;
-            video.play().catch(restore);
+            video.play().catch(() => restore(owner));
             return {};
-        } catch (_) { restore(); return null; }
+        } catch (_) { restore(owner); return null; }
     }
     let serial = 0, active;
     if (!window.MediaSource || !window.SourceBuffer) {
-        Object.defineProperty(window, "__ytdPlayback", { value: action => action === "list" ? [] : follow(action) });
+        Object.defineProperty(window, "__ytdPlayback", { value: (action, id, owner) => action === "list" ? [] : follow(action, id, owner) });
         return;
     }
     // Same append ordering and seek recovery as the main app's player-buffers.cjs.
@@ -170,8 +179,8 @@
         discard(p);
     };
     window.addEventListener("pagehide", () => { if (active) stop(active); });
-    Object.defineProperty(window, "__ytdPlayback", { value(action, id) {
-        if (id === 0) return follow(action);
+    Object.defineProperty(window, "__ytdPlayback", { value(action, id, owner) {
+        if (["follow", "seen", "restore"].includes(action)) return follow(action, id, owner);
         if (action === "list") {
             const list = [];
             for (const video of document.querySelectorAll("video")) {
@@ -185,12 +194,13 @@
         }
         const p = Array.from(sources.values()).find(entry => entry.id === id);
         if (!p) return null;
-        if (action === "stop") { stop(p); return true; }
+        if (action === "stop") { if (p.owner === owner) stop(p); return true; }
         const v = p.video;
         if (p.lost || !v || v.mediaKeys || v.webkitKeys || sources.get(v.currentSrc) !== p) return null;
         if (action === "start") {
             if (active || following) return null;
             active = p;
+            p.owner = owner;
             p.rate = v.playbackRate; p.muted = v.muted; p.paused = v.paused;
             p.time = v.currentTime;
             p.rewind = p.tracks.some(t => t.later.length && !t.end);
@@ -201,7 +211,7 @@
             p.startedWithAudio = p.tracks.some(t => t.kind === "audio");
             return { audio: p.startedWithAudio };
         }
-        if (active !== p) return null;
+        if (active !== p || p.owner !== owner) return null;
         if (p.startedWithAudio !== p.tracks.some(t => t.kind === "audio")) return null;
         const next = p.tracks.filter(t => t.items[0]?.ready)
             .sort((a,b) => a.items[0].end - b.items[0].end)[0];

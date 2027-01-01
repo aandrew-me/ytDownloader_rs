@@ -951,7 +951,7 @@ fn webview2_cross_origin_media() {
     let child = server(
         r#"<video></video><script>
     const video=document.querySelector("video");
-    Object.defineProperty(video,"currentSrc",{value:"blob:test"});
+    Object.defineProperty(video,"currentSrc",{value:new URL("/manifest", location.href).href});
     video.play=async()=>{};
     fetch('/manifest');
     </script>"#
@@ -995,7 +995,7 @@ fn webview2_cross_origin_media() {
         let seq = capture.request(frame, tx).unwrap();
         guest
             .evaluate_script(&format!(
-                r#"window.__ytdRoute({{ytdFrame:{frame},seq:{seq},id:0,action:"{action}"}})"#
+                r#"window.__ytdRoute({{ytdFrame:{frame},seq:{seq},id:1,owner:42,action:"{action}"}})"#
             ))
             .unwrap();
         loop {

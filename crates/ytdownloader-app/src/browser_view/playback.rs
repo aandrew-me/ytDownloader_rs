@@ -26,11 +26,18 @@ struct Reader {
 }
 
 impl BrowserView {
-    pub(super) fn playback(&self, player: (u32, u32), cx: &mut Context<Self>) -> Arc<dyn Playback> {
+    pub(super) fn playback(
+        &self,
+        player: (u32, u32),
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) -> Arc<dyn Playback> {
         let (tx, rx) = async_channel::bounded::<Request>(2);
         let epoch = self.guest_navigation.load(Ordering::Acquire);
         let generation = self.generation;
         let page = self.current.clone();
+        static NEXT_OWNER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
         let (frame, id) = player;
         cx.spawn(async move |view, cx| {
             while let Ok((action, reply)) = rx.recv().await {
@@ -46,12 +53,12 @@ impl BrowserView {
                             let raw = guest.read(cx).raw();
                             if frame != 0 {
                                 if let Some(seq) = v.capture.request(frame, reply) {
-                                    let script = format!(r#"window.__ytdRoute?.({{ytdFrame:{frame},seq:{seq},id:{id},action:"{action}"}})"#);
+                                    let script = format!(r#"window.__ytdRoute?.({{ytdFrame:{frame},seq:{seq},id:{id},owner:{owner},action:"{action}"}})"#);
                                     let _ = raw.evaluate_script(&script);
                                 }
                                 return;
                             }
-                            let script = format!(r#"window.__ytdPlayback?.("{action}",{id})"#);
+                            let script = format!(r#"window.__ytdPlayback?.("{action}",{id},{owner})"#);
                             let _ = raw.evaluate_script_with_callback(
                                 &script,
                                 move |json| {
@@ -69,7 +76,7 @@ impl BrowserView {
         .detach();
         Arc::new(Reader {
             tx,
-            follow: id == 0,
+            follow,
             seen: Default::default(),
             capture: self.capture.clone(),
         })
@@ -164,7 +171,11 @@ impl Playback for Reader {
     }
     fn begin(&self, cancel: &CancelHandle) -> Result<(), YtdlError> {
         self.seen.lock().map_err(|_| LOST)?.clear();
-        self.read("follow", cancel).map(|_| ())
+        // A cancelled read can race a successful JS acquisition. Cleanup
+        // is owner-checked in the frame, even when the reply was lost.
+        self.read("follow", cancel)
+            .map(|_| ())
+            .inspect_err(|_| self.finish())
     }
     fn finish(&self) {
         let _ = self.tx.try_send(("restore", mpsc::channel().0));

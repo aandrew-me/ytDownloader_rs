@@ -282,7 +282,7 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                     command("click id:browser-clear")
                     command("click id:browser-confirm-clear")
                     wait_for("cleared session", lambda: command("find id:browser-welcome")["count"])
-                    time.sleep(5)
+                    wait_for("WebView2 exit on Clear", lambda: not sample_memory(), timeout=15)
                     sample_memory("cleared")
                 print("PASS: native Windows WebView2 navigation and active text cursor, no early-exit crash")
                 return

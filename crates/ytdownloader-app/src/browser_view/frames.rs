@@ -15,7 +15,7 @@ struct State {
     frames: Vec<(u32, u32, Instant, Value)>,
     received: std::collections::VecDeque<String>,
     network: Vec<(String, String)>,
-    pending: Option<(u32, u64, mpsc::Sender<String>)>,
+    pending: std::collections::BTreeMap<(u32, u64), mpsc::Sender<String>>,
     sequence: u64,
 }
 impl Capture {
@@ -40,14 +40,17 @@ impl Capture {
             state.network.clear();
             state.received.clear();
             state.frames.clear();
-            state.pending = None;
+            state.pending.clear();
         }
     }
     pub(super) fn request(&self, frame: u32, reply: mpsc::Sender<String>) -> Option<u64> {
         let mut state = self.0.lock().ok()?;
         state.sequence += 1;
         let seq = state.sequence;
-        state.pending = Some((frame, seq, reply));
+        if state.pending.len() >= 32 {
+            state.pending.pop_first();
+        }
+        state.pending.insert((frame, seq), reply);
         Some(seq)
     }
     pub(super) fn receive(&self, raw: &str) {
@@ -62,12 +65,7 @@ impl Capture {
         };
         let Ok(mut state) = self.0.lock() else { return };
         if let Some(seq) = data["seq"].as_u64() {
-            if state
-                .pending
-                .as_ref()
-                .is_some_and(|(f, s, _)| (*f, *s) == (frame, seq))
-                && let Some((_, _, reply)) = state.pending.take()
-            {
+            if let Some(reply) = state.pending.remove(&(frame, seq)) {
                 let _ = reply.send(data["result"].to_string());
             }
         } else if raw.len() <= 128 * 1024
@@ -184,7 +182,7 @@ impl BrowserView {
             child["title"] = top["title"].clone();
             for mut row in parse_snapshot(page, &child.to_string()) {
                 if rows.len() >= 32 {
-                    return rows;
+                    break;
                 }
                 row.frame = *frame;
                 if let Some((_, id)) = row.player {
@@ -222,6 +220,27 @@ impl BrowserView {
         for row in parse_snapshot(url, &top.to_string()) {
             if rows.len() < 32 && !rows.iter().any(|r| r.url == row.url) {
                 rows.push(row);
+            }
+        }
+        // Worker responses have no reliable frame attribution. Only a URL
+        // also present in the selected track can establish a segment host.
+        if !state.received.is_empty() {
+            let observed = Arc::new(
+                state
+                    .received
+                    .iter()
+                    .rev()
+                    .take(512)
+                    .filter_map(|entry| crate::browser_media::http_url(entry.split(' ').next()?))
+                    .filter(|target| crate::browser_media::allowed(&parent, target))
+                    .collect(),
+            );
+            for row in &mut rows {
+                if matches!(row.kind.as_str(), "HLS" | "DASH")
+                    && let Some(media) = Arc::get_mut(&mut row.media)
+                {
+                    media.set_observed_segments(Arc::clone(&observed));
+                }
             }
         }
         rows

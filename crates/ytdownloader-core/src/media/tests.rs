@@ -13,6 +13,13 @@ use std::{
 fn hls_resolves_ranges_and_rejects_incomplete_or_protected_input() {
     let base = Url::parse("https://cdn.example/path/master.m3u8").unwrap();
     let body = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:10@0\nclip.mp4\n#EXTINF:4,\n#EXT-X-BYTERANGE:5\nclip.mp4\n#EXT-X-ENDLIST\n";
+    assert!(
+        hls::parse(
+            &base,
+            &body.replace("#EXTINF:4,", "#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,")
+        )
+        .is_ok()
+    );
     let list = hls::parse(&base, body).unwrap();
     let Source::Parts(parts) = &list.tracks[0].source else {
         panic!()
@@ -58,6 +65,55 @@ fn dash_templates_are_bounded() {
             &xml.replace("<Period>", "<Period><ContentProtection/>")
         )
         .is_err()
+    );
+}
+
+#[test]
+fn dash_inherits_partial_templates_and_offsets_negative_repeats() {
+    let url = Url::parse("https://example.test/index.mpd").unwrap();
+    let xml = r#"<MPD mediaPresentationDuration="PT4S"><Period>
+    <SegmentTemplate timescale="1" presentationTimeOffset="100"/>
+    <AdaptationSet mimeType="video/mp4">
+    <SegmentTemplate media="$Time$.m4s"><SegmentTimeline><S t="100" d="2" r="-1"/></SegmentTimeline></SegmentTemplate>
+    <Representation id="hi"><SegmentTemplate initialization="hi.mp4"/></Representation>
+    </AdaptationSet></Period></MPD>"#;
+    let list = dash::parse(&url, xml).unwrap();
+    let Source::Parts(parts) = &list.tracks[0].source else {
+        panic!()
+    };
+    assert_eq!(
+        parts.iter().map(|p| p.url.path()).collect::<Vec<_>>(),
+        ["/hi.mp4", "/100.m4s", "/102.m4s"]
+    );
+}
+
+#[test]
+fn only_matched_track_urls_add_native_hosts() {
+    let base = Url::parse("https://example.test/playlist.m3u8").unwrap();
+    let mut media = BrowserMedia::new(
+        base.clone(),
+        base.origin(),
+        "HLS".into(),
+        String::new(),
+        vec![],
+    );
+    let part = Part {
+        url: Url::parse("https://cdn.test/segment.ts").unwrap(),
+        range: None,
+    };
+    let other = Url::parse("https://other.test/segment.ts").unwrap();
+    media.set_observed_segments(Arc::new(HashSet::from([part.url.clone(), other])));
+    assert_eq!(
+        media.segment_hosts(std::slice::from_ref(&part)),
+        HashSet::from([part.url.origin()])
+    );
+    assert!(
+        media
+            .segment_hosts(&[Part {
+                url: Url::parse("https://cdn.test/unrelated.ts").unwrap(),
+                range: None
+            }])
+            .is_empty()
     );
 }
 
@@ -274,4 +330,96 @@ fn native_downloads_without_extractor() {
     );
     tx.send(()).unwrap();
     thread.join().unwrap();
+}
+
+#[test]
+fn webm_capture_preserves_vp8_and_audio_with_long_duplicate_names() {
+    struct Capture;
+    impl Playback for Capture {
+        fn save(
+            &self,
+            dir: &Path,
+            _: &CancelHandle,
+            _: &mut dyn FnMut(crate::ytdlp::ProgressEvent),
+        ) -> Result<Vec<std::path::PathBuf>> {
+            let video = dir.join("video.webm");
+            let result = new_command(Path::new("ffmpeg"))
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=64x64:rate=5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libvpx",
+                    "-c:a",
+                    "libopus",
+                ])
+                .arg(&video)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(vec![video])
+        }
+    }
+    if ["ffmpeg", "ffprobe"].iter().any(|name| {
+        new_command(Path::new(name))
+            .arg("-version")
+            .output()
+            .is_err()
+    }) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let url = Url::parse("https://example.test/").unwrap();
+    let job = MediaJob {
+        media: Arc::new(BrowserMedia::new(
+            url.clone(),
+            url.origin(),
+            "MSE".into(),
+            String::new(),
+            vec![],
+        )),
+        playback: Some(Arc::new(Capture)),
+        quality: 0,
+    };
+    let bins = BinaryPaths {
+        ffmpeg: Some("ffmpeg".into()),
+        ..Default::default()
+    };
+    for suffix in [".mkv", " (1).mkv"] {
+        let path = job
+            .run(
+                &bins,
+                &ProxyPolicy::Direct,
+                dir.path(),
+                &"界".repeat(140),
+                &CancelHandle::new(),
+                |_| {},
+            )
+            .unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() <= 255 && name.ends_with(suffix));
+        let result = new_command(Path::new("ffprobe"))
+            .args(["-v", "error", "-show_entries", "stream=codec_name"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let streams = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            streams.contains("vp8") && streams.contains("opus"),
+            "{streams}"
+        );
+    }
 }
