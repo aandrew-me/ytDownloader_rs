@@ -22,10 +22,13 @@ jobs:
         include:
           - name: Linux workspace
             os: ubuntu-24.04
+            media_driver: xvfb-run -a /usr/bin/python3
           - name: Windows app and core
             os: windows-latest
-          - name: macOS app
+            media_driver: python
+          - name: macOS app and media
             os: macos-latest
+            media_driver: python3
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,7 +51,33 @@ jobs:
           pkg-config --atleast-version=2.38 webkit2gtk-4.1
           pkg-config --modversion fontconfig
 
-      - name: Test workspace
+      - name: Install FFmpeg and FFprobe on macOS
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg and FFprobe on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
+              !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+          }
+
+      # Some local fixtures skip when these tools are absent. Require them in CI.
+      - name: Verify browser media test dependencies
+        shell: python
+        run: |
+          import subprocess
+          subprocess.run(["node", "--version"], check=True)
+          subprocess.run(["ffmpeg", "-version"], check=True)
+          subprocess.run(["ffprobe", "-version"], check=True)
+          listing = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True)
+          encoders = {line.split()[1] for line in listing.splitlines() if len(line.split()) >= 2}
+          missing = {"libx264", "aac", "libvpx", "libopus"} - encoders
+          if missing:
+              raise SystemExit(f"Missing FFmpeg encoders: {sorted(missing)}")
+
+      - name: Test workspace including media fixtures and playback
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --locked --workspace
 
@@ -66,18 +95,44 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --locked --workspace -- -D warnings
 
-      - name: Test Windows core and subprocess behavior
+      - name: Test Windows core, media fixtures and subprocess behavior
         if: runner.os == 'Windows'
         run: cargo test --locked -p ytdownloader-core
+
+      - name: Test macOS media transfers, cancellation and partial files
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p ytdownloader-core --lib "media::"
+
+      - name: Test browser detection, cookie scope, playback recovery and stop versus cancel
+        if: runner.os != 'Linux'
+        run: >-
+          cargo test --locked -p ytdownloader-app --bin ytdownloader-rs --
+          browser_media::tests:: browser_view::playback::tests::
+          browser_session::tests::media_cookie_redirect_scope
+
+      - name: Test WebView2 nested cross-origin frames and response capture
+        if: runner.os == 'Windows'
+        run: |
+          $testName = 'browser_view::native::webview2_cross_origin_media'
+          $output = cargo test --locked -p ytdownloader-app --bin ytdownloader-rs $testName -- --exact --ignored
+          if ($LASTEXITCODE -ne 0) { $output; exit $LASTEXITCODE }
+          $output
+          if ($output -notcontains "test $testName ... ok") { throw "WebView2 test did not run" }
 
       - name: Check native app and platform webview bindings
         if: runner.os != 'Linux'
         run: cargo check --locked -p ytdownloader-app
 
+      - name: Build native browser with the GPUI test driver
+        run: cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+
+      - name: Verify nested video detection and single-use HLS in the native media picker
+        timeout-minutes: 4
+        run: ${{ matrix.media_driver }} scripts/smoke_browser.py --media target/debug/ytdownloader-rs${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - name: Exercise actual WebView2 creation and address input on Windows
         if: runner.os == 'Windows'
         run: |
-          cargo build --locked -p ytdownloader-app --features gpui-kit/driver
           python scripts/smoke_browser.py --windows-runtime target/debug/ytdownloader-rs.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil
@@ -86,7 +141,6 @@ jobs:
       - name: Exercise the actual embedded WebKit browser on X11
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked -p ytdownloader-app --features gpui-kit/driver
           xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
           /usr/bin/python3 scripts/smoke_browser.py --offscreen-fallback target/debug/ytdownloader-rs
 

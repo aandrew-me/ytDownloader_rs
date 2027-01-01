@@ -19,6 +19,7 @@ const MAX_JAR_BYTES: usize = 64 * 1024;
 
 /// No external browser store is accepted. BrowserView owns the private authority.
 pub(crate) struct SessionAuthority {
+    pub(crate) media_active: Arc<std::sync::atomic::AtomicBool>,
     inner: Mutex<Authority>,
 }
 struct Authority {
@@ -93,6 +94,7 @@ pub(crate) fn canonical(url: &str) -> Option<String> {
 impl SessionAuthority {
     pub(crate) fn new() -> Self {
         Self {
+            media_active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             inner: Mutex::new(Authority {
                 closed: false,
                 grants: Vec::new(),
@@ -143,6 +145,8 @@ impl SessionAuthority {
 
     /// The current guest's Clear action invalidates only its own grants.
     pub(crate) fn revoke(&self) {
+        self.media_active
+            .store(false, std::sync::atomic::Ordering::Release);
         if let Ok(mut authority) = self.inner.lock() {
             authority.closed = true;
             for weak in authority.grants.drain(..) {
@@ -264,6 +268,51 @@ impl Drop for ProcessCookies {
             g.active = None;
         }
     }
+}
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub(crate) fn media_cookies(
+    page: &str,
+    cookies: Vec<wry::cookie::Cookie<'static>>,
+) -> Option<ytdownloader_core::media::CookieLookup> {
+    let source = url::Url::parse(&canonical(page)?).ok()?.origin();
+    let (mut rows, expiry) = scoped_rows(page, cookies).ok()?;
+    let mut values = Vec::new();
+    for row in rows.split(|&v| v == b'\n') {
+        let fields: Vec<_> = row.split(|&v| v == b'\t').collect();
+        if let [_, _, path, _, _, name, value] = fields.as_slice() {
+            values.push((
+                String::from_utf8_lossy(path).into_owned(),
+                format!(
+                    "{}={}",
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(value)
+                ),
+            ));
+        }
+    }
+    wipe(&mut rows);
+    values.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    let deadline = Instant::now() + GRANT_TTL;
+    Some(Arc::new(move |url| {
+        if url.origin() != source
+            || Instant::now() >= deadline
+            || expiry.is_some_and(|t| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(true, |now| now.as_secs() >= t)
+            })
+        {
+            return None;
+        }
+        let header = values
+            .iter()
+            .filter(|(path, _)| path_matches(url.path(), path))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        (!header.is_empty()).then_some(header)
+    }))
 }
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -419,6 +468,26 @@ mod tests {
             .secure(true)
             .http_only(true)
             .build()
+    }
+
+    #[test]
+    fn media_cookie_redirect_scope() {
+        let lookup = media_cookies(
+            "https://www.example.test/watch/clip",
+            vec![cookie("exact", "www.example.test", "/watch")],
+        )
+        .unwrap();
+        for path in [
+            "https://www.example.test/watchlist",
+            "https://other.example.test/watch",
+            "http://www.example.test/watch",
+            "https://www.example.test:8443/watch",
+        ] {
+            assert!(lookup(&url::Url::parse(path).unwrap()).is_none());
+        }
+        assert!(
+            lookup(&url::Url::parse("https://www.example.test/watch/segment").unwrap()).is_some()
+        );
     }
 
     #[test]

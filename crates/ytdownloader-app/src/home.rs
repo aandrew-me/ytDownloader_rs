@@ -623,6 +623,7 @@ fn spec_format_hint(mode: &DownloadMode) -> String {
 
 #[derive(Debug, Clone)]
 pub enum HomeEvent {
+    DetectedMedia(String),
     OpenPlaylist(String),
 }
 
@@ -1262,6 +1263,9 @@ impl HomeView {
                         Err(err) => {
 
                             if let Some(grant) = view.preview_embedded.take() { grant.revoke(); }
+                            if origin.is_browser() && eligible_media_fallback(&err) {
+                                cx.emit(HomeEvent::DetectedMedia(raw_url.clone()));
+                            }
                             let msg = if origin.is_browser() {
                                 localized_grant_message(&view.state.read(cx).translations, &browser_error(&err))
                             } else {
@@ -2296,7 +2300,8 @@ impl HomeView {
             let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
             let mut throttle = ProgressThrottle::default();
             let res = (|| {
-                if let Some(job) = media_job {
+                if let Some(mut job) = media_job {
+                    job.template.clone_from(&spec.filename_template);
                     let path = job.run(&binaries, &policy, &spec.download_dir, &spec.title, &cancel,
                         |event| throttle.push(event, &send))?;
                     let size = std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
@@ -2437,13 +2442,20 @@ impl HomeView {
                                         entry.status = DownloadStatus::Cancelled;
                                     }
                                     Err(err) => {
-                                        let msg = if browser_origin {
+                                        let msg = if let (Some(job), YtdlError::MediaHttp {status,part}) = (&entry.media_job, &err) {
+                                            let tr = &view.state.read(cx).translations;
+                                            let position = if *part == 0 {String::new()} else {format!(" · #{part}")};
+                                            format!("{} · {}{} · HTTP {status} · {}",job.media.kind(), entry.tag_label,position,tr.t("browserScanAgain"))
+                                        } else if browser_origin {
                                             localized_grant_message(&view.state.read(cx).translations, &browser_error(&err))
                                         } else {
                                             err.to_string()
                                         };
                                         entry.status_text = "Failed".into();
                                         entry.status = DownloadStatus::Failed(msg);
+                                        if browser_origin && entry.media_job.is_none() && eligible_media_fallback(&err) {
+                                            cx.emit(HomeEvent::DetectedMedia(entry.spec.url.clone()));
+                                        }
                                     }
                                 }
                                 view.process_queue(cx);
@@ -5556,6 +5568,17 @@ fn localized_grant_message(tr: &ytdownloader_core::i18n::Translations, text: &st
         GRANT_PREPARE_FAILED => tr_or(tr, "browserGrantPrepareFailed", GRANT_PREPARE_FAILED),
         GRANT_CHAPTERS => tr_or(tr, "browserGrantChapters", GRANT_CHAPTERS),
         _ => text.to_string(),
+    }
+}
+
+fn eligible_media_fallback(err:&YtdlError)->bool {
+    match err {
+        YtdlError::Parse(_) => true,
+        YtdlError::ProcessFailed(raw) => {
+            let text=raw.to_ascii_lowercase();
+            ["unsupported url","no suitable extractor","http error 403","forbidden","no video formats","requested format","unable to extract"].iter().any(|message|text.contains(message))
+        }
+        _=>false
     }
 }
 

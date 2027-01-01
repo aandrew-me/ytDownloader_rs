@@ -199,6 +199,8 @@ pub(crate) struct BrowserView {
     privacy: bool,
     confirm_clear: bool,
     capture: frames::Capture,
+    recording: std::sync::Weak<playback::Reader>,
+    hidden_sources: std::collections::HashSet<String>,
     media_count: usize,
     media_open: bool,
     scanning: bool,
@@ -214,6 +216,7 @@ pub(crate) struct BrowserView {
     media: Vec<MediaCandidate>,
     status: Option<Notice>,
     generation: u64,
+    scan_cancel: ytdownloader_core::ytdlp::CancelHandle,
     scan_generation: u64,
     _input: Subscription,
     // URL changes via pushState/replaceState have no page-load event. Poll only while a
@@ -236,6 +239,7 @@ pub(crate) struct BrowserView {
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 enum GuestEvent {
+    Retry(u64, usize, u64),
     Load(u64, bool, std::time::Instant),
     Media(u64, u64, String, String),
     Count(u64, u64, String, String),
@@ -295,6 +299,8 @@ impl BrowserView {
             privacy: false,
             confirm_clear: false,
             capture: Default::default(),
+            recording: Default::default(),
+            hidden_sources: Default::default(),
             media_count: 0,
             media_open: false,
             scanning: false,
@@ -306,6 +312,7 @@ impl BrowserView {
             media: vec![],
             status: None,
             generation: 0,
+            scan_cancel: ytdownloader_core::ytdlp::CancelHandle::new(),
             scan_generation: 0,
             _input: input,
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -386,6 +393,7 @@ impl BrowserView {
     }
 
     fn invalidate_media(&mut self) {
+        self.scan_cancel.cancel();
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.media.clear();
         self.media_count = 0;
@@ -626,6 +634,7 @@ impl BrowserView {
         if !self.loading {
             self.capture.clear();
         }
+        self.hidden_sources.clear();
         self.current = Some(url.clone());
         self.cancel_site_consent();
         self.invalidate_media();
@@ -668,6 +677,7 @@ impl BrowserView {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Reset only this app's ephemeral WebView, never a user's desktop-browser
         // profile, saved Preferences, history, or downloaded files.
+        self.hidden_sources.clear();
         self.cookie_authority.revoke();
         self.cookie_authority = SessionAuthority::new();
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -680,7 +690,7 @@ impl BrowserView {
         self.status = Some(Notice::Cleared);
         cx.notify();
     }
-    fn scan(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn scan(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.loading || self.confirm_clear || !self.active {
             return;
         }
@@ -691,6 +701,8 @@ impl BrowserView {
             let tx = self.tx.clone();
             let epoch = self.generation;
             self.scan_generation = self.scan_generation.wrapping_add(1);
+            self.scan_cancel.cancel();
+            self.scan_cancel = ytdownloader_core::ytdlp::CancelHandle::new();
             let scan = self.scan_generation;
             self.media.clear();
             self.site_consent = None;
@@ -767,6 +779,26 @@ impl BrowserView {
         });
         cx.notify();
     }
+    fn filter_children(&mut self) {
+        let candidates: std::collections::HashSet<_> =
+            self.media.iter().map(|r| r.url.as_str()).collect();
+        let hidden: std::collections::HashSet<_> = self
+            .media
+            .iter()
+            .flat_map(|r| {
+                r.media
+                    .children()
+                    .filter(|u| *u != r.url && candidates.contains(u))
+            })
+            .map(str::to_owned)
+            .collect();
+        for row in &mut self.media {
+            row.hidden = row.player.is_none() && hidden.contains(&row.url);
+        }
+        self.hidden_sources = hidden;
+        self.media_count = self.media.iter().filter(|r| !r.hidden).count();
+    }
+
     fn load_qualities(&self, cx: &mut Context<Self>) {
         let scan = self.scan_generation;
         let policy = self.state.read(cx).proxy_policy.clone();
@@ -787,12 +819,20 @@ impl BrowserView {
             let observed = observed.clone();
             let tasks: Vec<_> = sources.iter().skip(lane).step_by(3).cloned().collect();
             let proxy = policy.clone();
+            let cancel = self.scan_cancel.clone();
+            let tx = self.tx.clone();
             cx.spawn(async move |view, cx| {
                 for (index, media) in tasks {
                     let policy = proxy.clone();
+                    let cancel = cancel.clone();
+                    let tx = tx.clone();
                     let result = cx
                         .background_executor()
-                        .spawn(async move { media.inspect(&policy) })
+                        .spawn(async move {
+                            media.inspect_with_cancel(&policy, &cancel, |seconds| {
+                                let _ = tx.try_send(GuestEvent::Retry(scan, index, seconds));
+                            })
+                        })
                         .await;
                     if !view
                         .update(cx, |v, cx| {
@@ -802,6 +842,7 @@ impl BrowserView {
                             let Some(row) = v.media.get_mut(index) else {
                                 return false;
                             };
+                            row.error = None;
                             match result {
                                 Ok(meta) => {
                                     row.duration = meta.duration.unwrap_or(row.duration);
@@ -838,8 +879,20 @@ impl BrowserView {
                                         })
                                         .collect();
                                 }
+                                Err(ytdownloader_core::ytdlp::YtdlError::MediaHttp {
+                                    status,
+                                    ..
+                                }) => {
+                                    let tr = &v.state.read(cx).translations;
+                                    row.error = Some(format!(
+                                        "{} · HTTP {status} · {}",
+                                        row.kind,
+                                        tr.t("browserScanAgain")
+                                    ));
+                                }
                                 Err(err) => row.error = Some(err.to_string()),
                             }
+                            v.filter_children();
                             cx.notify();
                             true
                         })
@@ -865,6 +918,10 @@ impl BrowserView {
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| item.kind.clone())
         };
+        let playback = player.map(|id| self.playback(id, item.kind == "HLS", cx));
+        if let Some(reader) = &playback {
+            self.recording = Arc::downgrade(reader);
+        }
         let selection = crate::browser_media::Selection {
             url: item.url.clone(),
             title: item.title.clone(),
@@ -873,7 +930,10 @@ impl BrowserView {
             job: ytdownloader_core::media::MediaJob {
                 media: item.media.clone(),
                 quality: quality.map_or(0, |(i, _)| *i),
-                playback: player.map(|id| self.playback(id, item.kind == "HLS", cx)),
+                audio: item.audio_selection(&self.media),
+                template: None,
+                playback: playback
+                    .map(|reader| reader as Arc<dyn ytdownloader_core::media::Playback>),
             },
         };
         self.cancel_site_consent();

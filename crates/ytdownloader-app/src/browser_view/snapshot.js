@@ -21,7 +21,7 @@
             details.push(player ? [
                 Math.trunc(player.videoWidth || 0), Math.trunc(player.videoHeight || 0),
                 Number.isFinite(player.duration) ? Math.trunc(player.duration) : 0,
-                window.__ytdHandle?.(player) || 0
+                window.__ytdHandle?.(player) || 0, (player.poster || "").slice(0, 2048)
             ] : null);
         } catch (_) {}
     };
@@ -63,6 +63,15 @@
             }
         } catch (_) {}
     }
-    return { token: window.__ytdScan?.(), page, sources, details, types, players: players.slice(0, 8), origins: [...origins],
+    const manifests = [];
+    let budget = 48000;
+    for (const [url,text] of window.__ytdManifests?.() || []) {
+        if (!seen.has(url)) continue;
+        const size = JSON.stringify([url,text]).length;
+        if (size > budget) continue;
+        budget -= size;
+        manifests.push([url,text]);
+    }
+    return { manifests, token: window.__ytdScan?.(), page, sources, details, types, players: players.slice(0, 8), origins: [...origins],
         title: (document.title || "").slice(0, 160), agent: (window.navigator?.userAgent || "").slice(0,512) };
 })()

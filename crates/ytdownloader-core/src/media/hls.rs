@@ -80,7 +80,9 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
                         return Err(INVALID);
                     }
                 }
-                parts.push(part(base, &segment.uri, segment.byte_range, parts.last())?);
+                let mut next = part(base, &segment.uri, segment.byte_range, parts.last())?;
+                next.duration_ms = (f64::from(segment.duration) * 1000.).round() as u64;
+                parts.push(next);
             }
             catalog.duration = Some(duration);
             catalog.add(format("mp4", false), Source::Parts(parts), None)?;
@@ -105,5 +107,9 @@ fn part(base: &Url, uri: &str, range: Option<ByteRange>, previous: Option<&Part>
     } else {
         None
     };
-    Ok(Part { url, range })
+    Ok(Part {
+        url,
+        range,
+        duration_ms: 0,
+    })
 }

@@ -30,11 +30,26 @@ pub(crate) struct MediaCandidate {
     pub media: Arc<BrowserMedia>,
     pub qualities: Vec<(usize, String)>,
     pub selected: usize,
+    pub audio: Option<usize>,
+    pub poster: Option<String>,
+    pub hidden: bool,
     pub error: Option<String>,
     pub lost: bool,
     pub frame: u32,
     pub follow_id: Option<u32>,
     pub player: Option<(u32, u32)>,
+}
+
+impl MediaCandidate {
+    pub fn audio_selection(&self, rows: &[Self]) -> Option<usize> {
+        let quality = self.qualities.get(self.selected)?.0;
+        let observed: Vec<_> = rows
+            .iter()
+            .filter(|r| r.kind == "HLS")
+            .map(|r| r.url.clone())
+            .collect();
+        self.media.preferred_audio(quality, self.audio, &observed)
+    }
 }
 
 pub(crate) fn http_url(raw: &str) -> Option<Url> {
@@ -183,6 +198,9 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
         )),
         qualities: vec![],
         selected: 0,
+        audio: None,
+        poster: None,
+        hidden: false,
         error: None,
     };
     for (i, source) in sources.iter().take(MAX_SOURCES).enumerate() {
@@ -217,6 +235,13 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
             .and_then(Value::as_f64)
             .unwrap_or(0.);
         let mut candidate = make(&url, format, label, duration, None);
+        candidate.poster = data["details"][i][4]
+            .as_str()
+            .and_then(http_url)
+            .filter(|u| {
+                u.origin() == page.origin() && u.query().is_none() && u.fragment().is_none()
+            })
+            .map(String::from);
         if format == "HLS" {
             candidate.follow_id = data["details"][i][3]
                 .as_u64()
@@ -459,7 +484,7 @@ mod tests {
             assert.deepEqual(__ytdPlayback("list"),[[1,1280,720,10,false]]);
             assert.equal(__ytdPlayback("start",1).audio,true);
             assert.equal(video.muted,true);
-            assert.equal(video.playbackRate,3);
+            assert.equal(video.playbackRate,20);
             let size=0;
             for(let i=0;i<2;i++) size+=Buffer.from(__ytdPlayback("take",1).data,"base64").length;
             assert.equal(size,280000);
@@ -493,7 +518,9 @@ mod tests {
             const second = {...first, paused:false, currentSrc:"https://cdn.test/b.m3u8"};
             document.querySelectorAll = () => [first,second];
             const handle = __ytdHandle(first);
-            assert.deepEqual(__ytdPlayback("follow",handle,10),{});
+            let rate = 1;
+            Object.defineProperty(first, "playbackRate", { get:()=>rate, set:v=>{if(v>16)throw Error();rate=Math.min(v,8);} });
+            assert.deepEqual(__ytdPlayback("follow",handle,10),{rate:8});
             assert.equal(first.muted,true);
             assert.equal(second.muted,false);
             assert.equal(__ytdPlayback("follow",handle,11),null);

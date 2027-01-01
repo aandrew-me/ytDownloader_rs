@@ -250,6 +250,8 @@ impl BrowserView {
         )
         .with_url(url);
         let view = gpui_webview::WebView::build(builder, window, cx).map_err(|_| ())?;
+        #[cfg(target_os = "linux")]
+        self.capture.install(view.raw());
         self.guest = Some(cx.new(|_| view));
         Ok(())
     }
@@ -572,7 +574,7 @@ impl BrowserView {
     }
     /// Re-read the engine's *actual* top-level URL at every handoff; history.pushState
     /// and redirects need not emit a full page-load callback.
-    pub(super) fn live_url(&self, _cx: &App) -> Option<String> {
+    pub(crate) fn live_url(&self, _cx: &App) -> Option<String> {
         if self.home {
             return None;
         }
@@ -628,7 +630,10 @@ impl BrowserView {
                                     },
                                 );
                             }
-                            if (!v.loading && v.refresh_location(window, cx)) || expired {
+                            if (!v.loading && v.refresh_location(window, cx))
+                                || expired
+                                || v.recording.strong_count() > 0
+                            {
                                 cx.notify();
                             }
                         })
@@ -737,6 +742,7 @@ impl BrowserView {
                     self.site_consent = None;
                 }
                 if loading {
+                    self.hidden_sources.clear();
                     self.invalidate_media();
                     self.cancel_site_consent();
                 }
@@ -768,13 +774,27 @@ impl BrowserView {
                 self.departing = None;
                 self.refresh_location(window, cx);
             }
+            GuestEvent::Retry(scan, index, seconds)
+                if self.media_open && scan == self.scan_generation =>
+            {
+                let retry = self.t(cx, "retry", "Retry");
+                if let Some(row) = self.media.get_mut(index)
+                    && row.qualities.is_empty()
+                {
+                    row.error = Some(format!("{retry} · {seconds}s"));
+                }
+            }
             GuestEvent::Count(epoch, scan, url, snapshot)
                 if self.generation == epoch
                     && self.scan_generation == scan
                     && !self.media_open
                     && self.current.as_ref() == Some(&url) =>
             {
-                let count = self.candidates(&url, &snapshot).len();
+                let count = self
+                    .candidates(&url, &snapshot)
+                    .iter()
+                    .filter(|row| row.player.is_some() || !self.hidden_sources.contains(&row.url))
+                    .count();
                 if count == self.media_count {
                     return;
                 }
@@ -790,7 +810,64 @@ impl BrowserView {
                     vec![]
                 };
                 self.media_count = self.media.len();
-                self.load_qualities(cx);
+                if self.share_site_sign_in
+                    && crate::browser_session::canonical(&url).is_some()
+                    && !self.media.is_empty()
+                    && let Some(guest) = &self.guest
+                {
+                    let handle = guest.read(cx).handle();
+                    let consent = self.site_consent_for(url.clone());
+                    self.scanning = true;
+                    let active = self.cookie_authority.media_active.clone();
+                    let rows = std::mem::take(&mut self.media);
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1))
+                            .await;
+                        let valid = |v: &Self, cx: &App| {
+                            v.scan_generation == scan
+                                && v.matches_site_consent(&consent, &url)
+                                && v.share_site_sign_in
+                                && v.live_url(cx).as_deref() == Some(&url)
+                        };
+                        let cookies =
+                            if view.update(cx, |v, cx| valid(v, cx)).unwrap_or(false) {
+                                handle.raw().cookies_for_url(&url).ok().and_then(|jar| {
+                                    crate::browser_session::media_cookies(&url, jar)
+                                })
+                            } else {
+                                None
+                            };
+                        drop(handle);
+                        let _ = view.update(cx, |v, cx| {
+                            if scan != v.scan_generation {
+                                return;
+                            }
+                            v.scanning = false;
+                            if valid(v, cx) {
+                                if let Some(lookup) = cookies {
+                                    let lookup: ytdownloader_core::media::CookieLookup =
+                                        Arc::new(move |url| {
+                                            if active.load(Ordering::Acquire) {
+                                                lookup(url)
+                                            } else {
+                                                None
+                                            }
+                                        });
+                                    for row in &rows {
+                                        row.media.set_cookies(lookup.clone());
+                                    }
+                                }
+                                v.media = rows;
+                                v.load_qualities(cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.load_qualities(cx);
+                }
             }
             _ => return,
         }
@@ -957,7 +1034,8 @@ fn webview2_cross_origin_media() {
     </script>"#
             .into(),
     );
-    let top = server(format!("<iframe src='{child}'></iframe>"));
+    let middle = server(format!("<iframe src='{child}'></iframe>"));
+    let top = server(format!("<iframe src='{middle}'></iframe>"));
     let dir = tempfile::tempdir().unwrap();
     let mut context = wry::WebContext::new(Some(dir.path().into()));
     let capture = super::frames::Capture::default();

@@ -1,9 +1,10 @@
-"""Exercise the Linux app's actual Browser UI and WebKit surface on a clean Xvfb display.
+"""Exercise the app's native Browser UI using a disposable profile and loopback server.
 
 cargo build --locked -p ytdownloader-app --features gpui-kit/driver
 xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py target/debug/ytdownloader-rs
 
-Uses a debug-only GPUI stdin driver, a loopback-only fixture and Pillow's X11 capture.
+Use --media on Windows, macOS or Linux to test the picker without screenshots.
+The Linux rendering checks also use Pillow's X11 capture.
 """
 
 import argparse
@@ -34,7 +35,9 @@ class FixtureServer(ThreadingHTTPServer):
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/painted":
+        if self.server.media and self.path in ("/fixture", "/outer", "/player", "/manifest"):
+            self.serve_media()
+        elif self.path == "/painted":
             if self.server.session_cookies and SESSION_COOKIE not in self.headers.get("Cookie", "").split("; "):
                 # Native opt-out is meaningful only if the page actually holds a cookie.
                 self.send_error(403)
@@ -64,6 +67,38 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def serve_media(self):
+        mime = "text/html; charset=utf-8"
+        if self.path == "/manifest":
+            # A second GET would hide a failure to reuse the player's response.
+            with self.server.manifest_lock:
+                self.server.manifest_requests += 1
+                if self.server.manifest_requests != 1:
+                    self.send_error(403)
+                    return
+            mime = "application/vnd.apple.mpegurl"
+            body = b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nclip.ts\n#EXT-X-ENDLIST\n"
+        elif self.path == "/outer":
+            body = b'<iframe src="/player"></iframe>'
+        elif self.path == "/player":
+            # No network request for this URL. Only a frame snapshot can find it.
+            body = b"""<video></video><script>
+                Object.defineProperty(document.querySelector('video'), 'currentSrc',
+                    {value: new URL('/nested.mp4', location.href).href});
+                </script>"""
+        else:
+            body = b"""<!doctype html><title>Media fixture</title><iframe src="/outer"></iframe>
+                <script>addEventListener('load', async () => {
+                    await (await fetch('/manifest')).text();
+                    await fetch('/painted');
+                });</script>"""
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *_):
         pass
 
@@ -87,7 +122,8 @@ def marker_visible():
 
 
 def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime, windows_memory):
-    profile = Path(tmp, "config", "ytdownloader-rs")
+    config = Path(tmp, "Library", "Application Support") if sys.platform == "darwin" else Path(tmp, "config")
+    profile = config / "ytdownloader-rs"
     profile.mkdir(parents=True)
     # A configured synthetic Preferences cookie must never flow through Browser.
     (profile / "ytdownloader.json").write_text(json.dumps({
@@ -128,7 +164,7 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                XDG_CACHE_HOME=str(Path(tmp, "cache")), XDG_DATA_HOME=str(Path(tmp, "data")),
                YTDOWNLOADER_YTDLP_PATH=str(extractor), GPUI_KIT_DRIVER="stdin",
                GPUI_KIT_DRIVER_SIZE="1000x700")
-    if windows_runtime:
+    if windows_runtime or (fixture.media and os.name == "nt"):
         # The Windows crash regression only opens the native WebView and
         # navigates a local page. Python.exe is a harmless existing override
         # (no yt-dlp metadata/download subprocess is requested).
@@ -143,7 +179,7 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
             env.pop("WAYLAND_DISPLAY", None)
             env.pop("WAYLAND_SOCKET", None)
         env.pop("YTDOWNLOADER_BROWSER_X11", None)
-    else:
+    elif sys.platform == "linux":
         env["YTDOWNLOADER_BROWSER_X11"] = "1"
     with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           env=env, text=True, bufsize=1) as app:
@@ -230,6 +266,17 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 raise RuntimeError("Loopback fixture was contacted before submitting the URL")
             first_submit = time.monotonic()
             command("key enter")
+            if fixture.media:
+                wait_for("nested player and manifest loaded", fixture.loaded.is_set, timeout=45)
+                wait_for("media scan enabled", lambda: address_is(url) and button_ready("browser-media"))
+                command("click id:browser-media")
+                wait_for("media picker", lambda: command("find id:browser-media-list")["count"])
+                wait_for("both the nested video and inspected HLS playlist",
+                         lambda: all(button_ready(f"browser-media-choice-{i}") for i in range(2)))
+                if fixture.manifest_requests != 1 or recorded.exists():
+                    raise RuntimeError("Picker re-fetched a single-use playlist or invoked the extractor")
+                print("PASS: native media picker found nested video and reused extensionless HLS")
+                return
             if windows_runtime:
                 if not fixture.loaded.wait(45):
                     raise RuntimeError(f"WebView2 did not execute the fixture (app exit: {app.poll()})")
@@ -412,6 +459,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--media", action="store_true", help="verify native media detection and playlist reuse")
     modes.add_argument("--wayland-fallback", dest="fallback", action="store_const", const="wayland",
                        help="test the fallback in the current native Wayland session")
     modes.add_argument("--offscreen-fallback", dest="fallback", action="store_const", const="offscreen",
@@ -427,6 +475,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-fixture-cookies", action="store_true",
                         help="serve HTTPS without browser cookies, ensuring public pages still work")
     args = parser.parse_args()
+    if args.media and args.tls_cert:
+        parser.error("--media requires the HTTP fixture")
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key are required together")
     if args.windows_memory and not args.windows_runtime:
@@ -438,6 +488,9 @@ if __name__ == "__main__":
     if (args.no_site_session or args.no_fixture_cookies) and not args.tls_cert:
         parser.error("Cookie test modes require native HTTPS fixture")
     with FixtureServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as tmp:
+        server.media = args.media
+        server.manifest_requests = 0
+        server.manifest_lock = threading.Lock()
         server.tls = args.tls_cert is not None
         server.session_cookies = server.tls and not args.no_fixture_cookies
         if server.tls:

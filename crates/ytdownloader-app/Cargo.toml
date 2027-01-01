@@ -43,6 +43,9 @@ windows = { version = "0.62", features = [
     "Wdk_System_SystemServices",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0.2"
+
 [target.'cfg(unix)'.dependencies]
 notify-rust = "4.19"
 

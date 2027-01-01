@@ -3,7 +3,7 @@
 (() => {
     const random = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
     const frame = window === top ? 0 : random();
-    const send = window.chrome?.webview?.postMessage?.bind(window.chrome.webview)
+    const send = window.ipc?.postMessage?.bind(window.ipc) || window.chrome?.webview?.postMessage?.bind(window.chrome.webview)
         || window.webkit?.messageHandlers?.ipc?.postMessage?.bind(window.webkit.messageHandlers.ipc);
     const relay = msg => {
         for (let i=0; i<Math.min(window.frames.length, 24); i++) {
@@ -32,7 +32,7 @@
         } else if (Number.isInteger(msg.ytdFrame) && Number.isInteger(msg.seq)
             && Number.isInteger(msg.id) && ["start","take","stop","follow","seen","restore"].includes(msg.action)) {
             if (msg.ytdFrame !== frame) return relay(msg);
-            const result = window.__ytdPlayback?.(msg.action, msg.id, msg.owner);
+            const result = window.__ytdPlayback?.(msg.action, msg.id, msg.owner, msg.position);
             send(JSON.stringify({frame, seq:msg.seq, result:result ?? null}));
         }
     });

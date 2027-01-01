@@ -13,6 +13,15 @@
             handles.set(video, {src, id: ++nextHandle});
         return handles.get(video).id;
     }});
+    function accelerate(video) {
+        for (const rate of [20, 16, 12, 8, 4, 2, 1]) {
+            try {
+                video.playbackRate = rate;
+                if (video.playbackRate === rate) return rate;
+            } catch (_) {}
+        }
+        throw new Error("No supported rate");
+    }
     function restore(owner) {
         if (!following || following.owner !== owner) return;
         const {video, muted, rate, paused, time, src} = following;
@@ -22,12 +31,20 @@
         video.playbackRate = rate;
     }
     window.addEventListener("pagehide", () => restore(following?.owner));
-    function follow(action, id, owner) {
+    function follow(action, id, owner, position) {
         if (action === "restore") { restore(owner); return {}; }
         if (action === "seen") {
             if (!following || following.owner !== owner || following.video.currentSrc !== following.src ||
                 following.video.mediaKeys || following.video.webkitKeys) return null;
-            return {...window.__ytdSeen(), ended: following.video.ended};
+            const batch = window.__ytdSeen();
+            const v = following.video;
+            if (Number.isFinite(position) && position >= 0 && !batch.more && !batch.entries.length &&
+                v.currentTime > position + 0.25 && following.seek !== position) {
+                following.seek = position;
+                v.currentTime = position;
+                v.play().catch(() => restore(owner));
+            }
+            return {...batch, rate:v.playbackRate, ended:v.ended};
         }
         if (action !== "follow" || following || active || !id) return null;
         const video = [...document.querySelectorAll("video")].find(v =>
@@ -36,15 +53,14 @@
         following = {owner, video, src:video.currentSrc, muted:video.muted, rate:video.playbackRate, paused:video.paused, time:video.currentTime};
         try {
             video.muted = true;
-            if (video.currentTime > 0) video.currentTime = 0;
-            video.playbackRate = 3;
+            const rate = accelerate(video);
             video.play().catch(() => restore(owner));
-            return {};
+            return {rate};
         } catch (_) { restore(owner); return null; }
     }
     let serial = 0, active;
     if (!window.MediaSource || !window.SourceBuffer) {
-        Object.defineProperty(window, "__ytdPlayback", { value: (action, id, owner) => action === "list" ? [] : follow(action, id, owner) });
+        Object.defineProperty(window, "__ytdPlayback", { value: (action, id, owner, position) => action === "list" ? [] : follow(action, id, owner, position) });
         return;
     }
     // Same append ordering and seek recovery as the main app's player-buffers.cjs.
@@ -179,8 +195,8 @@
         discard(p);
     };
     window.addEventListener("pagehide", () => { if (active) stop(active); });
-    Object.defineProperty(window, "__ytdPlayback", { value(action, id, owner) {
-        if (["follow", "seen", "restore"].includes(action)) return follow(action, id, owner);
+    Object.defineProperty(window, "__ytdPlayback", { value(action, id, owner, position) {
+        if (["follow", "seen", "restore"].includes(action)) return follow(action, id, owner, position);
         if (action === "list") {
             const list = [];
             for (const video of document.querySelectorAll("video")) {
@@ -204,12 +220,14 @@
             p.rate = v.playbackRate; p.muted = v.muted; p.paused = v.paused;
             p.time = v.currentTime;
             p.rewind = p.tracks.some(t => t.later.length && !t.end);
-            if (p.rewind) v.currentTime = 0;
-            v.muted = true;
-            v.playbackRate = 3;
-            v.play().catch(() => stop(p));
+            try {
+                if (p.rewind) v.currentTime = 0;
+                v.muted = true;
+                accelerate(v);
+                v.play().catch(() => { if (p.owner === owner) stop(p); });
+            } catch (_) { stop(p); return null; }
             p.startedWithAudio = p.tracks.some(t => t.kind === "audio");
-            return { audio: p.startedWithAudio };
+            return { audio: p.startedWithAudio, rate:v.playbackRate, duration:v.duration };
         }
         if (active !== p || p.owner !== owner) return null;
         if (p.startedWithAudio !== p.tracks.some(t => t.kind === "audio")) return null;
@@ -225,11 +243,11 @@
             if (item.offset === item.data.length) {
                 queued -= item.data.length; next.items.shift();
             }
-            return { kind: next.kind, data: btoa(text) };
+            return { complete:item.offset === item.data.length, end:item.end, kind: next.kind, data: btoa(text) };
         }
         const end = Math.min(...p.tracks.map(track => track.end || 0));
         const drained = p.tracks.every(t => !t.items.length && !t.later.length);
-        return { percent: 100 * end / v.duration,
+        return { rate:v.playbackRate, duration:v.duration, percent: 100 * end / v.duration,
             done: drained && end >= v.duration - Math.min(0.12, v.duration * 0.02),
             ended: drained && (v.ended || p.source.readyState === "ended") };
     }});
