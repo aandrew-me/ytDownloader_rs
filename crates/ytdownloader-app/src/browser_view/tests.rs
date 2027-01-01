@@ -359,7 +359,18 @@ fn clearing_browser_data_revokes_only_that_sessions_synthetic_grants(
             let grant = b.cookie_authority.capture(page, cookies()).unwrap();
             b.site_consent = Some(b.site_consent_for(page.into()));
             b.share_site_sign_in = false;
+            b.home = false;
+            b.current = Some(page.to_owned());
+            b.can_back = true;
+            b.loading = true;
+            let generation = b.generation;
+            b.show_home(window, cx);
+            assert!(b.home && !b.loading && !b.can_back && !b.has_guest());
+            assert_ne!(b.generation, generation);
+            assert_eq!(b.current.as_deref(), Some(page));
+            assert!(grant.valid(page));
             b.clear(window, cx);
+            assert!(b.current.is_none());
             assert!(b.home && b.site_consent.is_none() && !b.share_site_sign_in);
             assert!(!grant.valid(page));
             assert!(other.valid(page));

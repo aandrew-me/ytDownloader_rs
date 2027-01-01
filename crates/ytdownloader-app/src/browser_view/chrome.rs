@@ -34,7 +34,7 @@ impl BrowserView {
                     Lucide::ArrowLeft,
                     self.t(cx, "browserBack", "Back"),
                     if self.home {
-                        self.current.is_none()
+                        self.current.is_none() || self.creating_guest()
                     } else {
                         self.loading || self.creating_guest() || !self.can_back
                     },
@@ -87,7 +87,7 @@ impl BrowserView {
                     .small()
                     .primary()
                     .label(self.t(cx, "browserGo", "Go"))
-                    .disabled(self.creation_blocks_navigation())
+                    .disabled(self.creating_guest())
                     .on_click(cx.listener(|b, _, w, cx| b.submit(w, cx))),
             )
             .child(
@@ -110,7 +110,7 @@ impl BrowserView {
             .child(div().text_sm().text_color(muted).child(self.t(cx,"browserFindMedia","Open a website to find media to download.")))
             .child(h_flex().flex_wrap().justify_center().gap_2().children(SITES.iter().enumerate().map(|(i,site)| {
                 let color=site.color.map(|c|gpui_kit::Hsla::from(gpui_kit::rgb(c))).unwrap_or(cx.theme().foreground);
-                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creation_blocks_navigation())
+                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creating_guest())
                     .icon(Icon::empty().path(site.icon).size(px(16.)).text_color(color))
                     .on_click(cx.listener(move |b,_,w,cx|b.navigate(site.url,w,cx)))
             })))

@@ -80,7 +80,8 @@ jobs:
           cargo build --locked -p ytdownloader-app --features gpui-kit/driver
           python scripts/smoke_browser.py --windows-runtime target/debug/ytdownloader-rs.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/smoke_browser.py --windows-runtime --windows-warm-idle target/debug/ytdownloader-rs.exe
+          python -m pip install psutil
+          python scripts/smoke_browser.py --windows-runtime --windows-memory target/debug/ytdownloader-rs.exe
 
       - name: Exercise the actual embedded WebKit browser on X11
         if: runner.os == 'Linux'

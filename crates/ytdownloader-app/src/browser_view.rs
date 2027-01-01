@@ -225,15 +225,10 @@ pub(crate) struct BrowserView {
     context: Option<wry::WebContext>,
     #[cfg(windows)]
     pending_guest: Option<u64>,
-    // While the hidden Windows child warms, remember the first requested URL.
     #[cfg(windows)]
-    pending_initial_url: Option<String>,
-    // Scheduled idle warm-up is deliberately distinct from an in-flight child
-    // creation: an immediate Go must not wait for the welcome-frame delay.
+    idle_timer: Option<gpui_kit::Task<()>>,
     #[cfg(windows)]
-    scheduled_prewarm: Option<u64>,
-    #[cfg(windows)]
-    prewarm_sequence: u64,
+    low_memory: bool,
 }
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -318,11 +313,9 @@ impl BrowserView {
             #[cfg(windows)]
             pending_guest: None,
             #[cfg(windows)]
-            pending_initial_url: None,
+            idle_timer: None,
             #[cfg(windows)]
-            scheduled_prewarm: None,
-            #[cfg(windows)]
-            prewarm_sequence: 0,
+            low_memory: false,
         }
     }
 
@@ -394,23 +387,18 @@ impl BrowserView {
     }
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
-        // Windows only: schedule the private WebView2 cold start after the
-        // welcome page has a chance to paint. A real Go takes priority over
-        // this idle task; neither path reads cookies just by visiting Browser.
-        self.prewarm_guest(window, cx);
         self.start_url_watch(window, cx);
         self.address.focus_handle(cx).focus(window, cx);
-        self.sync_visibility(cx);
+        self.sync_guest_activity(cx);
         cx.notify();
     }
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.active = false;
-        self.cancel_prewarm();
         self.stop_url_watch();
         self.confirm_clear = false;
         self.cancel_site_consent();
         self.invalidate_media();
-        self.sync_visibility(cx);
+        self.sync_guest_activity(cx);
         cx.notify();
     }
     pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
@@ -450,13 +438,12 @@ impl BrowserView {
     }
 
     fn navigate(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creation_blocks_navigation() {
+        if self.creating_guest() {
             return;
         }
         let Some(url) = web_url(value) else {
             return;
         };
-        self.cancel_prewarm();
         self.cancel_traversal();
         self.departing = self
             .live_url(cx)
@@ -466,11 +453,7 @@ impl BrowserView {
         self.cancel_site_consent();
         self.status = None;
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        let result = if self.queue_initial_navigation(url.as_str()) {
-            // A blank native Windows child is already warming up. Do not lose
-            // the first actual page request or create another engine.
-            Ok(())
-        } else if let Some(view) = &self.guest {
+        let result = if let Some(view) = &self.guest {
             view.read(cx).raw().load_url(url.as_str()).map_err(|_| ())
         } else {
             self.create_guest(url.as_str(), window, cx)
@@ -494,63 +477,86 @@ impl BrowserView {
         if self.navigation_failed {
             self.status = Some(Notice::NavigationFailed);
         }
-        self.sync_visibility(cx);
+        self.sync_guest_activity(cx);
         cx.notify();
     }
 
     fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep one URL for Back, including same-document changes since the last poll.
+        if !self.loading
+            && !self.navigation_failed
+            && let Some(url) = self.live_url(cx)
+        {
+            self.current = Some(url);
+        }
+        self.return_to_welcome(window, cx);
+    }
+
+    fn return_to_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home = true;
         self.stop_url_watch();
+        self.cancel_traversal();
         self.invalidate_media();
         self.confirm_clear = false;
         self.status = None;
         self.cancel_site_consent();
+        // Invalidate callbacks and any Windows creation still in flight before
+        // releasing the private engine. Existing download grants survive Home.
+        self.generation = self.generation.wrapping_add(1);
+        self.guest_navigation = Arc::new(AtomicU64::new(0));
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if let Some(guest) = self.guest.take() {
+            let _ = guest.read(cx).set_visible(false);
+        }
+        #[cfg(windows)]
+        {
+            self.context = None;
+            self.idle_timer = None;
+            self.low_memory = false;
+        }
+        self.departing = None;
+        self.can_back = false;
+        self.can_forward = false;
+        self.unavailable = false;
+        self.loading = false;
+        self.navigation_failed = false;
         self.address.update(cx, |s, cx| s.set_value("", window, cx));
-        self.sync_visibility(cx);
         cx.notify();
     }
+
     fn history(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if back && self.home && self.current.is_some() {
-            self.home = false;
-            self.start_url_watch(window, cx);
-            let url = self
-                .live_url(cx)
-                .or_else(|| self.current.clone())
-                .unwrap_or_default();
-            self.address
-                .update(cx, |s, cx| s.set_value(url, window, cx));
-            if self.navigation_failed {
-                self.status = Some(Notice::NavigationFailed);
+        if self.home {
+            if back && let Some(url) = self.current.clone() {
+                self.navigate(&url, window, cx);
             }
-        } else {
-            // An in-flight traversal must finish before another history action; a
-            // new typed navigation or Reload still explicitly supersedes it.
-            if self.loading || self.creating_guest() {
-                return;
-            }
-            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-            if let Some(view) = &self.guest {
-                let w = view.read(cx).raw();
-                let previous = w.url().ok().and_then(|u| web_url(&u)).map(String::from);
-                let started = std::time::Instant::now();
-                let result = if back { w.go_back() } else { w.go_forward() };
-                self.traversal_generation = self.traversal_generation.wrapping_add(1);
-                self.traversal = if result.is_ok() {
-                    previous
-                        .map(|url| native::HistoryTraversal::new(self.traversal_generation, url))
-                } else {
-                    None
-                };
-                self.departing = None;
-                self.loading = result.is_ok();
-                self.navigation_failed = result.is_err();
-                self.load_started = started;
-                self.status = result.err().map(|_| Notice::NavigationFailed);
-            }
+            return;
+        }
+        // An in-flight traversal must finish before another history action; a
+        // new typed navigation or Reload still explicitly supersedes it.
+        if self.loading || self.creating_guest() {
+            return;
+        }
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if let Some(view) = &self.guest {
+            let w = view.read(cx).raw();
+            let previous = w.url().ok().and_then(|u| web_url(&u)).map(String::from);
+            let started = std::time::Instant::now();
+            let result = if back { w.go_back() } else { w.go_forward() };
+            self.traversal_generation = self.traversal_generation.wrapping_add(1);
+            self.traversal = if result.is_ok() {
+                previous.map(|url| native::HistoryTraversal::new(self.traversal_generation, url))
+            } else {
+                None
+            };
+            self.departing = None;
+            self.loading = result.is_ok();
+            self.navigation_failed = result.is_err();
+            self.load_started = started;
+            self.status = result.err().map(|_| Notice::NavigationFailed);
         }
         self.invalidate_media();
         self.cancel_site_consent();
-        self.sync_visibility(cx);
+        self.sync_guest_activity(cx);
         cx.notify();
     }
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -651,32 +657,14 @@ impl BrowserView {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Reset only this app's ephemeral WebView, never a user's desktop-browser
         // profile, saved Preferences, history, or downloaded files.
-        self.cancel_prewarm();
-        self.cancel_traversal();
-        // Clear revokes only grants made from this private browser session.
         self.cookie_authority.revoke();
         self.cookie_authority = SessionAuthority::new();
-        self.guest_navigation = Arc::new(AtomicU64::new(0));
-        self.generation = self.generation.wrapping_add(1);
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        if let Some(guest) = self.guest.take() {
-            let guest = guest.read(cx);
-            let _ = guest.set_visible(false);
-            let _ = guest.raw().clear_all_browsing_data();
-        }
-        #[cfg(windows)]
-        {
-            self.context = None;
-            self.pending_initial_url = None;
+        if let Some(guest) = &self.guest {
+            let _ = guest.read(cx).raw().clear_all_browsing_data();
         }
         self.current = None;
-        self.departing = None;
-        self.can_back = false;
-        self.can_forward = false;
-        self.unavailable = false;
-        self.loading = false;
-        self.navigation_failed = false;
-        self.show_home(window, cx);
+        self.return_to_welcome(window, cx);
         self.status = Some(Notice::Cleared);
         cx.notify();
     }
