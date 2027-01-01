@@ -86,7 +86,7 @@ def marker_visible():
     return sum(count for count, color in pixels.getcolors(3072) if color == MARKER) > 30
 
 
-def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime, windows_warm_idle):
+def run(exe, url, fixture, tmp, fallback, disable_site_session, windows_runtime, windows_memory):
     profile = Path(tmp, "config", "ytdownloader-rs")
     profile.mkdir(parents=True)
     # A configured synthetic Preferences cookie must never flow through Browser.
@@ -177,6 +177,24 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
             return any(element.get("value") == expected and element.get("visible")
                        for element in command("find role:textinput")["elements"])
 
+        def sample_memory(stage=None):
+            import psutil
+
+            root = psutil.Process(app.pid)
+            guests = []
+            for process in root.children(recursive=True):
+                try:
+                    if process.name().lower() == "msedgewebview2.exe":
+                        guests.append(process.memory_info())
+                except psutil.NoSuchProcess:
+                    continue
+            if stage is None:
+                return len(guests)
+            print(f"MEMORY: {stage}: app private {root.memory_info().private / 2**20:.1f} MiB, "
+                  f"WebView2 ({len(guests)}) private {sum(m.private for m in guests) / 2**20:.1f} MiB, "
+                  f"summed RSS {sum(m.rss for m in guests) / 2**20:.1f} MiB")
+            return len(guests)
+
         def button_ready(id):
             return any(element.get("visible") and not element.get("disabled")
                        for element in command(f"find id:{id}")["elements"])
@@ -187,6 +205,8 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
 
         try:
             wait_for("app sidebar", lambda: command("find id:sidebar-label-Browser")["count"])
+            if windows_memory:
+                sample_memory("startup")
             entered_browser = time.monotonic()
             command("click id:sidebar-label-Browser")
             click_complete = time.monotonic()
@@ -197,14 +217,12 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 print(f"TIMING: Windows Browser entry to visible welcome: {(welcome_ready - entered_browser) * 1000:.0f} ms")
             if fixture.request_seen.is_set():
                 raise RuntimeError("Loopback fixture was contacted before the user chose a URL")
-            if windows_warm_idle:
-                idle_started = time.monotonic()
-                # Give deferred prewarming a chance to start on a fresh profile,
-                # independently of the immediate URL-priority scenario.
-                time.sleep(0.75)
-                print(f"TIMING: Windows deliberate welcome idle (warm scenario): {(time.monotonic() - idle_started) * 1000:.0f} ms")
+            if windows_memory:
+                time.sleep(3)
+                if sample_memory("welcome"):
+                    raise RuntimeError("WebView2 started before the first navigation")
                 if fixture.request_seen.is_set():
-                    raise RuntimeError("Prewarming contacted the fixture before submitting a URL")
+                    raise RuntimeError("Welcome screen contacted the fixture")
             typing_started = time.monotonic()
             command("type " + url)
             typing_finished = time.monotonic()
@@ -221,6 +239,15 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                 print(f"TIMING: Windows Browser entry to first local fixture page loaded: {(fixture.painted_at - entered_browser) * 1000:.0f} ms")
                 wait_for("Windows browser address updated after webview creation",
                          lambda: address_is(url + SPA_SUFFIX) and button_ready("browser-download"), timeout=10)
+                if windows_memory:
+                    time.sleep(2)
+                    if not sample_memory("active"):
+                        raise RuntimeError("Cannot identify the active WebView2 process tree")
+                    command("click id:sidebar-label-Home")
+                    time.sleep(18)
+                    sample_memory("hidden")
+                    command("click id:sidebar-label-Browser")
+                    wait_for("restored page", lambda: address_is(url + SPA_SUFFIX) and button_ready("browser-download"))
                 # Re-enter the address input and navigate again with a live guest.
                 # This issues real key events while the input's cursor timer runs.
                 command("click role:textinput")
@@ -241,6 +268,22 @@ printf '%s\\n' '{"id":"fixture","title":"Local fixture","duration":5,"formats":[
                     raise RuntimeError("The Windows app exited while the browser was active")
                 if command("find role:textinput")["count"] != 1:
                     raise RuntimeError("The browser address field was no longer interactive")
+                if windows_memory:
+                    command("click id:browser-home")
+                    wait_for("welcome after browsing", lambda: command("find id:browser-welcome")["count"])
+                    wait_for("WebView2 exit on Browser Home", lambda: not sample_memory(), timeout=15)
+                    sample_memory("welcome after browsing")
+                    fixture.loaded.clear()
+                    command("click id:browser-back")
+                    if not fixture.loaded.wait(45):
+                        raise RuntimeError("Back did not reload the unloaded page")
+                    wait_for("fresh page after Back",
+                             lambda: address_is(slow_url) and button_ready("browser-download"))
+                    command("click id:browser-clear")
+                    command("click id:browser-confirm-clear")
+                    wait_for("cleared session", lambda: command("find id:browser-welcome")["count"])
+                    time.sleep(5)
+                    sample_memory("cleared")
                 print("PASS: native Windows WebView2 navigation and active text cursor, no early-exit crash")
                 return
             if fallback:
@@ -375,8 +418,8 @@ if __name__ == "__main__":
                        help="exercise the no-native-view path without a display server")
     modes.add_argument("--windows-runtime", action="store_true",
                        help="native WebView2 navigation/crash check on Windows, no screenshots")
-    parser.add_argument("--windows-warm-idle", action="store_true",
-                        help="add a 750ms idle interval before typing in the Windows runtime scenario")
+    parser.add_argument("--windows-memory", action="store_true",
+                        help="measure WebView2 memory across the browser lifecycle (requires psutil)")
     parser.add_argument("--tls-cert", type=Path, help="trusted test localhost leaf certificate PEM")
     parser.add_argument("--tls-key", type=Path, help="test-only localhost private key PEM")
     parser.add_argument("--no-site-session", action="store_true",
@@ -386,8 +429,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key are required together")
-    if args.windows_warm_idle and not args.windows_runtime:
-        parser.error("--windows-warm-idle requires --windows-runtime")
+    if args.windows_memory and not args.windows_runtime:
+        parser.error("--windows-memory requires --windows-runtime")
     if args.windows_runtime and (os.name != "nt" or args.tls_cert or args.no_site_session or args.no_fixture_cookies):
         parser.error("--windows-runtime requires Windows and the HTTP fixture")
     if args.fallback and args.tls_cert:
@@ -409,6 +452,6 @@ if __name__ == "__main__":
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             base = "https://localhost" if server.tls else "http://127.0.0.1"
-            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.no_site_session, args.windows_runtime, args.windows_warm_idle)
+            run(args.executable, f"{base}:{server.server_port}/fixture", server, tmp, args.fallback, args.no_site_session, args.windows_runtime, args.windows_memory)
         finally:
             server.shutdown()

@@ -246,95 +246,54 @@ impl BrowserView {
         }
     }
 
-    pub(super) fn cancel_prewarm(&mut self) {
+    // WebKit uses native visibility to manage background pages. WebView2
+    // additionally offers a memory target that keeps scripts and sessions live.
+    pub(super) fn sync_guest_activity(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
-        {
-            self.scheduled_prewarm = None;
+        if self.active && !self.home {
+            self.idle_timer = None;
+            if self.low_memory {
+                self.set_low_memory(false, cx);
+            }
+        } else if self.has_guest() && !self.low_memory && self.idle_timer.is_none() {
+            let generation = self.generation;
+            self.idle_timer = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(15))
+                    .await;
+                let _ = view.update(cx, |v, cx| {
+                    if v.generation == generation && (!v.active || v.home) {
+                        v.set_low_memory(true, cx);
+                    }
+                });
+            }));
         }
+        self.sync_visibility(cx);
     }
 
     #[cfg(windows)]
-    fn prewarm_eligible(&self) -> bool {
-        self.active
-            && !self.blocked
-            && self.home
-            && self.current.is_none()
-            && !self.unavailable
-            && !self.has_guest()
-            && !self.creating_guest()
-    }
+    fn set_low_memory(&mut self, low: bool, cx: &App) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows::core::Interface as _;
+        use wry::WebViewExtWindows as _;
 
-    pub(super) fn prewarm_guest(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        if self.prewarm_eligible() && self.scheduled_prewarm.is_none() {
-            self.prewarm_sequence = self.prewarm_sequence.wrapping_add(1);
-            let ticket = self.prewarm_sequence;
-            self.scheduled_prewarm = Some(ticket);
-            let (after_welcome, welcome) = async_channel::bounded::<()>(1);
-            // GPUI delivers next-frame callbacks before drawing the upcoming
-            // frame. Two consecutive callbacks give the dirty welcome frame a
-            // chance to draw/present between them. The callbacks only signal;
-            // neither holds the native COM message pump or a blocking App borrow.
-            _window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |_, _| {
-                    let _ = after_welcome.try_send(());
-                });
-            });
-            _cx.spawn_in(_window, async move |view, cx| {
-                if welcome.recv().await.is_err() {
-                    return;
-                }
-                // Leave time after the welcome frame for a real navigation to
-                // win immediately. WebView2's actual creation remains on the
-                // UI thread and can be costly; do not start it during painting.
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(225))
-                    .await;
-                let _ = view.update_in(cx, |v, w, cx| {
-                    if v.scheduled_prewarm != Some(ticket) {
-                        return;
-                    }
-                    v.scheduled_prewarm = None;
-                    // If the user has started typing/pasting, prioritize their
-                    // pending address rather than warming in the middle of input.
-                    if v.prewarm_eligible()
-                        && w.is_visible()
-                        && v.address.read(cx).value().trim().is_empty()
-                    {
-                        let _ = v.start_windows_guest(None, w, cx);
-                    }
-                });
-            })
-            .detach();
+        let Some(guest) = &self.guest else { return };
+        // Older runtimes still support private browsing but lack this interface.
+        let Ok(webview) = guest.read(cx).raw().webview().cast::<ICoreWebView2_19>() else {
+            return;
+        };
+        let target = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: the guest owns a live controller on this GPUI foreground thread.
+        if unsafe { webview.SetMemoryUsageTargetLevel(target) }.is_ok() {
+            self.low_memory = low;
         }
-    }
-
-    fn accepts_initial_navigation(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.pending_guest == Some(self.generation)
-                && self.pending_initial_url.is_none()
-                && self.home
-                && self.current.is_none()
-                && !self.has_guest()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
-    }
-
-    pub(super) fn creation_blocks_navigation(&self) -> bool {
-        self.creating_guest() && !self.accepts_initial_navigation()
-    }
-
-    pub(super) fn queue_initial_navigation(&mut self, _url: &str) -> bool {
-        #[cfg(windows)]
-        if self.accepts_initial_navigation() {
-            self.pending_initial_url = Some(_url.to_owned());
-            return true;
-        }
-        false
     }
 
     #[cfg(windows)]
@@ -344,19 +303,6 @@ impl BrowserView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ()> {
-        self.start_windows_guest(Some(url), window, cx)
-    }
-
-    #[cfg(windows)]
-    fn start_windows_guest(
-        &mut self,
-        url: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), ()> {
-        // Explicit navigation must supersede an idle warm-up ticket even if
-        // native creation subsequently fails. No 225ms wait on this path.
-        self.cancel_prewarm();
         let parent = WindowsParent::from_window(window).ok_or(())?;
         self.generation = self.generation.wrapping_add(1);
         self.guest_navigation = Arc::new(AtomicU64::new(0));
@@ -364,7 +310,7 @@ impl BrowserView {
         let native_navigation = self.guest_navigation.clone();
         let tx = self.tx.clone();
         self.pending_guest = Some(epoch);
-        self.pending_initial_url = url.map(str::to_owned);
+        let url = url.to_owned();
         // WebView2 creates its COM environment/controller by pumping the Win32
         // message loop. Doing this inside a GPUI event's mutable App borrow
         // re-enters timer/input handlers and can abort the process. Stay on the
@@ -425,19 +371,12 @@ impl BrowserView {
                     v.guest = Some(cx.new(|_| child));
                     v.context = context.take();
                     v.unavailable = false;
-                    let requested = v.pending_initial_url.clone();
-                    v.loading = requested.is_some();
+                    v.loading = true;
                     v.load_started = std::time::Instant::now();
-                    if requested.is_none() {
-                        // Warm-up completed without a page request. Leave the
-                        // guest blank, hidden, and idle until a deliberate Go.
-                        v.pending_guest = None;
-                    } else {
-                        v.start_url_watch(w, cx);
-                    }
-                    v.sync_visibility(cx);
+                    v.start_url_watch(w, cx);
+                    v.sync_guest_activity(cx);
                     cx.notify();
-                    Some((handle, requested))
+                    Some(handle)
                 })
                 .ok()
                 .flatten();
@@ -446,11 +385,7 @@ impl BrowserView {
             drop(raw);
             drop(context);
             drop(parking);
-            let Some((handle, requested)) = handle else {
-                return;
-            };
-            let Some(url) = requested else {
-                drop(handle);
+            let Some(handle) = handle else {
                 return;
             };
             // Initial real navigation begins only after attachment; blank-page
@@ -459,7 +394,6 @@ impl BrowserView {
                 .update_in(cx, |v, w, _| {
                     v.pending_guest == Some(epoch)
                         && v.generation == epoch
-                        && v.pending_initial_url.as_deref() == Some(&url)
                         && v.has_guest()
                         && parent.matches(w)
                 })
@@ -474,7 +408,6 @@ impl BrowserView {
             let _ = view.update_in(cx, |v, _, cx| {
                 if v.pending_guest == Some(epoch) {
                     v.pending_guest = None;
-                    v.pending_initial_url = None;
                     if failed && v.generation == epoch && v.has_guest() {
                         v.loading = false;
                         v.navigation_failed = true;
@@ -494,7 +427,6 @@ impl BrowserView {
             return;
         }
         self.pending_guest = None;
-        self.pending_initial_url = None;
         if self.generation == epoch {
             self.loading = false;
             self.unavailable = !self.has_guest();
@@ -876,24 +808,11 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
     );
     cx.update_window(window.into(), |_, window, cx| {
         view.update(cx, |b, cx| {
-            // Entering Browser schedules warm-up, but must not start a child or
-            // block an immediate real Go. The GPUI test window has no native
-            // handle, so navigating can safely exercise the fallback without Wry.
             b.enter(window, cx);
-            let first_ticket = b
-                .scheduled_prewarm
-                .expect("cold Browser schedules idle warm-up");
-            assert!(!b.creating_guest() && !b.creation_blocks_navigation());
             b.leave(cx);
-            assert!(b.scheduled_prewarm.is_none());
             b.enter(window, cx);
-            assert_ne!(b.scheduled_prewarm, Some(first_ticket));
-            assert!(b.scheduled_prewarm.is_some());
+            assert!(!b.creating_guest() && !b.has_guest() && b.idle_timer.is_none());
             b.navigate("https://example.test/priority", window, cx);
-            assert!(
-                b.scheduled_prewarm.is_none(),
-                "explicit Go cancels the delayed warm-up"
-            );
             assert_eq!(b.current.as_deref(), Some("https://example.test/priority"));
             assert!(!b.creating_guest() && b.unavailable);
             b.clear(window, cx);
@@ -901,26 +820,15 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
             // test window. The actual Windows CI smoke constructs a real child.
             b.generation = 7;
             b.pending_guest = Some(7);
-            b.home = true;
-            b.current = None;
-            b.loading = false;
-            assert!(
-                !b.creation_blocks_navigation(),
-                "blank warming guest accepts first URL"
-            );
-            b.navigate("https://example.test/first", window, cx);
-            assert_eq!(
-                b.pending_initial_url.as_deref(),
-                Some("https://example.test/first")
-            );
-            assert!(b.creation_blocks_navigation() && b.loading && !b.home);
+            b.home = false;
+            b.current = Some("https://example.test/first".into());
+            b.loading = true;
             b.navigate("https://example.test/other", window, cx);
             assert_eq!(b.current.as_deref(), Some("https://example.test/first"));
             assert_eq!(b.pending_guest, Some(7));
             b.clear(window, cx);
             assert_eq!(b.generation, 8);
             assert_eq!(b.pending_guest, Some(7));
-            assert!(b.pending_initial_url.is_none());
             b.finish_windows_creation(7, cx);
             assert!(b.home && !b.unavailable && !b.loading);
             assert!(!b.creating_guest() && b.current.is_none());
@@ -929,10 +837,8 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
             b.home = false;
             b.loading = true;
             b.current = Some("https://example.test/fallback".into());
-            b.pending_initial_url = b.current.clone();
             b.finish_windows_creation(9, cx);
             assert!(!b.creating_guest() && !b.loading && b.unavailable);
-            assert!(b.pending_initial_url.is_none());
             assert_eq!(b.current.as_deref(), Some("https://example.test/fallback"));
         });
     })
