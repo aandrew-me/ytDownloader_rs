@@ -7,6 +7,9 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+use ytdownloader_core::media::Observations;
+#[cfg(any(windows, target_os = "linux"))]
+use ytdownloader_core::media::RequestHeaders;
 
 #[derive(Default, Clone)]
 pub(super) struct Capture(Arc<Mutex<State>>);
@@ -17,12 +20,20 @@ struct State {
     network: Vec<(String, String)>,
     pending: std::collections::BTreeMap<(u32, u64), mpsc::Sender<String>>,
     sequence: u64,
+    generation: u64,
+    observations: Observations,
 }
 impl Capture {
     #[cfg(all(test, windows))]
     pub(super) fn test_frame(&self) -> Option<u32> {
         let state = self.0.lock().ok()?;
-        if !state.network.iter().any(|(u, _)| u.ends_with("/manifest")) {
+        if !state
+            .observations
+            .manifests
+            .iter()
+            .any(|(url, body)| url.ends_with("/manifest") && body.starts_with("#EXTM3U"))
+            || !state.network.iter().any(|(u, _)| u.ends_with("/manifest"))
+        {
             return None;
         }
         state
@@ -37,6 +48,8 @@ impl Capture {
     }
     pub(super) fn clear(&self) {
         if let Ok(mut state) = self.0.lock() {
+            state.generation = state.generation.wrapping_add(1);
+            state.observations = Observations::default();
             state.network.clear();
             state.received.clear();
             state.frames.clear();
@@ -87,7 +100,50 @@ impl Capture {
             .lock()
             .is_ok_and(|s| s.received.iter().rev().any(|u| u == target))
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    fn size(&self, url: &str, size: u64) {
+        if size > 0
+            && url.len() <= 4096
+            && let Ok(mut state) = self.0.lock()
+            && state.observations.sizes.len() < 256
+        {
+            state.observations.sizes.insert(url.to_owned(), size);
+        }
+    }
+
     #[cfg(windows)]
+    fn manifest(&self, generation: u64, url: String, body: String) {
+        if body.len() > 512 * 1024
+            || url.len() > 4096
+            || !(body.trim_start().starts_with("#EXTM3U") || body.contains("<MPD"))
+        {
+            return;
+        }
+        if let Ok(mut state) = self.0.lock()
+            && state.generation == generation
+            && state.observations.manifests.len() < 16
+        {
+            state.observations.manifests.insert(url, body);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn headers(&self, url: &str, headers: RequestHeaders) -> Option<u64> {
+        let mut state = self.0.lock().ok()?;
+        if url.len() > 4096
+            || headers.referer.len() > 4096
+            || headers.origin.len() > 512
+            || headers.agent.len() > 512
+        {
+            return None;
+        }
+        if state.observations.headers.len() < 1024 {
+            state.observations.headers.insert(url.to_owned(), headers);
+        }
+        Some(state.generation)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     fn response(&self, url: String, mime: String, range: String) {
         if url.len() > 4096 || mime.len() > 128 {
             return;
@@ -130,8 +186,8 @@ impl Capture {
             return;
         }
         if let Ok(mut state) = self.0.lock() {
-            if state.network.iter().any(|(u, _)| u == &url) {
-                return;
+            if let Some(index) = state.network.iter().position(|(u, _)| u == &url) {
+                state.network.remove(index);
             }
             if state.network.len() >= 64 {
                 state.network.remove(0);
@@ -140,6 +196,41 @@ impl Capture {
         }
     }
 }
+#[cfg(any(windows, target_os = "linux"))]
+fn is_playlist(url: &str, mime: &str) -> bool {
+    mime.contains("mpegurl")
+        || mime.contains("dash+xml")
+        || url
+            .split('?')
+            .next()
+            .is_some_and(|p| p.ends_with(".m3u8") || p.ends_with(".mpd"))
+}
+
+// Frame text is untrusted. Never let a subframe replace a native response or a
+// manifest on another origin. The normal parser and host checks still apply.
+fn add_manifests(obs: &mut Observations, snapshot: &Value, page: &url::Url) {
+    for pair in snapshot["manifests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+    {
+        let (Some(key), Some(body)) = (pair[0].as_str(), pair[1].as_str()) else {
+            continue;
+        };
+        if obs.manifests.len() < 16
+            && body.len() <= 32768
+            && !obs.manifests.contains_key(key)
+            && crate::browser_media::http_url(key).is_some_and(|url| url.origin() == page.origin())
+            && snapshot["sources"]
+                .as_array()
+                .is_some_and(|sources| sources.iter().any(|url| url == key))
+        {
+            obs.manifests.insert(key.into(), body.into());
+        }
+    }
+}
+
 fn number(v: &Value) -> Option<u32> {
     u32::try_from(v.as_u64()?).ok().filter(|n| *n != 0)
 }
@@ -164,6 +255,10 @@ impl BrowserView {
         let Ok(state) = self.capture.0.lock() else {
             return rows;
         };
+        let mut observations = self.media_open.then(|| state.observations.clone());
+        if let Some(obs) = &mut observations {
+            add_manifests(obs, &top, &parent);
+        }
         for (frame, key, time, snapshot) in &state.frames {
             if *key != token || time.elapsed() > Duration::from_secs(3) {
                 continue;
@@ -240,6 +335,14 @@ impl BrowserView {
                     && let Some(media) = Arc::get_mut(&mut row.media)
                 {
                     media.set_observed_segments(Arc::clone(&observed));
+                }
+            }
+        }
+        if let Some(observations) = observations {
+            let observations = Arc::new(observations);
+            for row in &mut rows {
+                if let Some(media) = Arc::get_mut(&mut row.media) {
+                    media.set_observations(observations.clone());
                 }
             }
         }
@@ -338,6 +441,87 @@ mod windows_capture {
                         } else {
                             String::new()
                         };
+                        if status == 200
+                            && (mime.starts_with("video/") || mime.starts_with("audio/"))
+                            && !is_playlist(&url, &mime)
+                        {
+                            let mut length = PWSTR::null();
+                            if response
+                                .Headers()?
+                                .GetHeader(w!("Content-Length"), &mut length)
+                                .is_ok()
+                                && let Ok(bytes) = take_pwstr(length).parse::<u64>()
+                            {
+                                network.size(&url, bytes);
+                            }
+                        }
+                        let headers = args.Request()?.Headers()?;
+                        let get = |name| {
+                            let mut value = PWSTR::null();
+                            if headers.GetHeader(name, &mut value).is_ok() {
+                                take_pwstr(value)
+                            } else {
+                                String::new()
+                            }
+                        };
+                        if (mime.contains("mpegurl")
+                            || mime.contains("dash+xml")
+                            || mime.starts_with("video/")
+                            || mime.starts_with("audio/")
+                            || mime == "application/octet-stream"
+                            || url.split('?').next().is_some_and(|p| {
+                                p.ends_with(".m3u8")
+                                    || p.ends_with(".mpd")
+                                    || p.ends_with(".ts")
+                                    || p.ends_with(".m4s")
+                            }))
+                            && let Some(generation) = network.headers(
+                                &url,
+                                RequestHeaders {
+                                    referer: get(w!("Referer")),
+                                    origin: get(w!("Origin")),
+                                    agent: get(w!("User-Agent")),
+                                },
+                            )
+                            && status == 200
+                            && is_playlist(&url, &mime)
+                        {
+                            let cache = network.clone();
+                            let key = url.clone();
+                            let _ = response.GetContent(
+                                &WebResourceResponseViewGetContentCompletedHandler::create(
+                                    Box::new(move |result, stream| {
+                                        if result.is_ok()
+                                            && let Some(stream) = stream
+                                        {
+                                            let mut data = Vec::new();
+                                            let mut buf = [0u8; 16384];
+                                            while data.len() <= 512 * 1024 {
+                                                let mut n = 0;
+                                                if stream
+                                                    .Read(
+                                                        buf.as_mut_ptr().cast(),
+                                                        buf.len() as u32,
+                                                        Some(&mut n),
+                                                    )
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                                if n == 0 {
+                                                    if let Ok(body) = String::from_utf8(data) {
+                                                        cache.manifest(generation, key, body);
+                                                    }
+                                                    break;
+                                                }
+                                                data.extend_from_slice(&buf[..n as usize]);
+                                            }
+                                        }
+                                        Ok(())
+                                    }),
+                                ),
+                            );
+                        }
                         network.response(url, mime, range);
                         Ok(())
                     })),
@@ -345,5 +529,73 @@ mod windows_capture {
                 )
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Capture {
+    pub(super) fn install(&self, guest: &wry::WebView) {
+        use webkit2gtk::{URIRequestExt, URIResponseExt, WebResourceExt, WebViewExt};
+        use wry::WebViewExtUnix;
+        let capture = self.clone();
+        guest
+            .webview()
+            .connect_resource_load_started(move |_, resource, request| {
+                let Ok(generation) = capture.0.lock().map(|s| s.generation) else {
+                    return;
+                };
+                let network = capture.clone();
+                let original = request.uri();
+                let headers = request.http_headers();
+                resource.connect_finished(move |resource| {
+                    let Some(response) = resource.response() else {
+                        return;
+                    };
+                    if !matches!(response.status_code(), 200 | 206)
+                        || !network.0.lock().is_ok_and(|s| s.generation == generation)
+                    {
+                        return;
+                    }
+                    let Some(url) = response.uri().map(|v| v.to_string()) else {
+                        return;
+                    };
+                    let mime = response
+                        .mime_type()
+                        .map(|s| s.as_str().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if response.status_code() == 200
+                        && (mime.starts_with("video/") || mime.starts_with("audio/"))
+                        && !is_playlist(&url, &mime)
+                    {
+                        network.size(&url, response.content_length());
+                    }
+                    let mut range = String::new();
+                    if original.as_deref() == Some(url.as_str())
+                        && let Some(headers) = &headers
+                    {
+                        let get = |name: &str| {
+                            headers.one(name).map(|s| s.to_string()).unwrap_or_default()
+                        };
+                        if response.status_code() == 206 {
+                            range = get("Range");
+                        }
+                        if is_playlist(&url, &mime)
+                            || mime.starts_with("video/")
+                            || mime.starts_with("audio/")
+                            || mime == "application/octet-stream"
+                        {
+                            network.headers(
+                                &url,
+                                RequestHeaders {
+                                    referer: get("Referer"),
+                                    origin: get("Origin"),
+                                    agent: get("User-Agent"),
+                                },
+                            );
+                        }
+                    }
+                    network.response(url, mime, range);
+                });
+            });
     }
 }

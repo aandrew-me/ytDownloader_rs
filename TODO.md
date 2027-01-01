@@ -1,8 +1,22 @@
 # Browser media parity
 
-Track the 21 remaining gaps between the Rust app and the Electron app for detected files, HLS, DASH and **Save as it plays**. Keep Wry, the Rust download engine and local FFmpeg processing. Only **Download this page** uses yt-dlp in the browser workflow.
+Track 21 parity checks between the Rust app and the Electron app for detected files, HLS, DASH and **Save as it plays**. Keep Wry, the Rust download engine and local FFmpeg processing. Only **Download this page** uses yt-dlp in the browser workflow.
 
 An unchecked item may already have partial support. Check it off once the behavior is verified on Windows, Linux and macOS, with any platform limitations documented.
+
+## Implementation and verification status
+
+The Rust implementation now covers parts of all four sections. The boxes below stay open until the three platform checks pass.
+
+| Area | Covered by Windows tests | Remaining checks and limits |
+| --- | --- | --- |
+| Browser | WebView2 discovers an extensionless HLS response in nested cross-origin frames and reads its body. Cookie tests cover host, scheme, port and path changes. | Run WebKitGTK and WKWebView with real players. Only cookies eligible for the loaded HTTPS page are considered, with a second scope check on every request. CDN sign-ins and cookies scoped only to a media path may be unavailable. |
+| Recovery | Fixtures exercise a cached playlist, a 403 with a refreshed segment signature, bounded Retry-After, cancellation and writes without duplication. | Refresh is limited to one new HLS media playlist per track. Expired master links and DASH refresh remain open. Check the fallback picker after page extraction and format errors. |
+| Picker | Tests cover master playlist membership, default and observed audio, manual override, bitrate estimates and downloading the selected audio. | Verify toolbar counts after navigation, estimates when no duration is reported, and poster fallback. Posters are restricted to same-origin URLs without a query or fragment. |
+| Playback | Injected script tests cover rate fallback, restoration and resumed MSE. FFmpeg fixtures exercise partial HLS output and separate audio and video byte ranges. | Exercise Stop and save during MSE playback, cancellation during a seek, and browser and Downloads progress together on each platform. |
+| Output | Local fixtures exercise direct file preservation, HLS, DASH, VP8 WebM, template fields, collisions and rejection of invalid input. | FFprobe is required for detected media. Check truncated but decodable files, uncommon codecs and localized failure details. Some progress and error text still uses English. |
+
+WebView2 can retain up to 16 playlist responses of 512 KiB each per document. The shared script can reuse smaller readable same-origin fetch and XHR playlists from the top page. WebKitGTK observes resource completion and available request headers. WKWebView relies on frame scripts. Worker traffic, native player requests and original headers can be invisible to those scripts.
 
 ## 1. Browser integration and download reliability
 
@@ -62,3 +76,17 @@ Run the native browser test separately on Windows with WebView2 installed.
 ```sh
 cargo test -p ytdownloader-app webview2_cross_origin_media -- --ignored
 ```
+
+The PR workflow also runs the native picker with a disposable profile on all three platforms. The loopback fixture exposes a video only inside a nested frame and rejects a second request for the extensionless HLS playlist. Both download choices must become available without invoking yt-dlp.
+
+```sh
+cargo build --locked -p ytdownloader-app --features gpui-kit/driver
+# Windows
+python scripts/smoke_browser.py --media target/debug/ytdownloader-rs.exe
+# Linux
+xvfb-run -a /usr/bin/python3 scripts/smoke_browser.py --media target/debug/ytdownloader-rs
+# macOS
+python3 scripts/smoke_browser.py --media target/debug/ytdownloader-rs
+```
+
+CI requires Node.js, FFprobe and FFmpeg with libx264, AAC, libvpx and libopus. The playback tests simulate an unresponsive player during cancellation and an early stop during a split video append. The native picker check does not exercise live playback or verify the saved file on its own.

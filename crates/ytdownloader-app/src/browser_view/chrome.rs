@@ -212,7 +212,13 @@ impl BrowserView {
             .bg(cx.theme().primary.opacity(0.10))
             .text_color(cx.theme().primary)
             .font_semibold()
-            .child(item.kind.clone());
+            .overflow_hidden()
+            .when_some(item.poster.as_ref(), |badge, url| {
+                badge.child(crate::assets::thumbnail_img(url))
+            })
+            .when(item.poster.is_none(), |badge| {
+                badge.child(item.kind.clone())
+            });
         let mut subtitle = if item.lost {
             self.t(
                 cx,
@@ -222,11 +228,14 @@ impl BrowserView {
         } else {
             item.label.clone()
         };
-        if let Some((quality, _)) = item.qualities.get(item.selected)
-            && let Some(language) = item.media.audio_label(*quality)
+        if let Some(bytes) = item.media.known_bytes() {
+            subtitle.push_str(" · ");
+            subtitle.push_str(&ytdownloader_core::utils::format_bytes(bytes));
+        } else if let Some((quality, _)) = item.qualities.get(item.selected)
+            && let Some(bytes) = item.media.estimated_bytes(*quality, item.duration)
         {
             subtitle.push_str(" · ");
-            subtitle.push_str(language);
+            subtitle.push_str(&format!("≈ {:.1} MiB", bytes as f64 / 1048576.));
         }
         let info = v_flex()
             .flex_1()
@@ -303,6 +312,36 @@ impl BrowserView {
                     },
                     cx,
                 ));
+                if let Some((id, _)) = item.qualities.get(item.selected) {
+                    let choices = item.media.audio_choices(*id);
+                    if !choices.is_empty() {
+                        let selected = item.audio_selection(&self.media);
+                        let current = choices
+                            .iter()
+                            .position(|(id, _)| Some(*id) == selected)
+                            .unwrap_or_default();
+                        actions = actions.child(crate::select_choice::filter_menu(
+                            Button::new(("media-audio", index)),
+                            &self.t(cx, "audio", "Audio"),
+                            choices.iter().map(|(_, label)| label.clone()).collect(),
+                            current,
+                            move |v: &mut Self, choice, _| {
+                                if v.scan_generation == scan
+                                    && let Some(row) = v.media.get_mut(index)
+                                {
+                                    row.audio =
+                                        row.qualities.get(row.selected).and_then(|(id, _)| {
+                                            row.media
+                                                .audio_choices(*id)
+                                                .get(choice)
+                                                .map(|(id, _)| *id)
+                                        });
+                                }
+                            },
+                            cx,
+                        ));
+                    }
+                }
             }
             actions = actions
                 .child(div().flex_1())
@@ -361,13 +400,13 @@ impl BrowserView {
             .when(self.media.is_empty(),|list| list.child(div().py_5().text_color(cx.theme().muted_foreground)
                 .child(if self.scanning {self.t(cx,"browserScanning","Scanning the page…")}
                     else {self.t(cx,"browserDirectHint","Play the video, then scan again to find media files and HLS or DASH streams.")})))
-            .children((0..self.media.len()).map(|index|self.media_row(index,cx)));
+            .children((0..self.media.len()).filter(|&i|!self.media[i].hidden).map(|index|self.media_row(index,cx)));
         let footer=div().px_5().py_3().bg(cx.theme().primary.opacity(0.06)).text_sm().whitespace_normal()
             .child(format!("{} · {}",self.t(cx,"saveAsPlayed","Save as it plays"),self.t(cx,"playbackHint","Keep this page open while saving. The saved video keeps its original speed and audio.")));
         let panel = v_flex()
             .w_full()
             .max_w(px(700.))
-            .h(px(164. + 132. * self.media.len() as f32))
+            .h(px(164. + 132. * self.media_count as f32))
             .max_h_full()
             .min_h_0()
             .rounded_2xl()
@@ -495,7 +534,7 @@ impl Render for BrowserView {
                             Checkbox::new("browser-use-site-session")
                                 .small()
                                 .label(self.t(cx, "browserUseSiteSession", "Use this site's sign-in"))
-                                .checked(self.site_session_selected())
+                                .checked(self.site_session_selected() || (self.media_open && self.share_site_sign_in && self.current.as_deref().and_then(crate::browser_session::canonical).is_some()))
                                 .disabled(!self.site_session_available() || self.capturing_site)
                                 .on_click(cx.listener(|b, yes: &bool, w, cx| b.choose_site_session(*yes, w, cx))),
                         )
@@ -540,11 +579,25 @@ impl Render for BrowserView {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(if self.media_open {
-                            self.t(cx, "browserPrivateMediaHint", "Close Detected media to use this site's sign-in for Download this page.")
+                            self.t(cx, "browserPrivateMediaHint", "Detected media uses matching private cookies only when site sign-in is enabled. Close this panel to change the setting.")
                         } else {
                             self.t(cx, "browserPrivateUnavailableHint", "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.")
                         }),
                 )
+            })
+            .when_some(self.recording.upgrade(), |col, reader| {
+                let text = reader.status.lock().map(|s|s.clone()).unwrap_or_default();
+                let weak = std::sync::Arc::downgrade(&reader);
+                let stop = Button::new("stop-save")
+                    .label(self.t(cx, "stopAndSave", "Stop and save"))
+                    .disabled(reader.stop.load(super::Ordering::Relaxed))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(reader) = weak.upgrade() {
+                            reader.stop.store(true, super::Ordering::Relaxed);
+                            cx.notify();
+                        }
+                    }));
+                col.child(h_flex().gap_2().child(text).child(stop))
             })
             .when_some(notice, |col, text| {
                 col.child(

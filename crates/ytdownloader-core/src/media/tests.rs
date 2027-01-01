@@ -98,6 +98,7 @@ fn only_matched_track_urls_add_native_hosts() {
         vec![],
     );
     let part = Part {
+        duration_ms: 0,
         url: Url::parse("https://cdn.test/segment.ts").unwrap(),
         range: None,
     };
@@ -110,6 +111,7 @@ fn only_matched_track_urls_add_native_hosts() {
     assert!(
         media
             .segment_hosts(&[Part {
+                duration_ms: 0,
                 url: Url::parse("https://cdn.test/unrelated.ts").unwrap(),
                 range: None
             }])
@@ -118,8 +120,11 @@ fn only_matched_track_urls_add_native_hosts() {
 }
 
 #[derive(Default)]
-struct Follow(std::sync::Mutex<Vec<String>>);
+struct Follow(std::sync::Mutex<Vec<String>>, bool);
 impl Playback for Follow {
+    fn stopping(&self) -> bool {
+        self.1 && self.0.lock().unwrap().len() > 1
+    }
     fn follows_hls(&self) -> bool {
         true
     }
@@ -163,6 +168,7 @@ fn serve(
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
@@ -178,7 +184,25 @@ fn serve(
             if matches!(name, "clip.mp4" | "master.m3u8" | "stream.mpd") {
                 assert!(path.ends_with("?sig=demo"));
             }
+            if path == "/video0.ts?sig=expired" {
+                write!(
+                    socket,
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                continue;
+            }
             let data = fs::read(dir.join(name)).unwrap();
+            if let Some(range) = request
+                .lines()
+                .find_map(|line| line.strip_prefix("range: bytes="))
+            {
+                let (a, b) = range.split_once('-').unwrap();
+                let (a, b) = (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap());
+                write!(socket,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",data.len(),b-a+1).unwrap();
+                socket.write_all(&data[a..=b]).unwrap();
+                continue;
+            }
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -196,16 +220,23 @@ fn native_downloads_without_extractor() {
     let fixture = tempfile::tempdir().unwrap();
     let downloads = tempfile::tempdir().unwrap();
     let dir = fixture.path();
-    fs::write(dir.join("clip.mp4"), b"direct fixture").unwrap();
+
     let ffmpeg = Path::new("ffmpeg");
     let installed = new_command(ffmpeg).arg("-version").output().is_ok()
         && new_command(Path::new("ffprobe"))
             .arg("-version")
             .output()
             .is_ok();
+    if !installed {
+        return;
+    }
     let mut sources = vec![("clip.mp4", "MP4")];
     if installed {
-        for (container, name) in [("hls", "video.m3u8"), ("dash", "stream.mpd")] {
+        for (container, name) in [
+            ("mp4", "clip.mp4"),
+            ("hls", "video.m3u8"),
+            ("dash", "stream.mpd"),
+        ] {
             let out = new_command(ffmpeg)
                 .current_dir(dir)
                 .args([
@@ -246,6 +277,7 @@ fn native_downloads_without_extractor() {
     }
     let (addr, tx, thread) = serve(dir);
     let bins = BinaryPaths {
+        ffprobe: Some("ffprobe".into()),
         ffmpeg: Some(ffmpeg.into()),
         ..Default::default()
     };
@@ -270,6 +302,8 @@ fn native_downloads_without_extractor() {
             media,
             quality,
             playback: None,
+            audio: None,
+            template: None,
         };
         if kind == "HLS" {
             let follow = Arc::new(Follow::default());
@@ -308,7 +342,10 @@ fn native_downloads_without_extractor() {
             )
             .unwrap();
         if kind == "MP4" {
-            assert_eq!(fs::read(path).unwrap(), b"direct fixture");
+            assert_eq!(
+                fs::read(path).unwrap(),
+                fs::read(dir.join("clip.mp4")).unwrap()
+            );
         } else {
             let result = new_command(Path::new("ffprobe"))
                 .args(["-v", "error", "-show_entries", "stream=codec_type"])
@@ -322,11 +359,60 @@ fn native_downloads_without_extractor() {
             );
         }
     }
+    let more = tempfile::tempdir().unwrap();
+    let run = |kind: &str, name: &str, player: Option<Arc<dyn Playback>>, cached: Option<&str>| {
+        let url = Url::parse(&format!("{addr}/{name}")).unwrap();
+        let mut media = BrowserMedia::new(
+            url.clone(),
+            Url::parse("http://example.test/").unwrap().origin(),
+            kind.into(),
+            "browser-fixture".into(),
+            vec![],
+        );
+        if let Some(body) = cached {
+            let mut observed = Observations::default();
+            observed.manifests.insert(url.to_string(), body.into());
+            media.set_observations(Arc::new(observed));
+        }
+        let job = MediaJob {
+            media: Arc::new(media),
+            quality: 0,
+            audio: None,
+            playback: player,
+            template: Some("%(title)s-%(resolution)s.%(ext)s".into()),
+        };
+        job.run(
+            &bins,
+            &proxy,
+            more.path(),
+            "clip",
+            &CancelHandle::new(),
+            |_| {},
+        )
+    };
+    fs::write(dir.join("invalid.mp4"), b"not media").unwrap();
+    assert!(run("MP4", "invalid.mp4", None, None).is_err());
+    assert_eq!(fs::read_dir(more.path()).unwrap().count(), 0);
+    let list = fs::read_to_string(dir.join("video.m3u8")).unwrap();
+    let stale = list.replace("video0.ts", "video0.ts?sig=expired");
+    let refreshed = run("HLS", "video.m3u8", None, Some(&stale)).unwrap();
+    assert!(refreshed.ends_with("clip-90p.mp4"));
+    let partial_list = list.replace("#EXT-X-ENDLIST", "#EXTINF:2,\nmissing.ts\n#EXT-X-ENDLIST");
+    let follow = Arc::new(Follow(Default::default(), true));
+    let partial = run(
+        "HLS",
+        "video.m3u8",
+        Some(follow.clone()),
+        Some(&partial_list),
+    )
+    .unwrap();
+    assert!(partial.ends_with("clip-90p (1).mp4"));
+    assert_eq!(*follow.0.lock().unwrap(), ["start", "/video0.ts", "stop"]);
     let entries = fs::read_dir(downloads.path()).unwrap().count();
-    assert_eq!(entries, if installed { 4 } else { 1 });
+    assert_eq!(entries, 4);
     assert_eq!(
         fs::read(downloads.path().join("movie.mp4")).unwrap(),
-        b"direct fixture"
+        fs::read(dir.join("clip.mp4")).unwrap()
     );
     tx.send(()).unwrap();
     thread.join().unwrap();
@@ -393,12 +479,15 @@ fn webm_capture_preserves_vp8_and_audio_with_long_duplicate_names() {
         )),
         playback: Some(Arc::new(Capture)),
         quality: 0,
+        audio: None,
+        template: None,
     };
     let bins = BinaryPaths {
+        ffprobe: Some("ffprobe".into()),
         ffmpeg: Some("ffmpeg".into()),
         ..Default::default()
     };
-    for suffix in [".mkv", " (1).mkv"] {
+    for suffix in [".webm", " (1).webm"] {
         let path = job
             .run(
                 &bins,
@@ -422,4 +511,167 @@ fn webm_capture_preserves_vp8_and_audio_with_long_duplicate_names() {
             "{streams}"
         );
     }
+}
+
+#[test]
+fn captured_manifest_works_without_a_second_request() {
+    let url = Url::parse("https://example.invalid/single-use").unwrap();
+    let mut media = BrowserMedia::new(
+        url.clone(),
+        url.origin(),
+        "HLS".into(),
+        "test".into(),
+        vec![],
+    );
+    let mut observations = Observations::default();
+    observations.manifests.insert(
+        url.to_string(),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nclip.ts\n#EXT-X-ENDLIST\n".into(),
+    );
+    media.set_observations(Arc::new(observations));
+    assert_eq!(
+        media.inspect(&ProxyPolicy::Direct).unwrap().duration,
+        Some(5.)
+    );
+}
+
+#[test]
+fn master_audio_respects_observation_manual_selection_and_group() {
+    let url = Url::parse("https://cdn.test/master.m3u8").unwrap();
+    let media = BrowserMedia::new(
+        url.clone(),
+        url.origin(),
+        "HLS".into(),
+        "test".into(),
+        vec![],
+    );
+    let master = r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",DEFAULT=YES,URI="en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="French",DEFAULT=NO,URI="fr.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="a"
+video.m3u8
+"#;
+    let _ = media.catalog.set(hls::parse(&url, master).unwrap());
+    assert_eq!(media.preferred_audio(0, None, &[]), Some(1));
+    let observed = ["https://cdn.test/fr.m3u8".to_string()];
+    assert_eq!(media.preferred_audio(0, None, &observed), Some(2));
+    assert_eq!(media.preferred_audio(0, Some(1), &observed), Some(1));
+    assert_eq!(media.preferred_audio(0, Some(9), &observed), Some(2));
+    assert_eq!(media.estimated_bytes(0, 60.), Some(6_000_000));
+    assert_eq!(media.children().count(), 3);
+}
+
+#[test]
+fn separate_hls_byte_ranges_preserve_sync_and_manual_audio() {
+    let ffmpeg = Path::new("ffmpeg");
+    let ffprobe = Path::new("ffprobe");
+    if [ffmpeg, ffprobe]
+        .iter()
+        .any(|bin| new_command(bin).arg("-version").output().is_err())
+    {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    for (source, codec, name) in [
+        ("color=size=160x90:rate=10", "libx264", "visual.m3u8"),
+        ("anullsrc=r=44100:cl=stereo", "aac", "sound.m3u8"),
+    ] {
+        let result = new_command(ffmpeg)
+            .current_dir(dir)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                source,
+                "-t",
+                "3",
+                "-c",
+                codec,
+                "-g",
+                "10",
+                "-f",
+                "hls",
+                "-hls_time",
+                "1",
+                "-hls_flags",
+                "single_file",
+                name,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            fs::read_to_string(dir.join(name))
+                .unwrap()
+                .contains("#EXT-X-BYTERANGE")
+        );
+    }
+    fs::write(
+        dir.join("multi.m3u8"),
+        r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Other",DEFAULT=YES,URI="not-selected.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Selected",DEFAULT=NO,URI="sound.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=200000,AUDIO="a"
+visual.m3u8
+"#,
+    )
+    .unwrap();
+    let (addr, stop, server) = serve(dir);
+    let media = BrowserMedia::new(
+        Url::parse(&format!("{addr}/multi.m3u8")).unwrap(),
+        Url::parse("http://example.test/").unwrap().origin(),
+        "HLS".into(),
+        "browser-fixture".into(),
+        vec![],
+    );
+    let job = MediaJob {
+        media: Arc::new(media),
+        quality: 0,
+        audio: Some(2),
+        template: None,
+        playback: None,
+    };
+    let bins = BinaryPaths {
+        ffmpeg: Some(ffmpeg.into()),
+        ffprobe: Some(ffprobe.into()),
+        ..Default::default()
+    };
+    let output = job
+        .run(
+            &bins,
+            &ProxyPolicy::Direct,
+            dir,
+            "combined",
+            &CancelHandle::new(),
+            |_| {},
+        )
+        .unwrap();
+    stop.send(()).unwrap();
+    server.join().unwrap();
+    let probe = new_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let durations = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(durations.len(), 2);
+    assert!((durations[0] - durations[1]).abs() < 0.15 && durations[0] >= 2.9);
 }

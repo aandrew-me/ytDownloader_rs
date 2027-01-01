@@ -25,6 +25,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum YtdlError {
     #[error("{0}")]
     Media(&'static str),
+    #[error("HTTP {status} at media part {part}. Restart playback and scan again.")]
+    MediaHttp { status: u16, part: usize },
     #[error("Invalid URL. Please provide a valid http:// or https:// video link.")]
     InvalidUrl,
     #[error("This link is a playlist. Playlist support will be added in a later wave.")]

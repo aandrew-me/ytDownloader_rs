@@ -519,7 +519,16 @@ impl MainShell {
         );
 
         let playlist_sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| {
-            let HomeEvent::OpenPlaylist(url) = ev;
+            let HomeEvent::OpenPlaylist(url) = ev else {
+                if let HomeEvent::DetectedMedia(page)=ev
+                    && let Some(view)=this.browser_view.clone()
+                    && view.read(cx).live_url(cx).as_ref()==Some(page)
+                    && matches!(this.active_page,NavPage::Home|NavPage::Browser) {
+                    this.switch_page(NavPage::Browser,window,cx);
+                    view.update(cx,|v,cx|v.scan(window,cx));
+                }
+                return;
+            };
             let url = url.clone();
             this.playlist(window, cx).update(cx, |p, cx| p.load_playlist_url(url, cx));
             this.switch_page(NavPage::Playlist, window, cx);

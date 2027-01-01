@@ -21,7 +21,11 @@ fn part(base: &Url, link: Option<&str>, range: Option<&str>) -> Result<Part> {
     } else {
         None
     };
-    Ok(Part { url, range })
+    Ok(Part {
+        url,
+        range,
+        duration_ms: 0,
+    })
 }
 
 pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
@@ -98,7 +102,11 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
             {
                 expand(&url, &t, rep, duration, budget)?
             } else if !rep.BaseURL.is_empty() {
-                vec![Part { url, range: None }]
+                vec![Part {
+                    url,
+                    range: None,
+                    duration_ms: 0,
+                }]
             } else {
                 return Err(INVALID);
             };
