@@ -494,7 +494,7 @@
 	"browserBusy": "Đợi tác vụ hiện tại hoàn tất rồi thử lại.",
 	"detectedMedia": "Nội dung đã phát hiện",
 	"browserClear": "Xóa dữ liệu duyệt web",
-	"browserFindMedia": "Mở một trang web để tìm nội dung đa phương tiện cần tải xuống.",
+	"browserFindMedia": "Mở một trang web để tìm nội dung đa phương tiện cần tải xuống. Đăng nhập nếu trang web yêu cầu.",
 	"browserPrivateSession": "Trình duyệt sử dụng phiên riêng tư được xóa khi đóng ứng dụng. Trên trang HTTPS đã tải, việc sử dụng đăng nhập của trang web được bật mặc định; bỏ chọn để tải xuống mà không dùng các cookie này. Cookie phù hợp chỉ được chuyển tạm thời cho yt-dlp khi bạn yêu cầu tải trang xuống, không phải khi duyệt web thông thường. Một số cookie có thể không khả dụng và yt-dlp áp dụng quy tắc riêng. Nếu không có cookie cho trang này, quá trình tải xuống sẽ tiếp tục mà không dùng cookie.",
 	"browserClearPrivateConfirm": "Kết thúc phiên riêng tư, đăng xuất khỏi tất cả trang web và thu hồi quyền sử dụng đăng nhập để tải xuống?",
 	"browserScanning": "Đang quét trang…",

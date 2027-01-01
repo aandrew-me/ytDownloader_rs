@@ -105,6 +105,10 @@ impl IconNamed for AppIcon {
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     // Browser shortcut artwork ported from the Electron app.
+    ("svg/browser-home.svg",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v11h-7v-7h-4v7H3z"/></svg>"#),
+    ("svg/browser-go.svg",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5v8h14m-5-5 5 5-5 5"/></svg>"#),
+    ("svg/browser-privacy.svg",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6z M8 12l3 3 5-6"/></svg>"#),
+    ("svg/browser-media.svg",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3z M10 9v6l5-3z"/></svg>"#),
     ("svg/browser-youtube.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="cut"><rect width="24" height="24" fill="white"/><path fill="black" d="M10 8v8l6-4z"/></mask></defs><g mask="url(#cut)"><rect x="1" y="4" width="22" height="16" rx="5"/></g></svg>"##),
     ("svg/browser-instagram.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="2" width="20" height="20" rx="6"/><circle cx="12" cy="12" r="4.6"/></g><circle cx="18" cy="6" r="1.3"/></svg>"##),
     ("svg/browser-tiktok.svg",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 2h3.5a5 5 0 0 0 5 5v3.6a9 9 0 0 1-5-1.6v6.6A6.6 6.6 0 1 1 10 9v3.6a3 3 0 1 0 3 3z"/></svg>"##),

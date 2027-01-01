@@ -494,7 +494,7 @@
 	"browserBusy": "Odota tehtävän päättymistä ja yritä uudelleen.",
 	"detectedMedia": "Havaittu media",
 	"browserClear": "Poista selaustiedot",
-	"browserFindMedia": "Avaa verkkosivusto löytääksesi ladattavaa mediaa.",
+	"browserFindMedia": "Avaa verkkosivusto löytääksesi ladattavaa mediaa. Kirjaudu sisään, jos sivusto vaatii sitä.",
 	"browserPrivateSession": "Selain käyttää yksityistä istuntoa, joka poistetaan sovelluksen sulkeutuessa. Ladatuilla HTTPS-sivuilla sivuston kirjautumisen käyttö on oletusarvoisesti käytössä; poista valinta ladataksesi ilman näitä evästeitä. Sopivat evästeet välitetään tilapäisesti yt-dlp:lle vain, kun pyydät sivun lataamista, ei tavallisen selailun aikana. Jotkin evästeet eivät välttämättä ole saatavilla, ja yt-dlp soveltaa omia evästesääntöjään. Jos sivulla ei ole evästeitä, lataus jatkuu ilman niitä.",
 	"browserClearPrivateConfirm": "Lopetetaanko yksityinen selausistunto, kirjaudutaanko ulos kaikilta sivustoilta ja peruutetaanko latausten kirjautumisluvat?",
 	"browserScanning": "Tutkitaan sivua…",

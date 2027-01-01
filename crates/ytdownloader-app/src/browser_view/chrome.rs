@@ -2,7 +2,7 @@
 use super::{BrowserView, SITES};
 use crate::assets::AppIcon;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{
@@ -15,23 +15,26 @@ use gpui_kit::{
 };
 impl BrowserView {
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let control = |id: &'static str, icon: Lucide, label: String, disabled: bool| {
+        let control = |id: &'static str, icon: Icon, label: String, disabled: bool| {
             Button::new(id)
                 .ghost()
-                .small()
-                .icon(icon)
+                .size(px(40.))
+                .icon(icon.size(px(20.)))
                 .tooltip(label.clone())
                 .accessibility_label(label)
                 .disabled(disabled)
         };
         h_flex()
             .flex_shrink_0()
+            .p(px(3.))
+            .rounded_xl()
+            .bg(cx.theme().secondary)
             .gap_1()
             .items_center()
             .child(
                 control(
                     "browser-back",
-                    Lucide::ArrowLeft,
+                    Icon::new(Lucide::ArrowLeft),
                     self.t(cx, "browserBack", "Back"),
                     if self.home {
                         self.current.is_none() || self.creating_guest()
@@ -44,7 +47,7 @@ impl BrowserView {
             .child(
                 control(
                     "browser-forward",
-                    Lucide::ArrowRight,
+                    Icon::new(Lucide::ArrowRight),
                     self.t(cx, "browserForward", "Forward"),
                     self.home || self.loading || self.creating_guest() || !self.can_forward,
                 )
@@ -53,7 +56,7 @@ impl BrowserView {
             .child(
                 control(
                     "browser-reload",
-                    Lucide::RefreshCw,
+                    Icon::new(Lucide::RefreshCw),
                     self.t(cx, "browserReload", "Reload"),
                     self.home || self.creating_guest(),
                 )
@@ -62,9 +65,9 @@ impl BrowserView {
             .child(
                 control(
                     "browser-home",
-                    Lucide::Globe,
+                    Icon::empty().path("svg/browser-home.svg"),
                     self.t(cx, "browserHome", "Home"),
-                    self.home,
+                    false,
                 )
                 .on_click(cx.listener(|b, _, w, cx| b.show_home(w, cx))),
             )
@@ -72,7 +75,7 @@ impl BrowserView {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(Input::new(&self.address).w_full().small())
+                    .child(Input::new(&self.address).w_full().large())
                     .capture_key_down(cx.listener(|b, ev: &gpui_kit::KeyDownEvent, w, cx| {
                         if ev.keystroke.key == "escape"
                             && !gpui_kit::base::GlobalState::is_in_deferred_context(cx)
@@ -83,17 +86,18 @@ impl BrowserView {
                     })),
             )
             .child(
-                Button::new("browser-go")
-                    .small()
-                    .primary()
-                    .label(self.t(cx, "browserGo", "Go"))
-                    .disabled(self.creating_guest())
-                    .on_click(cx.listener(|b, _, w, cx| b.submit(w, cx))),
+                control(
+                    "browser-go",
+                    Icon::empty().path("svg/browser-go.svg"),
+                    self.t(cx, "browserGo", "Go"),
+                    self.creating_guest(),
+                )
+                .on_click(cx.listener(|b, _, w, cx| b.submit(w, cx))),
             )
             .child(
                 control(
                     "browser-external",
-                    Lucide::ExternalLink,
+                    Icon::new(Lucide::ExternalLink),
                     self.t(cx, "browserExternal", "Open in external browser"),
                     self.home || self.loading || self.creating_guest() || self.navigation_failed,
                 )
@@ -101,23 +105,101 @@ impl BrowserView {
             )
     }
 
+    fn shortcuts(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
+            .w_full()
+            .max_w(px(472.))
+            .flex_wrap()
+            .justify_center()
+            .gap(px(10.))
+            .children(SITES.iter().enumerate().map(|(i, site)| {
+                let color = site
+                    .color
+                    .map(|c| gpui_kit::Hsla::from(gpui_kit::rgb(c)))
+                    .unwrap_or(cx.theme().foreground);
+                let logo = Icon::empty()
+                    .path(site.icon)
+                    .size(px(24.))
+                    .text_color(color);
+                Button::new(("browser-shortcut", i))
+                    .w(px(150.))
+                    .h(px(54.))
+                    .rounded_xl()
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(cx.theme().secondary_hover)
+                            .foreground(cx.theme().foreground)
+                            .hover(cx.theme().muted)
+                            .active(cx.theme().secondary_active)
+                            .shadow(false),
+                    )
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .accessibility_label(site.name)
+                    .disabled(self.creating_guest())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2p5()
+                            .child(logo)
+                            .child(site.name),
+                    )
+                    .on_click(cx.listener(move |b, _, w, cx| b.navigate(site.url, w, cx)))
+            }))
+    }
+
     fn home_panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
-        v_flex().id("browser-welcome").test_support().size_full().p_4().gap_3()
-            .items_center().justify_center().text_center()
-            .child(Icon::new(AppIcon::NavBrowser).size(px(44.)).text_color(muted))
-            .child(div().text_xl().font_semibold().child(self.t(cx,"navBrowser","Browser")))
-            .child(div().text_sm().text_color(muted).child(self.t(cx,"browserFindMedia","Open a website to find media to download.")))
-            .child(h_flex().flex_wrap().justify_center().gap_2().children(SITES.iter().enumerate().map(|(i,site)| {
-                let color=site.color.map(|c|gpui_kit::Hsla::from(gpui_kit::rgb(c))).unwrap_or(cx.theme().foreground);
-                Button::new(("browser-shortcut",i)).small().label(site.name).disabled(self.creating_guest())
-                    .icon(Icon::empty().path(site.icon).size(px(16.)).text_color(color))
-                    .on_click(cx.listener(move |b,_,w,cx|b.navigate(site.url,w,cx)))
-            })))
-            .child(Button::new("browser-privacy").ghost().small().label(self.t(cx,"browserPrivacy","Privacy & cookies"))
-                .on_click(cx.listener(|b,_,_,cx|{b.privacy = !b.privacy; cx.notify();})))
-            .when(self.privacy,|el|el.child(div().max_w(px(580.)).text_sm().text_color(muted)
-                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. On loaded HTTPS pages, “Use this site's sign-in” starts enabled; uncheck it to download without these cookies. Matching cookies are temporarily passed to yt-dlp only when you request Download this page, never just while browsing. If no cookies exist for the page, the download continues without them. Some cookies may be unavailable, and yt-dlp applies its own cookie rules."))))
+        let heading = div()
+            .text_2xl()
+            .font_bold()
+            .child(self.t(cx, "homepage", "Homepage"));
+        let hint = div()
+            .max_w(px(472.))
+            .text_lg()
+            .whitespace_normal()
+            .text_color(muted)
+            .child(self.t(
+                cx,
+                "browserFindMedia",
+                "Open a website to find media to download. Sign in if the site requires it.",
+            ));
+        let chevron = if self.privacy {
+            Lucide::ChevronUp
+        } else {
+            Lucide::ChevronDown
+        };
+        let privacy = Button::new("browser-privacy")
+            .ghost()
+            .aria_expanded(self.privacy)
+            .icon(
+                Icon::empty()
+                    .path("svg/browser-privacy.svg")
+                    .text_color(cx.theme().primary),
+            )
+            .label(self.t(cx, "browserPrivacy", "Privacy & cookies"))
+            .child(Icon::new(chevron).small())
+            .on_click(cx.listener(|b, _, _, cx| {
+                b.privacy = !b.privacy;
+                cx.notify();
+            }));
+        let panel = v_flex().w_full().flex_shrink_0().items_center().gap_4().text_center()
+            .child(Icon::new(AppIcon::NavBrowser).size(px(52.)).text_color(cx.theme().primary))
+            .child(v_flex().items_center().gap_2().child(heading).child(hint))
+            .child(self.shortcuts(cx))
+            .child(privacy)
+            .when(self.privacy, |el| el.child(div().max_w(px(580.)).whitespace_normal().text_sm().text_color(muted)
+                .child(self.t(cx,"browserPrivateSession","Browsing uses a private session, discarded when the app closes. On loaded HTTPS pages, “Use this site's sign-in” starts enabled; uncheck it to download without these cookies. Matching cookies are temporarily passed to yt-dlp only when you request Download this page, never just while browsing. If no cookies exist for the page, the download continues without them. Some cookies may be unavailable, and yt-dlp applies its own cookie rules."))));
+        v_flex()
+            .id("browser-welcome")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .child(div().flex_1())
+            .child(panel)
+            .child(div().flex_1())
     }
     fn content(&self, cx: &Context<Self>) -> gpui_kit::AnyElement {
         if self.confirm_clear {
@@ -249,17 +331,14 @@ impl Render for BrowserView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .p_4()
-            .gap_2()
+            .px_7().py_6().gap_3()
             .child(self.toolbar(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
+                    .rounded_xl().bg(cx.theme().secondary)
                     .child(self.content(cx)),
             )
             .child(
@@ -269,8 +348,7 @@ impl Render for BrowserView {
                     .gap_2()
                     .child(
                         Button::new("browser-clear")
-                            .ghost()
-                            .small()
+                            .ghost().icon(AppIcon::Trash).text_color(cx.theme().muted_foreground)
                             .label(self.t(cx, "browserClear", "Clear browsing data"))
                             .disabled(self.current.is_none())
                             .on_click(cx.listener(|b, _, _, cx| {
@@ -293,8 +371,7 @@ impl Render for BrowserView {
                     })
                     .child(div().flex_1())
                     .child(
-                        Button::new("browser-media")
-                            .small()
+                        Button::new("browser-media").icon(Icon::empty().path("svg/browser-media.svg"))
                             .label(self.t(cx, "detectedMedia", "Detected media"))
                             .disabled(
                                 !page
@@ -308,8 +385,7 @@ impl Render for BrowserView {
                     )
                     .child(
                         Button::new("browser-download")
-                            .small()
-                            .primary()
+                            .success().icon(Lucide::Download)
                             .label(self.t(cx, "browserDownload", "Download this page"))
                             .disabled(
                                 !page
@@ -322,17 +398,15 @@ impl Render for BrowserView {
                             .on_click(cx.listener(|b, _, w, cx| b.download(None, w, cx))),
                     ),
             )
-            .when(page, |col| {
+            .when(page && (self.media_open || !self.site_session_available()), |col| {
                 col.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(if self.media_open {
                             self.t(cx, "browserPrivateMediaHint", "Close Detected media to use this site's sign-in for Download this page.")
-                        } else if !self.site_session_available() {
-                            self.t(cx, "browserPrivateUnavailableHint", "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.")
                         } else {
-                            self.t(cx, "browserPrivateDownloadHint", "This option starts on for loaded HTTPS pages. Uncheck it to download without cookies from this browser. If no cookies exist for the page, the download continues without them.")
+                            self.t(cx, "browserPrivateUnavailableHint", "Site sign-in sharing is available only on a loaded HTTPS page in the embedded browser.")
                         }),
                 )
             })

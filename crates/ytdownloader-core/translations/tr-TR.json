@@ -494,7 +494,7 @@
 	"browserBusy": "Geçerli görev bitince tekrar deneyin.",
 	"detectedMedia": "Algılanan medya",
 	"browserClear": "Tarama verilerini temizle",
-	"browserFindMedia": "İndirilecek medya bulmak için bir web sitesi açın.",
+	"browserFindMedia": "İndirilecek medya bulmak için bir web sitesi açın. Site gerektiriyorsa oturum açın.",
 	"browserPrivateSession": "Tarayıcı, uygulama kapatıldığında silinen özel bir oturum kullanır. Yüklenmiş HTTPS sayfalarında site oturumunun kullanımı varsayılan olarak açıktır; bu çerezler olmadan indirmek için işareti kaldırın. Eşleşen çerezler yalnızca sayfayı indirmeyi istediğinizde geçici olarak yt-dlp'ye aktarılır, normal gezinme sırasında değil. Bazı çerezler kullanılamayabilir ve yt-dlp kendi çerez kurallarını uygular. Sayfa için çerez yoksa indirme çerezler olmadan devam eder.",
 	"browserClearPrivateConfirm": "Özel tarama oturumu sonlandırılsın, tüm sitelerde oturum kapatılsın ve indirmeler için verilen oturum açma izinleri iptal edilsin mi?",
 	"browserScanning": "Sayfa taranıyor…",

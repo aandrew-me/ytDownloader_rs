@@ -494,7 +494,7 @@
 	"browserBusy": "Espera a que termine la tarea actual y vuelve a intentarlo.",
 	"detectedMedia": "Multimedia detectado",
 	"browserClear": "Borrar datos de navegación",
-	"browserFindMedia": "Abre un sitio web para encontrar contenido multimedia que descargar.",
+	"browserFindMedia": "Abre un sitio web para encontrar contenido multimedia que descargar. Inicia sesión si el sitio lo requiere.",
 	"browserPrivateSession": "El navegador usa una sesión privada que se descarta al cerrar la aplicación. En páginas HTTPS cargadas, el uso del inicio de sesión del sitio está activado de forma predeterminada; desmárcalo para descargar sin estas cookies. Las cookies correspondientes se pasan temporalmente a yt-dlp solo al solicitar la descarga de la página, nunca durante la navegación normal. Puede que algunas cookies no estén disponibles; yt-dlp aplica sus propias reglas. Si no existen cookies para la página, la descarga continúa sin ellas.",
 	"browserClearPrivateConfirm": "¿Finalizar la sesión privada, cerrar sesión en todos los sitios y revocar sus inicios de sesión para las descargas?",
 	"browserScanning": "Analizando la página…",
