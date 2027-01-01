@@ -10,7 +10,10 @@ pub use transfer::{MediaJob, Playback};
 use crate::config::ProxyPolicy;
 use crate::formats::MediaFormat;
 use crate::ytdlp::{CancelHandle, YtdlError};
-use std::sync::OnceLock;
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
 use url::{Origin, Url};
 
 type Result<T> = std::result::Result<T, YtdlError>;
@@ -32,6 +35,7 @@ pub struct BrowserMedia {
     kind: String,
     agent: String,
     allowed: Vec<Origin>,
+    observed_segments: Arc<HashSet<Url>>,
     catalog: OnceLock<Catalog>,
 }
 
@@ -102,6 +106,25 @@ impl Catalog {
 }
 
 impl BrowserMedia {
+    pub fn set_observed_segments(&mut self, urls: Arc<HashSet<Url>>) {
+        self.observed_segments = urls;
+    }
+
+    fn segment_hosts(&self, parts: &[Part]) -> HashSet<Origin> {
+        parts
+            .iter()
+            .filter(|part| self.observed_segments.contains(&part.url))
+            .map(|part| part.url.origin())
+            .collect()
+    }
+
+    pub fn is_audio(&self) -> bool {
+        matches!(
+            self.kind.to_ascii_lowercase().as_str(),
+            "mp3" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "flac" | "wav"
+        )
+    }
+
     pub fn new(
         url: Url,
         page: Origin,
@@ -116,6 +139,7 @@ impl BrowserMedia {
             kind,
             agent,
             allowed,
+            observed_segments: Default::default(),
             catalog: OnceLock::new(),
         }
     }
@@ -181,10 +205,7 @@ impl BrowserMedia {
                 ) {
                     return Err(INVALID);
                 }
-                let audio = matches!(
-                    ext.as_str(),
-                    "mp3" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "flac" | "wav"
-                );
+                let audio = self.is_audio();
                 catalog.add(format(&ext, audio), Source::File, None)?;
             }
         }

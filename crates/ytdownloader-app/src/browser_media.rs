@@ -33,10 +33,11 @@ pub(crate) struct MediaCandidate {
     pub error: Option<String>,
     pub lost: bool,
     pub frame: u32,
+    pub follow_id: Option<u32>,
     pub player: Option<(u32, u32)>,
 }
 
-fn http_url(raw: &str) -> Option<Url> {
+pub(crate) fn http_url(raw: &str) -> Option<Url> {
     // Reject rather than let WHATWG parsing repair malformed or confusing input.
     if raw.is_empty()
         || raw.len() > MAX_URL_BYTES
@@ -171,6 +172,7 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
         duration,
         lost: false,
         frame: 0,
+        follow_id: None,
         player,
         media: Arc::new(BrowserMedia::new(
             url.clone(),
@@ -214,7 +216,14 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
             .and_then(|d| d.get(2))
             .and_then(Value::as_f64)
             .unwrap_or(0.);
-        candidates.push(make(&url, format, label, duration, None));
+        let mut candidate = make(&url, format, label, duration, None);
+        if format == "HLS" {
+            candidate.follow_id = data["details"][i][3]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .filter(|id| *id != 0);
+        }
+        candidates.push(candidate);
     }
     for entry in data["players"].as_array().into_iter().flatten().take(8) {
         let number = |i: usize| {
@@ -478,7 +487,22 @@ mod tests {
             assert.equal(__ytdPlayback("take",2).data,"AQ==");
             assert.equal(__ytdPlayback("take",2).data,"Ag==");
             assert.equal(__ytdPlayback("take",2).done,true);
-            __ytdPlayback("stop",2);"#,
+            __ytdPlayback("stop",2);
+            const first = {...video, localName:"video", currentSrc:"https://cdn.test/a.m3u8",
+                paused:true, pause(){}, muted:false, playbackRate:1};
+            const second = {...first, paused:false, currentSrc:"https://cdn.test/b.m3u8"};
+            document.querySelectorAll = () => [first,second];
+            const handle = __ytdHandle(first);
+            assert.deepEqual(__ytdPlayback("follow",handle,10),{});
+            assert.equal(first.muted,true);
+            assert.equal(second.muted,false);
+            assert.equal(__ytdPlayback("follow",handle,11),null);
+            __ytdPlayback("restore",handle,11);
+            assert.equal(first.muted,true);
+            __ytdPlayback("restore",handle,10);
+            assert.equal(first.muted,false);
+            first.currentSrc = second.currentSrc;
+            assert.equal(__ytdPlayback("follow",handle,12),null);"#,
         ].join("\n");
         let result = std::process::Command::new("node")
             .args(["-e", &script])

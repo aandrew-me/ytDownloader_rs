@@ -35,11 +35,17 @@ fn check(cancel: &CancelHandle) -> Result<()> {
 }
 
 impl BrowserMedia {
-    fn request(&self, part: &Part, proxy: &ProxyPolicy, cancel: &CancelHandle) -> Result<Response> {
+    fn request(
+        &self,
+        part: &Part,
+        hosts: &HashSet<Origin>,
+        proxy: &ProxyPolicy,
+        cancel: &CancelHandle,
+    ) -> Result<Response> {
         let mut url = part.url.clone();
         for _ in 0..=5 {
             check(cancel)?;
-            if !self.allowed.contains(&url.origin())
+            if (!self.allowed.contains(&url.origin()) && !hosts.contains(&url.origin()))
                 || (self.url.scheme() == "https" && url.scheme() != "https")
             {
                 return Err(YtdlError::Media(
@@ -47,16 +53,11 @@ impl BrowserMedia {
                 ));
             }
             let origin = self.page.ascii_serialization();
-            let mut request = http::get(
-                url.as_str(),
-                proxy,
-                http::Redirects::None,
-                Duration::from_secs(30),
-            )
-            .map_err(|_| NETWORK)?
-            .header(header::REFERER, format!("{origin}/"))
-            .header(header::USER_AGENT, &self.agent)
-            .header(header::ACCEPT_ENCODING, "identity");
+            let mut request = http::pooled_get(url.as_str(), proxy, http::Redirects::None)
+                .map_err(|_| NETWORK)?
+                .header(header::REFERER, format!("{origin}/"))
+                .header(header::USER_AGENT, &self.agent)
+                .header(header::ACCEPT_ENCODING, "identity");
             if url.origin() != self.page {
                 request = request.header(header::ORIGIN, &origin);
             }
@@ -104,6 +105,7 @@ impl BrowserMedia {
                 url: url.clone(),
                 range: None,
             },
+            &HashSet::new(),
             proxy,
             cancel,
         )?;
@@ -137,6 +139,7 @@ impl BrowserMedia {
     fn download_part(
         &self,
         part: &Part,
+        hosts: &HashSet<Origin>,
         file: &mut File,
         proxy: &ProxyPolicy,
         cancel: &CancelHandle,
@@ -150,7 +153,7 @@ impl BrowserMedia {
                 file.seek(SeekFrom::Start(start)).map_err(|_| DISK)?;
                 std::thread::sleep(Duration::from_millis(250 * attempt));
             }
-            let mut response = match self.request(part, proxy, cancel) {
+            let mut response = match self.request(part, hosts, proxy, cancel) {
                 Err(YtdlError::Media(NETWORK_MESSAGE)) => continue,
                 other => other?,
             };
@@ -251,7 +254,8 @@ impl MediaJob {
             ..Default::default()
         });
         let mut inputs = vec![];
-        let mut ext = String::from("mp4");
+        // MSE can carry WebM codecs such as VP8 which MP4 cannot mux.
+        let mut ext = String::from("mkv");
         let mut direct = false;
         if let Some(playback) = &self.playback
             && !playback.follows_hls()
@@ -278,32 +282,51 @@ impl MediaJob {
                 }
             }
             let follow = self.playback.as_deref();
-            let _restore = follow.map(Restore);
             if let Some(player) = follow {
                 if self.media.kind != "HLS" {
                     return Err(INVALID);
                 }
                 player.begin(cancel)?;
             }
+            let _restore = follow.map(Restore);
             let total = tracks.iter().map(Vec::len).sum::<usize>() as f32;
             let mut done = 0.;
-            for parts in tracks {
+            let mut files = Vec::new();
+            for _ in &tracks {
                 let path = temp.path().join(format!("track{}", inputs.len()));
-                let mut file = File::create(&path).map_err(|_| DISK)?;
-                for part in parts {
-                    if let Some(player) = follow {
-                        player.wait_for(&part.url, part.range, cancel)?;
-                    }
-                    self.media
-                        .download_part(&part, &mut file, proxy, cancel, |fraction| {
-                            report(ProgressEvent {
-                                percent: Some(99. * (done + fraction) / total),
-                                ..Default::default()
-                            })
-                        })?;
-                    done += 1.;
-                }
+                files.push(File::create(&path).map_err(|_| DISK)?);
                 inputs.push(path);
+            }
+            // Consume both renditions as playback advances, before the
+            // browser's bounded request history evicts early audio.
+            let hosts: Vec<_> = tracks
+                .iter()
+                .map(|parts| self.media.segment_hosts(parts))
+                .collect();
+            let mut positions = vec![0usize; tracks.len()];
+            while let Some(index) = (0..tracks.len())
+                .filter(|&i| positions[i] < tracks[i].len())
+                .min_by_key(|&i| (positions[i] as u64 * MAX_PARTS as u64) / tracks[i].len() as u64)
+            {
+                let part = &tracks[index][positions[index]];
+                if let Some(player) = follow {
+                    player.wait_for(&part.url, part.range, cancel)?;
+                }
+                self.media.download_part(
+                    part,
+                    &hosts[index],
+                    &mut files[index],
+                    proxy,
+                    cancel,
+                    |fraction| {
+                        report(ProgressEvent {
+                            percent: Some(99. * (done + fraction) / total),
+                            ..Default::default()
+                        })
+                    },
+                )?;
+                positions[index] += 1;
+                done += 1.;
             }
         }
         check(cancel)?;
@@ -333,6 +356,8 @@ impl MediaJob {
             } else {
                 format!(" ({i})")
             };
+            let limit = 255usize.saturating_sub(suffix.len() + 1 + ext.len());
+            let stem = stem[..stem.floor_char_boundary(limit)].trim_end_matches([' ', '.']);
             let path = dir.join(format!("{stem}{suffix}.{ext}"));
             match output.persist_noclobber(&path) {
                 Ok(()) => return Ok(path),

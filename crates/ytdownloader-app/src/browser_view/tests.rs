@@ -442,7 +442,7 @@ fn detected_media_panel_shows_stream_and_playback_controls(cx: &mut gpui_kit::Te
                 &serde_json::json!({
                     "token":3, "frame":71, "snapshot":{
                         "page":"https://player.example.test/embed",
-                        "sources":["https://cdn.example.test/master.m3u8"],
+                        "sources":["https://cdn.example.test/master.m3u8"], "details":[[1280,720,90,7]],
                         "players":[[0,1,1280,720,90]]
                     }
                 })
@@ -476,8 +476,16 @@ fn detected_media_panel_shows_stream_and_playback_controls(cx: &mut gpui_kit::Te
             let rect = window.find(id).bounds();
             assert!(rect.size.width > px(20.) && rect.right() <= list.right());
         }
+        view.update(cx, |v, cx| {
+            v.media[0].error = Some("Failed".into());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find(("save-playing", 0usize)).is_none());
+        assert!(window.try_find(("save-playing", 1usize)).is_some());
         // HLS following does not require the presence of a MediaSource object.
         view.update(cx, |v, cx| {
+            v.media[0].error = None;
             v.media.truncate(1);
             cx.notify();
         });

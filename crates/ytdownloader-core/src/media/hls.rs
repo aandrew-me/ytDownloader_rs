@@ -8,6 +8,7 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
     }
     for line in text.lines() {
         match line.trim().split(':').next() {
+            Some("#EXT-X-KEY") if line.trim() == "#EXT-X-KEY:METHOD=NONE" => continue,
             Some("#EXT-X-KEY" | "#EXT-X-SESSION-KEY") => return Err(PROTECTED),
             Some("#EXT-X-GAP" | "#EXT-X-DISCONTINUITY" | "#EXT-X-I-FRAMES-ONLY") => {
                 return Err(INVALID);
@@ -61,7 +62,10 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
             let mut parts = Vec::new();
             let mut duration = 0.;
             for segment in p.segments {
-                if segment.key.is_some() {
+                if segment
+                    .key
+                    .is_some_and(|key| key.method != m3u8_rs::KeyMethod::None)
+                {
                     return Err(PROTECTED);
                 }
                 if segment.discontinuity || !segment.duration.is_finite() || segment.duration < 0. {

@@ -32,7 +32,7 @@
         } else if (Number.isInteger(msg.ytdFrame) && Number.isInteger(msg.seq)
             && Number.isInteger(msg.id) && ["start","take","stop","follow","seen","restore"].includes(msg.action)) {
             if (msg.ytdFrame !== frame) return relay(msg);
-            const result = window.__ytdPlayback?.(msg.action, msg.id);
+            const result = window.__ytdPlayback?.(msg.action, msg.id, msg.owner);
             send(JSON.stringify({frame, seq:msg.seq, result:result ?? null}));
         }
     });

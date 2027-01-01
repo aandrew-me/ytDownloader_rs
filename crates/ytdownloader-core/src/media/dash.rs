@@ -86,13 +86,17 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
                     )?);
                 }
                 parts
-            } else if let Some(t) = rep
-                .SegmentTemplate
-                .as_ref()
-                .or(set.SegmentTemplate.as_ref())
-                .or(period.SegmentTemplate.as_ref())
+            } else if let Some(t) = [
+                rep.SegmentTemplate.as_ref(),
+                set.SegmentTemplate.as_ref(),
+                period.SegmentTemplate.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .reduce(inherit_template)
             {
-                expand(&url, t, rep, duration, budget)?
+                expand(&url, &t, rep, duration, budget)?
             } else if !rep.BaseURL.is_empty() {
                 vec![Part { url, range: None }]
             } else {
@@ -128,6 +132,20 @@ pub(super) fn parse(base: &Url, text: &str) -> Result<Catalog> {
         }
     }
     Ok(catalog)
+}
+
+// Nearest definition wins independently for each field used by expand.
+fn inherit_template(mut child: SegmentTemplate, parent: SegmentTemplate) -> SegmentTemplate {
+    child.media = child.media.or(parent.media);
+    child.initialization = child.initialization.or(parent.initialization);
+    child.startNumber = child.startNumber.or(parent.startNumber);
+    child.timescale = child.timescale.or(parent.timescale);
+    child.duration = child.duration.or(parent.duration);
+    child.presentationTimeOffset = child
+        .presentationTimeOffset
+        .or(parent.presentationTimeOffset);
+    child.SegmentTimeline = child.SegmentTimeline.or(parent.SegmentTimeline);
+    child
 }
 
 fn expand(
@@ -173,7 +191,7 @@ fn expand(
                     .segments
                     .get(i + 1)
                     .and_then(|next| next.t)
-                    .or(end)
+                    .or_else(|| end?.checked_add(t.presentationTimeOffset.unwrap_or(0)))
                     .ok_or(INVALID)?
                     .checked_sub(time)
                     .ok_or(INVALID)?

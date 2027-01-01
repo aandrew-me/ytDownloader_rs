@@ -246,23 +246,11 @@ impl BrowserView {
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             );
-        // A zero player handle follows HLS requests in the owning frame.
-        // When the server refuses manifest inspection, use the matching
-        // frame's only capture-capable MSE player if available.
+        // A shared frame alone cannot associate an MSE blob with a playlist.
         let player = item.player.or_else(|| {
-            if item.kind != "HLS" {
-                return None;
-            }
-            if item.error.is_some() {
-                let mut players = self
-                    .media
-                    .iter()
-                    .filter(|m| m.frame == item.frame && !m.lost)
-                    .filter_map(|m| m.player);
-                let first = players.next()?;
-                return players.next().is_none().then_some(first);
-            }
-            Some((item.frame, 0))
+            item.follow_id
+                .filter(|_| item.error.is_none())
+                .map(|id| (item.frame, id))
         });
         let mse = item.player.is_some();
         let stream = matches!(item.kind.as_str(), "HLS" | "DASH");

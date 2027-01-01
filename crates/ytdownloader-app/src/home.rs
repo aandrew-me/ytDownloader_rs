@@ -549,6 +549,10 @@ impl DownloadEntry {
         )
     }
 
+    fn can_pause(&self) -> bool {
+        self.is_active() && self.media_job.as_ref().is_none_or(|job| job.playback.is_none())
+    }
+
     fn is_active(&self) -> bool {
         matches!(
             self.status,
@@ -2032,7 +2036,7 @@ impl HomeView {
         cx: &mut Context<Self>,
     ) {
         let mode = DownloadMode::AutoPreset {
-            is_video: true,
+            is_video: !item.job.media.is_audio(),
             quality: item.tag.clone(),
             format: String::new(),
             preferred_codec: String::new(),
@@ -2477,7 +2481,7 @@ impl HomeView {
         let Some(status) = self
             .downloads
             .iter()
-            .find(|d| d.id == id)
+            .find(|d| d.id == id && d.can_pause())
             .map(|d| d.status.clone())
         else {
             return;
@@ -4715,7 +4719,7 @@ impl HomeView {
             )
             .when(!is_summary, |row| {
                 row.child(self.download_command_button(entry, false, palette, cx))
-                    .when(entry.is_active(), |row| {
+                    .when(entry.can_pause(), |row| {
                         row.child(self.download_pause_button(entry, cx))
                     })
                     .child(self.download_dismiss_button(entry, false, palette, window, cx))

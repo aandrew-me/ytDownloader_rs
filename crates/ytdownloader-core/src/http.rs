@@ -27,6 +27,16 @@ pub fn get(
     redirects: Redirects,
     timeout: Duration,
 ) -> Result<RequestBuilder, reqwest::Error> {
+    Ok(pooled_get(url, proxy, redirects)?.timeout(timeout))
+}
+
+// The blocking client applies its timeout to each Read. A request-level
+// timeout also sets an overall deadline on the underlying async request.
+pub(crate) fn pooled_get(
+    url: &str,
+    proxy: &ProxyPolicy,
+    redirects: Redirects,
+) -> Result<RequestBuilder, reqwest::Error> {
     static NO_REDIRECTS: CachedClient = Mutex::new(None);
     static HTTP: CachedClient = Mutex::new(None);
     static HTTPS: CachedClient = Mutex::new(None);
@@ -40,11 +50,13 @@ pub fn get(
     if let Some((policy, client)) = cached.as_ref()
         && policy == proxy
     {
-        return Ok(client.get(url).timeout(timeout));
+        return Ok(client.get(url));
     }
 
     let https_only = matches!(redirects, Redirects::HttpsOnly);
     let builder = Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(30))
         .use_rustls_tls()
         .https_only(https_only)
         .redirect(match redirects {
@@ -56,7 +68,7 @@ pub fn get(
         .no_deflate()
         .no_zstd();
     let client = configure_proxy(builder, proxy, https_only, NoProxy::from_env())?.build()?;
-    let request = client.get(url).timeout(timeout);
+    let request = client.get(url);
     *cached = Some((proxy.clone(), client));
     Ok(request)
 }

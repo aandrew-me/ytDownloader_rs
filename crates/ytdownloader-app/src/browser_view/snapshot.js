@@ -20,7 +20,8 @@
             types.push(mime);
             details.push(player ? [
                 Math.trunc(player.videoWidth || 0), Math.trunc(player.videoHeight || 0),
-                Number.isFinite(player.duration) ? Math.trunc(player.duration) : 0
+                Number.isFinite(player.duration) ? Math.trunc(player.duration) : 0,
+                window.__ytdHandle?.(player) || 0
             ] : null);
         } catch (_) {}
     };

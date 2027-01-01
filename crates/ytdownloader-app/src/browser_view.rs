@@ -873,7 +873,7 @@ impl BrowserView {
             job: ytdownloader_core::media::MediaJob {
                 media: item.media.clone(),
                 quality: quality.map_or(0, |(i, _)| *i),
-                playback: player.map(|id| self.playback(id, cx)),
+                playback: player.map(|id| self.playback(id, item.kind == "HLS", cx)),
             },
         };
         self.cancel_site_consent();
