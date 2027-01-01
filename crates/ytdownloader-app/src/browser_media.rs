@@ -1,63 +1,39 @@
-//! On-demand discovery of ordinary, same-origin files named by media elements.
-//!
-//! This deliberately does not observe arbitrary network traffic, run a privileged
-//! JS bridge, follow URLs, or inspect encrypted playback. A scan only produces
-//! choices; nothing is fetched until the user picks a choice in the native UI.
+//! Discover direct media and streams without initiating any requests.
 
 use serde_json::Value;
+use std::sync::Arc;
 use url::Url;
+use ytdownloader_core::media::{BrowserMedia, MediaJob};
+
+pub(crate) struct Selection {
+    pub url: String,
+    pub title: String,
+    pub duration: f64,
+    pub tag: String,
+    pub job: MediaJob,
+}
 
 const MAX_SOURCES: usize = 24;
 const MAX_URL_BYTES: usize = 4096;
 const MAX_RESULT_BYTES: usize = 128 * 1024;
 
-/// The return value is JSON-serialized by Wry's `evaluate_script_with_callback`.
-/// No scripts or selectors from the page are evaluated in the native process.
-/// Limit both document traversal and result size; don't cross frame boundaries.
-pub(crate) const SNAPSHOT_JS: &str = r#"(() => {
-    const page = location.href;
-    if (page.length > 4096) return null;
-    const sources = [];
-    const details = [];
-    const seen = new Set();
-    const add = (raw, player) => {
-        if (!raw || raw.length > 4096 || sources.length >= 24) return;
-        try {
-            const u = new URL(raw, document.baseURI);
-            if (u.origin !== location.origin || !/^https?:$/.test(u.protocol) ||
-                u.username || u.password || u.search || u.hash ||
-                !/\.(?:mp4|m4v|webm|mov|mkv|avi|mp3|m4a|aac|ogg|ogv|oga|opus|flac|wav)$/i.test(u.pathname) ||
-                seen.has(u.href) || u.href.length > 4096) return;
-            seen.add(u.href); sources.push(u.href);
-            // Metadata only describes currentSrc, not every <source> offered by a player.
-            details.push(player ? [
-                Math.trunc(player.videoWidth || 0), Math.trunc(player.videoHeight || 0),
-                Number.isFinite(player.duration) ? Math.trunc(player.duration) : 0
-            ] : null);
-        } catch (_) { /* An empty or malformed source is not actionable. */ }
-    };
-    for (const tag of ['video', 'audio']) {
-        const players = document.getElementsByTagName(tag);
-        for (let i = 0; i < Math.min(players.length, 32) && sources.length < 24; i++) {
-            const player = players[i];
-            if (player.mediaKeys || player.webkitKeys || player.srcObject ||
-                /^(?:blob:|data:)/i.test(player.currentSrc)) continue;
-            add(player.currentSrc, player);
-            add(player.getAttribute('src'));
-            const children = player.children;
-            for (let j = 0; j < Math.min(children.length, 32); j++) {
-                if (children[j].localName === 'source') add(children[j].getAttribute('src'));
-            }
-        }
-    }
-    return { page, sources, details };
-})()"#;
+pub(crate) const SNAPSHOT_JS: &str = include_str!("browser_view/snapshot.js");
 
 /// Deliberately no `Debug`: raw candidate URLs should not go to diagnostics.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct MediaCandidate {
     pub(crate) url: String,
     pub(crate) label: String,
+    pub kind: String,
+    pub title: String,
+    pub duration: f64,
+    pub media: Arc<BrowserMedia>,
+    pub qualities: Vec<(usize, String)>,
+    pub selected: usize,
+    pub error: Option<String>,
+    pub lost: bool,
+    pub frame: u32,
+    pub player: Option<(u32, u32)>,
 }
 
 fn http_url(raw: &str) -> Option<Url> {
@@ -91,9 +67,48 @@ fn file_kind(path: &str) -> Option<&'static str> {
     .find(|f| ext.eq_ignore_ascii_case(f))
 }
 
-/// All page-controlled data is checked again by Rust. Bind both the scan to
-/// the page it came from and every candidate to that origin. The owning view
-/// additionally invalidates pending callbacks on navigation or disposal.
+fn media_kind(path: &str, mime: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".m3u8")
+        || matches!(
+            mime,
+            "application/vnd.apple.mpegurl"
+                | "application/x-mpegurl"
+                | "application/mpegurl"
+                | "audio/mpegurl"
+                | "audio/x-mpegurl"
+        )
+    {
+        return Some("HLS");
+    }
+    if lower.ends_with(".mpd") || mime == "application/dash+xml" {
+        return Some("DASH");
+    }
+    file_kind(path).or(match mime {
+        "video/mp4" => Some("MP4"),
+        "video/webm" => Some("WEBM"),
+        "video/quicktime" => Some("MOV"),
+        "video/x-matroska" => Some("MKV"),
+        "video/x-msvideo" => Some("AVI"),
+        _ => None,
+    })
+}
+
+pub(crate) fn allowed(page: &Url, url: &Url) -> bool {
+    if url.fragment().is_some() || (page.scheme() == "https" && url.scheme() != "https") {
+        return false;
+    }
+    if page.origin() == url.origin() {
+        return true;
+    }
+    let Some(host) = url.domain() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.');
+    host.contains('.') && !host.ends_with(".local") && !host.ends_with(".localhost")
+}
+
+/// Revalidate page-controlled data and bind the snapshot to the committed URL.
 pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate> {
     if result.len() > MAX_RESULT_BYTES {
         return vec![];
@@ -117,11 +132,62 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
         return vec![];
     };
     let mut candidates: Vec<MediaCandidate> = Vec::new();
+    let agent = data["agent"]
+        .as_str()
+        .filter(|s| {
+            s.len() <= 512 && s.is_ascii() && !s.chars().any(char::is_control) && !s.is_empty()
+        })
+        .unwrap_or("Mozilla/5.0");
+    let title = data["title"]
+        .as_str()
+        .unwrap_or_default()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(140)
+        .collect::<String>();
+    let title = if title.is_empty() || title.contains("://") {
+        page.host_str().unwrap_or("Video").to_owned()
+    } else {
+        title
+    };
+    let origins: Vec<_> = data["origins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(|v| http_url(v.as_str()?))
+        .filter(|u| allowed(&page, u))
+        .map(|u| u.origin())
+        .collect();
+    let make = |url: &Url, kind: &str, label: String, duration: f64, player| MediaCandidate {
+        url: url.to_string(),
+        kind: kind.into(),
+        title: title.clone(),
+        label,
+        duration,
+        lost: false,
+        frame: 0,
+        player,
+        media: Arc::new(BrowserMedia::new(
+            url.clone(),
+            page.origin(),
+            kind.into(),
+            agent.into(),
+            origins.clone(),
+        )),
+        qualities: vec![],
+        selected: 0,
+        error: None,
+    };
     for (i, source) in sources.iter().take(MAX_SOURCES).enumerate() {
         let Some(url) = source.as_str().and_then(http_url) else {
             continue;
         };
-        if url.origin() != page.origin() || url.query().is_some() || url.fragment().is_some() {
+        if !allowed(&page, &url) {
             continue;
         }
         // Don't hand off URL-encoded credentials or path parameters masquerading
@@ -130,22 +196,52 @@ pub(crate) fn parse_snapshot(page_url: &str, result: &str) -> Vec<MediaCandidate
         if !plain_file_path(url.path()) {
             continue;
         }
-        let Some(format) = file_kind(url.path()) else {
+        let mime = data
+            .get("types")
+            .and_then(|v| v.get(i))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some(format) = media_kind(url.path(), mime) else {
             continue;
         };
         if candidates.iter().any(|c| c.url == url.as_str()) {
             continue;
         }
         let info = media_info(data.get("details").and_then(|v| v.get(i)));
+        let label = format!("{}{info}", url.host_str().unwrap_or_default());
+        let duration = data["details"]
+            .get(i)
+            .and_then(|d| d.get(2))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.);
+        candidates.push(make(&url, format, label, duration, None));
+    }
+    for entry in data["players"].as_array().into_iter().flatten().take(8) {
+        let number = |i: usize| {
+            entry
+                .get(i)
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+        };
+        let (
+            Some(frame @ 0..=19),
+            Some(id @ 1..),
+            Some(height @ 1..=32768),
+            Some(duration @ 1..=604800),
+        ) = (number(0), number(1), number(3), number(4))
+        else {
+            continue;
+        };
         let label = format!(
-            "{format}{info} · {} · #{}",
-            url.host_str().unwrap_or_default(),
-            candidates.len() + 1
+            "{} · {}:{:02}:{:02} · {height}p",
+            page.host_str().unwrap_or_default(),
+            duration / 3600,
+            duration / 60 % 60,
+            duration % 60
         );
-        candidates.push(MediaCandidate {
-            url: url.to_string(),
-            label,
-        });
+        let mut player = make(&page, "MSE", label, duration as f64, Some((frame, id)));
+        player.lost = entry.get(5).and_then(Value::as_bool).unwrap_or_default();
+        candidates.push(player);
     }
     candidates
 }
@@ -203,23 +299,20 @@ mod tests {
             "https://example.test/clip.opus"
         ]));
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].label, "MP4 · example.test · #1");
+        assert_eq!(entries[0].label, "example.test");
         assert_eq!(entries[1].url, "https://example.test/%D0%BC.webm");
-        assert_eq!(entries[2].label, "OPUS · example.test · #3");
+        assert_eq!(entries[2].kind, "OPUS");
     }
 
     #[test]
-    fn rejects_secrets_unrelated_origins_and_streams() {
+    fn rejects_credentials_unsafe_targets_and_segments() {
         let result = scan(json!([
+            "https://127.0.0.1/video.mp4",
+            "https://localhost/video.mp4",
             "file:///tmp/one.mp4",
             "blob:https://example.test/track",
-            "https://example.test/x.mp4?token=private",
             "https://example.test/x.mp4#secret",
-            "https://example.test/x.mpd",
-            "https://example.test/x.m3u8",
             "https://someone:password@example.test/x.mp4",
-            "https://other.example.test/a.mp4",
-            "https://example.test:444/a.mp4",
             "http://example.test/a.mp4",
             "https://example.test/;token=private/a.mp4",
             "https://example.test/a%3Ftoken%3Dprivate.mp4",
@@ -235,12 +328,172 @@ mod tests {
     }
 
     #[test]
+    fn signed_cdn_files_and_streams_keep_query_only_in_target() {
+        let data = json!({"page":PAGE,"sources":[
+            "https://cdn.example.test/v.mp4?token=private",
+            "https://cdn.example.test/master.M3U8?token=private",
+            "https://example.test/movie.mpd",
+            "https://cdn.example.test/play?id=private"
+        ], "types":["","","","application/vnd.apple.mpegurl"]});
+        let found = parse_snapshot(PAGE, &data.to_string());
+        assert_eq!(found.len(), 4);
+        for (item, kind) in found.iter().zip(["MP4", "HLS", "DASH", "HLS"]) {
+            assert_eq!(item.kind, kind);
+            assert!(!item.label.contains("private"));
+        }
+        assert!(found[1].url.ends_with("?token=private"));
+    }
+
+    #[test]
     fn labels_use_only_numeric_player_metadata() {
         let data = json!({"page":PAGE,"sources":["https://example.test/a.mp4","https://example.test/b.mp3"],
             "details":[[1280,720,94],["spoof","title",99999999999_u64]]});
         let found = parse_snapshot(PAGE, &data.to_string());
-        assert_eq!(found[0].label, "MP4 · 1280×720 · 1:34 · example.test · #1");
-        assert_eq!(found[1].label, "MP3 · example.test · #2");
+        assert_eq!(found[0].label, "example.test · 1280×720 · 1:34");
+        assert_eq!(found[1].label, "example.test");
+    }
+
+    #[test]
+    fn webview_scripts_collect_players_and_network_manifests() {
+        // Run the actual injected scripts with synthetic browser APIs, offline.
+        let script = format!(
+            r#"
+            global.window = global;
+            global.location = {{href: "{PAGE}"}};
+            const video = {{
+                currentSrc: "https://cdn.example.test/movie.mp4?sig=private",
+                videoWidth: 1280, videoHeight: 720, duration: 64,
+                getAttribute: () => null, children: []
+            }};
+            global.document = {{
+                defaultView: window, baseURI: location.href,
+                getElementsByTagName: tag => tag === "video" ? [video] : []
+            }};
+            global.PerformanceObserver = class {{
+                constructor(callback) {{ global.observe = callback; }}
+                observe() {{}}
+            }};
+            global.fetch = async url => ({{url, ok: true,
+                headers: {{get: () => "application/dash+xml; charset=utf-8"}}
+            }});
+            global.XMLHttpRequest = class {{
+                addEventListener(_, callback) {{ this.callback = callback; }}
+                send() {{ this.status = 200; this.callback(); }}
+                getResponseHeader() {{ return "application/vnd.apple.mpegurl"; }}
+            }};
+            {}
+            observe({{ getEntries: () => [
+                {{name: video.currentSrc}},
+                {{name: "https://cdn.example.test/master.m3u8?sig=private"}},
+                {{name: "https://cdn.example.test/segment-1.mp4"}},
+                {{name: "https://cdn.example.test/chunk.m4s", contentType: "video/mp4"}}
+            ] }});
+            const request = new XMLHttpRequest();
+            request.responseURL = "https://cdn.example.test/play";
+            request.send();
+            fetch("https://cdn.example.test/dash").then(() => {{
+                const snapshot = {};
+                console.log(JSON.stringify(snapshot));
+            }});
+            "#,
+            include_str!("browser_view/observe.js"),
+            SNAPSHOT_JS
+        );
+        let output = match std::process::Command::new("node")
+            .args(["-e", &script])
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            result => result.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let found = parse_snapshot(PAGE, &String::from_utf8_lossy(&output.stdout));
+        assert_eq!(found.len(), 4);
+        assert!(
+            found[0]
+                .label
+                .starts_with("cdn.example.test · 1280×720 · 1:04")
+        );
+        assert!(found[1].kind.starts_with("HLS"));
+        assert!(found[2].kind.starts_with("HLS"));
+        assert!(found[3].kind.starts_with("DASH"));
+    }
+
+    #[test]
+    fn playback_drains_original_tracks_and_restores_the_player() {
+        let script = [
+            r#"const assert = require("node:assert/strict");
+            global.window = global;
+            global.addEventListener = () => {};
+            global.document = {addEventListener(){}, querySelectorAll(){return [video]}};
+            global.SourceBuffer = class {
+                addEventListener(name,fn){this[name]=fn;}
+                appendBuffer(){}
+                get buffered(){return {length:1,start:()=>0,end:()=>10}}
+            };
+            global.MediaSource = class {
+                sourceBuffers = [];
+                addSourceBuffer(){const b=new SourceBuffer();this.sourceBuffers.push(b);return b;}
+            };
+            URL.createObjectURL = () => "blob:test";"#,
+            include_str!("browser_view/playback.js"),
+            r#"const source = new MediaSource();
+            const video = {currentSrc: URL.createObjectURL(source), videoHeight:720, videoWidth:1280,
+                duration:10, muted:false, playbackRate:1, paused:false, play:async()=>{}};
+            source.addSourceBuffer("video/mp4").appendBuffer(new Uint8Array(280000).fill(42));
+            source.addSourceBuffer("audio/mp4").appendBuffer(new Uint8Array([1,2,3]));
+            source.sourceBuffers.forEach(b=>b.update());
+            assert.deepEqual(__ytdPlayback("list"),[[1,1280,720,10,false]]);
+            assert.equal(__ytdPlayback("start",1).audio,true);
+            assert.equal(video.muted,true);
+            assert.equal(video.playbackRate,3);
+            let size=0;
+            for(let i=0;i<2;i++) size+=Buffer.from(__ytdPlayback("take",1).data,"base64").length;
+            assert.equal(size,280000);
+            assert.equal(__ytdPlayback("take",1).data,"AQID");
+            assert.equal(__ytdPlayback("take",1).done,true);
+            __ytdPlayback("stop",1);
+            assert.equal(video.muted,false);
+            assert.equal(video.playbackRate,1);
+            // The player resumed at five seconds. Rewind and emit the earlier
+            // fragments before those already buffered at the resume point.
+            const resumed=new MediaSource();
+            video.currentSrc=URL.createObjectURL(resumed);
+            video.currentTime=5;
+            const track=resumed.addSourceBuffer("video/mp4");
+            let from=5;
+            Object.defineProperty(track,"buffered",{get:()=>({length:1,start:()=>from,end:()=>10})});
+            track.appendBuffer(new Uint8Array([2]));
+            track.update();
+            assert.equal(__ytdPlayback("list")[0][0],2);
+            __ytdPlayback("start",2);
+            assert.equal(video.currentTime,0);
+            from=0;
+            track.appendBuffer(new Uint8Array([1]));
+            track.update();
+            assert.equal(__ytdPlayback("take",2).data,"AQ==");
+            assert.equal(__ytdPlayback("take",2).data,"Ag==");
+            assert.equal(__ytdPlayback("take",2).done,true);
+            __ytdPlayback("stop",2);"#,
+        ].join("\n");
+        let result = std::process::Command::new("node")
+            .args(["-e", &script])
+            .output();
+        if let Err(e) = &result
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            return;
+        }
+        let output = result.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

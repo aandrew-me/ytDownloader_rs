@@ -7,6 +7,7 @@ pub mod history;
 pub mod http;
 pub mod i18n;
 pub mod logs;
+pub mod media;
 pub mod playlist;
 pub mod subscriptions;
 pub mod updater;

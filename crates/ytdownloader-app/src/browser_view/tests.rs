@@ -194,10 +194,11 @@ fn a_redirect_rejects_the_handoff_and_preserves_a_blurred_address_draft(
             b.address.update(cx, |a, cx| a.set_value(draft, window, cx));
             b.site_consent = Some(b.site_consent_for(original.into()));
             b.media_open = true;
-            b.media.push(MediaCandidate {
-                url: "https://example.test/a.mp4".into(),
-                label: "MP4".into(),
-            });
+            b.media = crate::browser_media::parse_snapshot(
+                original,
+                &serde_json::json!({"page":original,"sources":["https://example.test/a.mp4"]})
+                    .to_string(),
+            );
             let scan = b.scan_generation;
             // Supply the native location at the instant a toolbar click rejects
             // the stale handoff, before the ordinary URL observer has run.
@@ -261,7 +262,13 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
             let BrowserEvent::Download {
                 url,
                 embedded_cookies,
-            } = event;
+            } = event
+            else {
+                if let BrowserEvent::Media(item) = event {
+                    observed.borrow_mut().push((item.url.clone(), false));
+                }
+                return;
+            };
             observed
                 .borrow_mut()
                 .push((url.clone(), embedded_cookies.is_some()));
@@ -314,10 +321,11 @@ fn private_cookie_consent_is_page_bound_and_never_falls_back_to_other_cookies(
             // enabled by default, and cannot accidentally reuse a page grant.
             b.site_consent = Some(b.site_consent_for(page.into()));
             b.media_open = true;
-            b.media.push(MediaCandidate {
-                url: "https://example.test/audio.mp3".into(),
-                label: "MP3".into(),
-            });
+            b.media = crate::browser_media::parse_snapshot(
+                page,
+                &serde_json::json!({"page":page,"sources":["https://example.test/audio.mp3"]})
+                    .to_string(),
+            );
             b.download(Some(0), window, cx);
             assert!(b.site_consent.is_none() && b.share_site_sign_in);
             b.invalidate_media();
@@ -407,6 +415,76 @@ fn clearing_browser_data_revokes_only_that_sessions_synthetic_grants(
             let fresh = b.cookie_authority.capture(page, cookies()).unwrap();
             assert!(fresh.valid(page));
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn detected_media_panel_shows_stream_and_playback_controls(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let state = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let st = AppState::new_for_test();
+        crate::themes::apply_theme(&st.config.theme, cx);
+        cx.new(|_| st)
+    });
+    let (window, view) =
+        crate::ui_tests::open_test_window(cx, gpui_kit::size(px(960.), px(680.)), |w, cx| {
+            cx.new(|cx| BrowserView::new(state, w, cx))
+        });
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            let page = "https://example.test/watch";
+            v.home = false;
+            v.current = Some(page.into());
+            v.media_open = true;
+            v.capture.receive(
+                &serde_json::json!({
+                    "token":3, "frame":71, "snapshot":{
+                        "page":"https://player.example.test/embed",
+                        "sources":["https://cdn.example.test/master.m3u8"],
+                        "players":[[0,1,1280,720,90]]
+                    }
+                })
+                .to_string(),
+            );
+            let snapshot = |token| {
+                serde_json::json!({"page":page,"token":token,"sources":[],"title":"Example"})
+                    .to_string()
+            };
+            assert!(v.candidates(page, &snapshot(2)).is_empty());
+            v.media = v.candidates(page, &snapshot(3));
+            assert_eq!(v.media.len(), 2);
+            assert_eq!(v.media[0].frame, 71);
+            assert_eq!(v.media[1].player, Some((71, 1)));
+            assert_eq!(v.media[1].title, "Example");
+            v.capture.clear();
+            assert!(v.candidates(page, &snapshot(3)).is_empty());
+            v.media[0].qualities = vec![(0, "1080p · 8128 kb/s".into()), (1, "720p".into())];
+            v.media_count = v.media.len();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let list = window.find("browser-media-list").bounds();
+        assert!(list.size.height > px(150.));
+        for id in [
+            ("media-quality", 0usize),
+            ("browser-media-choice", 0),
+            ("save-playing", 0),
+            ("save-playing", 1),
+        ] {
+            let rect = window.find(id).bounds();
+            assert!(rect.size.width > px(20.) && rect.right() <= list.right());
+        }
+        // HLS following does not require the presence of a MediaSource object.
+        view.update(cx, |v, cx| {
+            v.media.truncate(1);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find(("save-playing", 0usize)).is_some());
+        window.click("browser-close-media", cx);
+        assert!(!view.read(cx).media_open);
     })
     .unwrap();
 }

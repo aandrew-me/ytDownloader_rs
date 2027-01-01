@@ -84,14 +84,14 @@ pub(crate) fn sync_theme_select(
 }
 
 /// A compact menu for filters whose choices can change with the data or locale.
-pub(crate) fn filter_menu<T: 'static>(
+pub(crate) fn filter_menu<T: 'static, F: Fn(&mut T, usize, &str) + Copy + 'static>(
     button: Button,
     name: &str,
     labels: Vec<String>,
     selected: usize,
-    change: fn(&mut T, usize, &str),
+    change: F,
     cx: &Context<T>,
-) -> impl IntoElement + use<T> {
+) -> impl IntoElement + use<T, F> {
     let view = cx.weak_entity();
     let value = labels.get(selected).cloned().unwrap_or_default();
     button

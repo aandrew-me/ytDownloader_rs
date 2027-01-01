@@ -1,4 +1,4 @@
-//! A single private native browser tab. The guest has no IPC or filesystem bridge.
+//! A single private native browser tab. The guest can report media but cannot issue app commands.
 use crate::app_state::AppState;
 use crate::browser_media::MediaCandidate;
 use crate::browser_session::{EmbeddedCookieGrant, SessionAuthority};
@@ -12,7 +12,9 @@ use std::sync::{
 };
 use url::Url;
 mod chrome;
+mod frames;
 mod native;
+mod playback;
 struct Shortcut {
     name: &'static str,
     url: &'static str,
@@ -113,7 +115,6 @@ enum Notice {
     ExternalFailed,
     Cleared,
     ScanFailed,
-    ScanStale,
     PageChanged,
     Unsubmitted,
     Busy,
@@ -133,7 +134,6 @@ impl Notice {
             Self::ExternalFailed => ("browserOpenFailed", "Could not open the system browser."),
             Self::Cleared => ("browserPrivateCleared", "Private browsing session cleared."),
             Self::ScanFailed => ("browserScanFailed", "Could not inspect media on this page."),
-            Self::ScanStale => ("browserScanStale", "The page changed. Scan it again."),
             Self::PageChanged => (
                 "browserPageChanged",
                 "The page changed. Review the address and try again.",
@@ -159,6 +159,7 @@ pub(crate) enum BrowserEvent {
         url: String,
         embedded_cookies: Option<EmbeddedCookieGrant>,
     },
+    Media(crate::browser_media::Selection),
 }
 
 impl EventEmitter<BrowserEvent> for BrowserView {}
@@ -197,6 +198,8 @@ pub(crate) struct BrowserView {
     can_forward: bool,
     privacy: bool,
     confirm_clear: bool,
+    capture: frames::Capture,
+    media_count: usize,
     media_open: bool,
     scanning: bool,
     // Default-on for eligible embedded HTTPS pages. An explicit opt-out is
@@ -235,6 +238,7 @@ pub(crate) struct BrowserView {
 enum GuestEvent {
     Load(u64, bool, std::time::Instant),
     Media(u64, u64, String, String),
+    Count(u64, u64, String, String),
     TraversalReady(u64, u64, String, String),
 }
 
@@ -290,6 +294,8 @@ impl BrowserView {
             can_forward: false,
             privacy: false,
             confirm_clear: false,
+            capture: Default::default(),
+            media_count: 0,
             media_open: false,
             scanning: false,
             share_site_sign_in: true,
@@ -382,6 +388,7 @@ impl BrowserView {
     fn invalidate_media(&mut self) {
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.media.clear();
+        self.media_count = 0;
         self.media_open = false;
         self.scanning = false;
     }
@@ -494,6 +501,7 @@ impl BrowserView {
 
     fn return_to_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home = true;
+        self.capture = Default::default();
         self.stop_url_watch();
         self.cancel_traversal();
         self.invalidate_media();
@@ -615,6 +623,9 @@ impl BrowserView {
             Some(prior) => address_url(&draft).as_ref().map(Url::as_str) == Some(prior),
             None => draft.is_empty(),
         };
+        if !self.loading {
+            self.capture.clear();
+        }
         self.current = Some(url.clone());
         self.cancel_site_consent();
         self.invalidate_media();
@@ -663,6 +674,7 @@ impl BrowserView {
         if let Some(guest) = &self.guest {
             let _ = guest.read(cx).raw().clear_all_browsing_data();
         }
+        self.capture = Default::default();
         self.current = None;
         self.return_to_welcome(window, cx);
         self.status = Some(Notice::Cleared);
@@ -686,11 +698,22 @@ impl BrowserView {
             self.scanning = true;
             self.scan_started = std::time::Instant::now();
             self.confirm_clear = false;
+            let (send, recv) = async_channel::bounded(1);
+            // Give independently scheduled subframes a chance to answer this scan.
+            cx.spawn(async move |_, cx| {
+                if let Ok(json) = recv.recv().await {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    let _ = tx.try_send(GuestEvent::Media(epoch, scan, url, json));
+                }
+            })
+            .detach();
             if view
                 .read(cx)
                 .raw()
                 .evaluate_script_with_callback(crate::browser_media::SNAPSHOT_JS, move |json| {
-                    let _ = tx.force_send(GuestEvent::Media(epoch, scan, url.clone(), json));
+                    let _ = send.try_send(json);
                 })
                 .is_err()
             {
@@ -708,22 +731,18 @@ impl BrowserView {
         let Some(page) = self.displayed_target(window, cx) else {
             return;
         };
-        let url = if let Some(index) = media {
-            if self.current.as_deref() != Some(&page) {
-                self.invalidate_media();
-                self.status = Some(Notice::ScanStale);
-                self.sync_visibility(cx);
-                cx.notify();
-                return;
+        if let Some(index) = media {
+            if self
+                .media
+                .get(index)
+                .is_some_and(|row| row.player.is_none())
+            {
+                self.start_media(index, None, cx);
             }
-            let Some(item) = self.media.get(index) else {
-                return;
-            };
-            item.url.clone()
-        } else {
-            page.clone()
-        };
-        if media.is_none() && self.site_session_selected() {
+            return;
+        }
+        let url = page.clone();
+        if self.site_session_selected() {
             // Only a deliberate page-download action creates this URL-bound
             // authorization. The checkbox alone never reads/exports cookies.
             let consent = self.site_consent_for(page.clone());
@@ -739,7 +758,7 @@ impl BrowserView {
             cx.notify();
             return;
         }
-        // Direct media, a disabled/absent guest, non-HTTPS and explicit opt-out
+        // A disabled/absent guest, non-HTTPS and explicit opt-out
         // all use the ordinary anonymous browser handoff, never Preferences.
         self.cancel_site_consent();
         cx.emit(BrowserEvent::Download {
@@ -748,6 +767,122 @@ impl BrowserView {
         });
         cx.notify();
     }
+    fn load_qualities(&self, cx: &mut Context<Self>) {
+        let scan = self.scan_generation;
+        let policy = self.state.read(cx).proxy_policy.clone();
+        let sources: Vec<_> = self
+            .media
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches!(m.kind.as_str(), "HLS" | "DASH"))
+            .map(|(i, m)| (i, m.media.clone()))
+            .collect();
+        let observed: Vec<_> = self
+            .media
+            .iter()
+            .filter(|row| row.kind == "HLS")
+            .map(|row| row.url.clone())
+            .collect();
+        for lane in 0..3 {
+            let observed = observed.clone();
+            let tasks: Vec<_> = sources.iter().skip(lane).step_by(3).cloned().collect();
+            let proxy = policy.clone();
+            cx.spawn(async move |view, cx| {
+                for (index, media) in tasks {
+                    let policy = proxy.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { media.inspect(&policy) })
+                        .await;
+                    if !view
+                        .update(cx, |v, cx| {
+                            if scan != v.scan_generation {
+                                return false;
+                            }
+                            let Some(row) = v.media.get_mut(index) else {
+                                return false;
+                            };
+                            match result {
+                                Ok(meta) => {
+                                    row.duration = meta.duration.unwrap_or(row.duration);
+                                    let video = meta.formats.iter().any(|f| f.has_video());
+                                    let mut choices: Vec<_> = meta
+                                        .formats
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, f)| !video || f.has_video())
+                                        .collect();
+                                    choices.sort_by_key(|(_, f)| {
+                                        std::cmp::Reverse((
+                                            f.height,
+                                            f.tbr.unwrap_or_default() as u64,
+                                        ))
+                                    });
+                                    if let Some(quality) = row.media.playing_quality(&observed)
+                                        && let Some(index) =
+                                            choices.iter().position(|(id, _)| *id == quality)
+                                    {
+                                        row.selected = index;
+                                    }
+                                    row.qualities = choices
+                                        .into_iter()
+                                        .map(|(index, f)| {
+                                            let mut label = f
+                                                .height
+                                                .map(|h| format!("{h}p"))
+                                                .unwrap_or_else(|| row.kind.clone());
+                                            if let Some(rate) = f.tbr {
+                                                label.push_str(&format!(" · {rate:.0} kb/s"));
+                                            }
+                                            (index, label)
+                                        })
+                                        .collect();
+                                }
+                                Err(err) => row.error = Some(err.to_string()),
+                            }
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn start_media(&mut self, index: usize, player: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        let Some(item) = self.media.get(index) else {
+            return;
+        };
+        let quality = item.qualities.get(item.selected);
+        let tag = if player.is_some() {
+            self.t(cx, "saveAsPlayed", "Save as it plays")
+        } else {
+            quality
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| item.kind.clone())
+        };
+        let selection = crate::browser_media::Selection {
+            url: item.url.clone(),
+            title: item.title.clone(),
+            duration: item.duration,
+            tag,
+            job: ytdownloader_core::media::MediaJob {
+                media: item.media.clone(),
+                quality: quality.map_or(0, |(i, _)| *i),
+                playback: player.map(|id| self.playback(id, cx)),
+            },
+        };
+        self.cancel_site_consent();
+        self.invalidate_media();
+        self.sync_visibility(cx);
+        cx.emit(BrowserEvent::Media(selection));
+        cx.notify();
+    }
+
     pub fn download_busy(&mut self, cx: &mut Context<Self>) {
         self.status = Some(Notice::Busy);
         cx.notify();
