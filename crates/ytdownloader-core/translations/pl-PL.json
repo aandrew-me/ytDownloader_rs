@@ -494,7 +494,7 @@
 	"browserBusy": "Poczekaj na zakończenie zadania i spróbuj ponownie.",
 	"detectedMedia": "Wykryte multimedia",
 	"browserClear": "Wyczyść dane przeglądania",
-	"browserFindMedia": "Otwórz witrynę, aby znaleźć multimedia do pobrania.",
+	"browserFindMedia": "Otwórz witrynę, aby znaleźć multimedia do pobrania. Zaloguj się, jeśli witryna tego wymaga.",
 	"browserPrivateSession": "Przeglądarka korzysta z prywatnej sesji usuwanej po zamknięciu aplikacji. Na wczytanych stronach HTTPS używanie logowania w witrynie jest domyślnie włączone; odznacz opcję, aby pobierać bez tych ciasteczek. Odpowiednie ciasteczka są tymczasowo przekazywane do yt-dlp tylko na żądanie pobrania strony, nigdy podczas zwykłego przeglądania. Niektóre ciasteczka mogą być niedostępne; yt-dlp stosuje własne reguły. Jeśli strona nie ma ciasteczek, pobieranie będzie kontynuowane bez nich.",
 	"browserClearPrivateConfirm": "Zakończyć prywatną sesję, wylogować się ze wszystkich witryn i cofnąć uprawnienia do logowania na potrzeby pobierania?",
 	"browserScanning": "Skanowanie strony…",

@@ -494,7 +494,7 @@
 	"browserBusy": "請等目前的工作完成後再試。",
 	"detectedMedia": "偵測到的媒體",
 	"browserClear": "清除瀏覽資料",
-	"browserFindMedia": "開啟網站以尋找要下載的媒體。",
+	"browserFindMedia": "開啟網站以尋找要下載的媒體。如網站要求，請登入。",
 	"browserPrivateSession": "瀏覽器使用私密工作階段，關閉應用程式時即會清除。已載入的 HTTPS 頁面預設啟用網站登入狀態；取消勾選即可不使用這些 Cookie 進行下載。只有在您要求下載此頁面時，相符的 Cookie 才會暫時傳給 yt-dlp，一般瀏覽時不會傳送。部分 Cookie 可能無法取得，且 yt-dlp 會套用自身的 Cookie 規則。若此頁面沒有 Cookie，下載將繼續進行，不使用 Cookie。",
 	"browserClearPrivateConfirm": "結束私密瀏覽工作階段、登出所有網站並撤銷下載使用此登入狀態的許可？",
 	"browserScanning": "正在掃描頁面…",

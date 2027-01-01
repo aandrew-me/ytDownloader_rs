@@ -494,7 +494,7 @@
 	"browserBusy": "Várja meg a feladat végét, majd próbálja újra.",
 	"detectedMedia": "Észlelt média",
 	"browserClear": "Böngészési adatok törlése",
-	"browserFindMedia": "Nyisson meg egy webhelyet a letölthető média kereséséhez.",
+	"browserFindMedia": "Nyisson meg egy webhelyet a letölthető média kereséséhez. Ha a webhely kéri, jelentkezzen be.",
 	"browserPrivateSession": "A böngésző privát munkamenetet használ, amely az alkalmazás bezárásakor törlődik. A betöltött HTTPS-oldalakon a webhely bejelentkezésének használata alapértelmezés szerint engedélyezett; törölje a jelölést a sütik nélküli letöltéshez. A megfelelő sütik csak az oldal letöltésekor kerülnek át ideiglenesen az yt-dlp-hez, nem pusztán böngészéskor. Egyes sütik nem feltétlenül érhetők el; az yt-dlp saját sütiszabályait alkalmazza. Ha az oldalhoz nincsenek sütik, a letöltés nélkülük folytatódik.",
 	"browserClearPrivateConfirm": "Befejezi a privát munkamenetet, kijelentkezik minden webhelyről, és visszavonja a letöltésekhez adott bejelentkezési engedélyeket?",
 	"browserScanning": "Az oldal vizsgálata…",

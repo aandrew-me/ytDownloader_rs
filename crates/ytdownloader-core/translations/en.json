@@ -494,7 +494,7 @@
 	"browserBusy": "Wait for the current task to finish and try again.",
 	"detectedMedia": "Detected media",
 	"browserClear": "Clear browsing data",
-	"browserFindMedia": "Open a website to find media to download.",
+	"browserFindMedia": "Open a website to find media to download. Sign in if the site requires it.",
 	"browserPrivateSession": "Browsing uses a private session, discarded when the app closes. On loaded HTTPS pages, “Use this site's sign-in” starts enabled; uncheck it to download without these cookies. Matching cookies are temporarily passed to yt-dlp only when you request Download this page, never just while browsing. If no cookies exist for the page, the download continues without them. Some cookies may be unavailable, and yt-dlp applies its own cookie rules.",
 	"browserClearPrivateConfirm": "End the private browsing session, sign out of all sites, and revoke its download sign-ins?",
 	"browserScanning": "Scanning the page…",

@@ -494,7 +494,7 @@
 	"browserBusy": "Itxaron uneko zeregina amaitu arte eta saiatu berriro.",
 	"detectedMedia": "Detektatutako multimedia",
 	"browserClear": "Garbitu nabigazio-datuak",
-	"browserFindMedia": "Ireki webgune bat deskargatzeko multimedia aurkitzeko.",
+	"browserFindMedia": "Ireki webgune bat deskargatzeko multimedia aurkitzeko. Hasi saioa webguneak hala eskatzen badu.",
 	"browserPrivateSession": "Arakatzaileak saio pribatua erabiltzen du, aplikazioa ixtean ezabatzen dena. Kargatutako HTTPS orrietan, guneko saio-hasiera erabiltzeko aukera lehenespenez gaituta dago; kendu marka cookie horiek gabe deskargatzeko. Cookie egokiak aldi baterako yt-dlp-ri ematen zaizkio orria deskargatzea eskatzen duzunean soilik, ez arakatzean. Baliteke cookie batzuk eskuragarri ez egotea; yt-dlp-k bere cookie-arauak aplikatzen ditu. Orriak cookierik ez badu, deskargak horiek gabe jarraitzen du.",
 	"browserClearPrivateConfirm": "Amaitu arakatze-saio pribatua, itxi saioa gune guztietan eta baliogabetu deskargetarako saio-hasierak?",
 	"browserScanning": "Orria aztertzen…",

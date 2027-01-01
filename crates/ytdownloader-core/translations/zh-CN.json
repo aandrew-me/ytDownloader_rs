@@ -494,7 +494,7 @@
 	"browserBusy": "请等待当前任务完成后重试。",
 	"detectedMedia": "检测到的媒体",
 	"browserClear": "清除浏览数据",
-	"browserFindMedia": "打开网站以查找要下载的媒体。",
+	"browserFindMedia": "打开网站以查找要下载的媒体。如果网站有要求，请登录。",
 	"browserPrivateSession": "浏览器使用隐私会话，关闭应用时会清除该会话。已加载的 HTTPS 页面默认启用使用网站登录状态；取消勾选即可不使用这些 Cookie 进行下载。仅在您请求下载此页面时，匹配的 Cookie 才会暂时传递给 yt-dlp，普通浏览时不会传递。部分 Cookie 可能无法获取，且 yt-dlp 会应用自己的 Cookie 规则。如果此页面没有 Cookie，下载将继续进行，不使用 Cookie。",
 	"browserClearPrivateConfirm": "结束隐私浏览会话、退出所有网站并撤销下载使用此登录状态的许可？",
 	"browserScanning": "正在扫描页面…",

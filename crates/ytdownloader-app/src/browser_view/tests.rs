@@ -1,5 +1,35 @@
 use super::*;
 use gpui_kit::px;
+
+#[gpui_kit::test]
+fn homepage_shortcuts_wrap_with_the_browser_width(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(gpui_kit::init);
+    for (width, columns) in [(960., 3usize), (440., 2)] {
+        let state = cx.update(|cx| cx.new(|_| AppState::new_for_test()));
+        let (window, _view) = crate::ui_tests::open_test_window(
+            cx,
+            gpui_kit::size(px(width), px(640.)),
+            |window, cx| cx.new(|cx| BrowserView::new(state, window, cx)),
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let tiles = (0..SITES.len())
+                .map(|i| window.find(("browser-shortcut", i)).bounds())
+                .collect::<Vec<_>>();
+            for row in tiles.chunks(columns) {
+                assert!(
+                    row.iter()
+                        .all(|tile| tile.origin.y == row[0].origin.y && tile.size == tiles[0].size)
+                );
+                assert_eq!(row[0].origin.x, tiles[0].origin.x);
+            }
+            assert!(tiles[columns].origin.y > tiles[0].origin.y);
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn private_browser_starts_without_a_guest_and_rejects_nonweb_addresses(
     cx: &mut gpui_kit::TestAppContext,

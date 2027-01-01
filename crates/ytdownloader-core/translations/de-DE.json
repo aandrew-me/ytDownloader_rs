@@ -494,7 +494,7 @@
 	"browserBusy": "Warte, bis der aktuelle Vorgang abgeschlossen ist, und versuche es erneut.",
 	"detectedMedia": "Erkannte Medien",
 	"browserClear": "Browserdaten löschen",
-	"browserFindMedia": "Öffne eine Website, um Medien zum Herunterladen zu finden.",
+	"browserFindMedia": "Öffne eine Website, um Medien zum Herunterladen zu finden. Melde dich an, wenn die Website es erfordert.",
 	"browserPrivateSession": "Der Browser nutzt eine private Sitzung, die beim Schließen der App verworfen wird. Auf geladenen HTTPS-Seiten ist die Nutzung der Website-Anmeldung standardmäßig aktiviert; deaktiviere sie für Downloads ohne diese Cookies. Passende Cookies werden nur beim ausdrücklich angeforderten Download der Seite vorübergehend an yt-dlp übergeben, niemals beim normalen Surfen. Manche Cookies sind möglicherweise nicht verfügbar; yt-dlp wendet eigene Cookie-Regeln an. Sind für die Seite keine Cookies vorhanden, wird der Download ohne sie fortgesetzt.",
 	"browserClearPrivateConfirm": "Private Browsersitzung beenden, von allen Websites abmelden und Download-Anmeldungen widerrufen?",
 	"browserScanning": "Seite wird durchsucht…",
