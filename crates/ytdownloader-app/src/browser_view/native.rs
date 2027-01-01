@@ -58,10 +58,22 @@ fn guest_builder<'a>(
     epoch: u64,
     tx: async_channel::Sender<GuestEvent>,
     native_navigation: Arc<AtomicU64>,
+    capture: super::frames::Capture,
 ) -> wry::WebViewBuilder<'a> {
     use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse};
+    #[cfg(not(windows))]
+    let builder = {
+        let messages = capture.clone();
+        builder.with_ipc_handler(move |req| messages.receive(req.body()))
+    };
     builder
+        .with_initialization_script_for_main_only(
+            include_str!("frames.js").replace("__SNAPSHOT__", crate::browser_media::SNAPSHOT_JS),
+            false,
+        )
         .with_incognito(true)
+        .with_initialization_script_for_main_only(include_str!("observe.js"), false)
+        .with_initialization_script_for_main_only(include_str!("playback.js"), false)
         .with_devtools(false)
         .with_general_autofill_enabled(false)
         .with_clipboard(false)
@@ -75,6 +87,9 @@ fn guest_builder<'a>(
         .with_on_page_load_handler(move |ev, url| {
             // The Windows child is constructed blank before attachment. Ignore
             // its internal about:blank events; only valid web URLs are actionable.
+            if matches!(ev, PageLoadEvent::Started) {
+                capture.clear();
+            }
             native_navigation.fetch_add(1, Ordering::AcqRel);
             if web_url(&url).is_none() {
                 return;
@@ -163,6 +178,7 @@ fn build_windows_guest(
     epoch: u64,
     tx: async_channel::Sender<GuestEvent>,
     nav: Arc<AtomicU64>,
+    capture: super::frames::Capture,
 ) -> Result<(wry::WebView, wry::WebContext, ParkingWindow), ()> {
     use wry::WebViewBuilderExtWindows as _;
     // Older WebView2 silently ignored the private-profile flag; fail closed.
@@ -186,9 +202,10 @@ fn build_windows_guest(
         .with_default_context_menus(false)
         .with_browser_accelerator_keys(false);
     // No URL until after the raw child has been moved off the parking HWND.
-    let raw = guest_builder(builder, epoch, tx, nav)
+    let raw = guest_builder(builder, epoch, tx, nav, capture.clone())
         .build_as_child(&parking)
         .map_err(|_| ())?;
+    let _ = capture.install(&raw);
     Ok((raw, context, parking))
 }
 
@@ -223,11 +240,13 @@ impl BrowserView {
     ) -> Result<(), ()> {
         self.generation = self.generation.wrapping_add(1);
         self.guest_navigation = Arc::new(AtomicU64::new(0));
+        self.capture = Default::default();
         let builder = guest_builder(
             wry::WebViewBuilder::new(),
             self.generation,
             self.tx.clone(),
             self.guest_navigation.clone(),
+            self.capture.clone(),
         )
         .with_url(url);
         let view = gpui_webview::WebView::build(builder, window, cx).map_err(|_| ())?;
@@ -307,6 +326,8 @@ impl BrowserView {
         self.generation = self.generation.wrapping_add(1);
         self.guest_navigation = Arc::new(AtomicU64::new(0));
         let epoch = self.generation;
+        self.capture = Default::default();
+        let capture = self.capture.clone();
         let native_navigation = self.guest_navigation.clone();
         let tx = self.tx.clone();
         self.pending_guest = Some(epoch);
@@ -330,7 +351,8 @@ impl BrowserView {
             }
             // Use an owned hidden parent for the nested message pump, so closing
             // the app's real window cannot invalidate the native builder handle.
-            let Ok((raw, context, parking)) = build_windows_guest(epoch, tx, native_navigation)
+            let Ok((raw, context, parking)) =
+                build_windows_guest(epoch, tx, native_navigation, capture)
             else {
                 let _ = view.update_in(cx, |v, _, cx| v.finish_windows_creation(epoch, cx));
                 return;
@@ -583,6 +605,29 @@ impl BrowserView {
                             if v.loading {
                                 v.poll_traversal(cx);
                             }
+                            if !v.loading
+                                && !v.media_open
+                                && !v.home
+                                && !v.blocked
+                                && !v.confirm_clear
+                                && let (Some(url), Some(guest)) =
+                                    (v.current.clone(), v.guest.as_ref())
+                            {
+                                let tx = v.tx.clone();
+                                let epoch = v.generation;
+                                let scan = v.scan_generation;
+                                let _ = guest.read(cx).raw().evaluate_script_with_callback(
+                                    crate::browser_media::SNAPSHOT_JS,
+                                    move |json| {
+                                        let _ = tx.try_send(GuestEvent::Count(
+                                            epoch,
+                                            scan,
+                                            url.clone(),
+                                            json,
+                                        ));
+                                    },
+                                );
+                            }
                             if (!v.loading && v.refresh_location(window, cx)) || expired {
                                 cx.notify();
                             }
@@ -723,15 +768,29 @@ impl BrowserView {
                 self.departing = None;
                 self.refresh_location(window, cx);
             }
+            GuestEvent::Count(epoch, scan, url, snapshot)
+                if self.generation == epoch
+                    && self.scan_generation == scan
+                    && !self.media_open
+                    && self.current.as_ref() == Some(&url) =>
+            {
+                let count = self.candidates(&url, &snapshot).len();
+                if count == self.media_count {
+                    return;
+                }
+                self.media_count = count;
+            }
             GuestEvent::Media(epoch, scan, url, snapshot)
                 if self.generation == epoch && self.scan_generation == scan && self.media_open =>
             {
                 self.scanning = false;
                 self.media = if self.live_url(cx).as_deref() == Some(&url) {
-                    crate::browser_media::parse_snapshot(&url, &snapshot)
+                    self.candidates(&url, &snapshot)
                 } else {
                     vec![]
                 };
+                self.media_count = self.media.len();
+                self.load_qualities(cx);
             }
             _ => return,
         }
@@ -843,4 +902,112 @@ fn windows_async_creation_serializes_requests_and_disregards_cleared_generation(
         });
     })
     .unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires installed WebView2 and an interactive desktop"]
+fn webview2_cross_origin_media() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    fn server(html: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                if stream.read(&mut buf).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let (mime, body) = if buf.starts_with(b"GET /manifest ") {
+                    ("application/vnd.apple.mpegurl", "#EXTM3U\n")
+                } else {
+                    ("text/html", html.as_str())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        format!("http://{addr}/")
+    }
+    fn pump() {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let child = server(
+        r#"<video></video><script>
+    const video=document.querySelector("video");
+    Object.defineProperty(video,"currentSrc",{value:"blob:test"});
+    video.play=async()=>{};
+    fetch('/manifest');
+    </script>"#
+            .into(),
+    );
+    let top = server(format!("<iframe src='{child}'></iframe>"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = wry::WebContext::new(Some(dir.path().into()));
+    let capture = super::frames::Capture::default();
+    let parent = ParkingWindow::new().unwrap();
+    let (tx, _rx) = async_channel::bounded(8);
+    let guest = guest_builder(
+        wry::WebViewBuilder::new_with_web_context(&mut context),
+        1,
+        tx,
+        Arc::new(AtomicU64::new(0)),
+        capture.clone(),
+    )
+    .build_as_child(&parent)
+    .unwrap();
+    capture.install(&guest).unwrap();
+    guest.load_url(&top).unwrap();
+    let started = Instant::now();
+    let frame = loop {
+        if let Some(frame) = capture.test_frame() {
+            break frame;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "no frame + native response"
+        );
+        guest
+            .evaluate_script(crate::browser_media::SNAPSHOT_JS)
+            .unwrap();
+        for _ in 0..10 {
+            pump();
+        }
+    };
+    for action in ["follow", "seen", "restore"] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let seq = capture.request(frame, tx).unwrap();
+        guest
+            .evaluate_script(&format!(
+                r#"window.__ytdRoute({{ytdFrame:{frame},seq:{seq},id:0,action:"{action}"}})"#
+            ))
+            .unwrap();
+        loop {
+            pump();
+            if let Ok(value) = rx.try_recv() {
+                assert!(value.starts_with('{'), "{action} failed");
+                if action == "seen" {
+                    assert!(value.contains("/manifest"));
+                }
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+        }
+    }
 }

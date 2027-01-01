@@ -13,6 +13,7 @@ jiff = "0.2"
 ytdownloader-core = { path = "../ytdownloader-core" }
 gpui-kit = "1.0.0"
 async-channel = "2.5"
+base64 = "0.22"
 url = "2"
 serde_json.workspace = true
 global-hotkey = "0.11.0"

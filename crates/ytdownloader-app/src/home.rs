@@ -45,6 +45,7 @@ use ytdownloader_core::ytdlp::{
     run_download_with_logs,
 };
 
+use ytdownloader_core::media::MediaJob;
 use crate::browser_session::{EmbeddedCookieGrant, GRANT_CHAPTERS, GRANT_PREPARE_FAILED, GRANT_REQUIRED, GRANT_TTL};
 use crate::app_state::{AppState, h_flex_dir, wait_for_ytdlp_update};
 use crate::assets::{AppIcon, is_http_url, thumbnail_img};
@@ -514,6 +515,7 @@ struct DownloadEntry {
     is_batch: bool,
     spec: DownloadSpec,
     browser_origin: bool,
+    media_job: Option<MediaJob>,
     embedded_cookies: Option<EmbeddedCookieGrant>,
     command_preview: String,
     exit_started_at: Option<Instant>,
@@ -1641,6 +1643,7 @@ impl HomeView {
             false,
             false,
             spec,
+            None,
             cx,
         );
     }
@@ -1694,6 +1697,7 @@ impl HomeView {
             false,
             false,
             spec,
+            None,
             cx,
         );
     }
@@ -1809,6 +1813,7 @@ impl HomeView {
                 true,
                 false,
                 spec,
+                None,
                 cx,
             );
         }
@@ -1854,6 +1859,7 @@ impl HomeView {
             false,
             false,
             spec,
+            None,
             cx,
         );
     }
@@ -1980,7 +1986,7 @@ impl HomeView {
                         return;
                     };
                     view.enqueue_job(
-                        title, channel, tag, thumbnail, duration, false, true, spec, cx,
+                        title, channel, tag, thumbnail, duration, false, true, spec, None, cx,
                     );
                 });
             }
@@ -2020,6 +2026,40 @@ impl HomeView {
         cx.notify();
     }
 
+    pub(crate) fn enqueue_media(
+        &mut self,
+        item: &crate::browser_media::Selection,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = DownloadMode::AutoPreset {
+            is_video: true,
+            quality: item.tag.clone(),
+            format: String::new(),
+            preferred_codec: String::new(),
+            compatible_mode: false,
+        };
+        if let Some(spec) = self.make_base_spec(
+            item.url.clone(),
+            item.title.clone(),
+            mode,
+            RequestOrigin::Browser,
+            cx,
+        ) {
+            self.enqueue_job(
+                item.title.clone(),
+                None,
+                item.tag.clone(),
+                String::new(),
+                item.duration,
+                false,
+                false,
+                spec,
+                Some(item.job.clone()),
+                cx,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn enqueue_job(
         &mut self,
@@ -2031,13 +2071,14 @@ impl HomeView {
         is_chapter: bool,
         is_batch: bool,
         spec: DownloadSpec,
+        media_job: Option<MediaJob>,
         cx: &mut Context<Self>,
     ) {
         let id = self.next_download_id;
         self.next_download_id += 1;
 
-        let browser_origin = !is_batch && self.preview_origin.is_browser();
-        let embedded_cookies = if browser_origin {
+        let browser_origin = media_job.is_some() || (!is_batch && self.preview_origin.is_browser());
+        let embedded_cookies = if browser_origin && media_job.is_none() {
             self.preview_embedded.take()
         } else {
             None
@@ -2068,7 +2109,7 @@ impl HomeView {
             .iter()
             .any(|d| d.is_chapter && d.status == DownloadStatus::Running);
 
-        let updating_ytdlp = st.ytdlp_update.is_running();
+        let updating_ytdlp = media_job.is_none() && st.ytdlp_update.is_running();
         let can_start_now = !updating_ytdlp
             && active_count < max_active
             && !(is_chapter && has_active_chapter);
@@ -2086,6 +2127,7 @@ impl HomeView {
                 is_batch,
                 spec,
                 browser_origin,
+                media_job,
                 embedded_cookies,
                 command_preview,
                 exit_started_at: None,
@@ -2163,6 +2205,7 @@ impl HomeView {
                 is_batch: false,
                 spec,
                 browser_origin: false,
+                media_job: None,
                 embedded_cookies: None,
                 command_preview: "yt-dlp --no-playlist https://example.com/v".into(),
                 exit_started_at: None,
@@ -2189,9 +2232,7 @@ impl HomeView {
     }
 
     fn process_queue(&mut self, cx: &mut Context<Self>) {
-        if self.state.read(cx).ytdlp_update.is_running() {
-            return;
-        }
+        let updating = self.state.read(cx).ytdlp_update.is_running();
         let max_active = self.state.read(cx).config.max_active_downloads.max(1);
         loop {
             let active_count = self
@@ -2210,7 +2251,7 @@ impl HomeView {
             let Some(pos) = self.queued_ids.iter().position(|qid| {
                 self.downloads
                     .iter()
-                    .find(|d| d.id == *qid && d.status == DownloadStatus::Queued)
+                    .find(|d| d.id == *qid && d.status == DownloadStatus::Queued && (!updating || d.media_job.is_some()))
                     .is_some_and(|d| !(d.is_chapter && has_active_chapter))
             }) else {
                 break;
@@ -2233,6 +2274,8 @@ impl HomeView {
         let spec = entry.spec.clone();
         let embedded_cookies = entry.embedded_cookies.clone();
         let browser_origin = entry.browser_origin;
+        let media_job = entry.media_job.clone();
+        let policy = self.state.read(cx).proxy_policy.clone();
         let cancel = entry.cancel.clone();
         let st = self.state.read(cx);
         self.pending_download_reveal = st.config.auto_scroll_downloads.then_some(id);
@@ -2249,6 +2292,12 @@ impl HomeView {
             let send = |event| { let _ = tx.send_blocking(Msg::Progress(event)); };
             let mut throttle = ProgressThrottle::default();
             let res = (|| {
+                if let Some(job) = media_job {
+                    let path = job.run(&binaries, &policy, &spec.download_dir, &spec.title, &cancel,
+                        |event| throttle.push(event, &send))?;
+                    let size = std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
+                    return Ok((path, size));
+                }
                 let input = match embedded_cookies.as_ref() {
                     Some(grant) => Some(grant.prepare(&spec.url, Some(id), &cancel)?),
                     None => None,
@@ -2299,6 +2348,7 @@ impl HomeView {
                                 entry.speed_text.clear();
                                 match res {
                                     Ok((path, file_size)) => {
+                                        entry.media_job = None;
                                         view.close_after_success |= view.close_on_finish;
                                         entry.percent = 100.0;
                                         entry.status_text = "Completed".into();
@@ -2376,6 +2426,7 @@ impl HomeView {
                                         entry.status = DownloadStatus::Paused;
                                     }
                                     Err(YtdlError::Cancelled) => {
+                                        entry.media_job = None;
                                         entry.spec.cookie_args = Default::default();
                                         if let Some(grant) = entry.embedded_cookies.take() { grant.revoke(); }
                                         entry.status_text = "Cancelled".into();

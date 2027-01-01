@@ -201,6 +201,206 @@ impl BrowserView {
             .child(panel)
             .child(div().flex_1())
     }
+    fn media_row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let item = &self.media[index];
+        let badge = h_flex()
+            .w(px(112.))
+            .h(px(63.))
+            .flex_shrink_0()
+            .justify_center()
+            .rounded_lg()
+            .bg(cx.theme().primary.opacity(0.10))
+            .text_color(cx.theme().primary)
+            .font_semibold()
+            .child(item.kind.clone());
+        let mut subtitle = if item.lost {
+            self.t(
+                cx,
+                "bufferRestart",
+                "Reload the page and start saving as soon as the video starts.",
+            )
+        } else {
+            item.label.clone()
+        };
+        if let Some((quality, _)) = item.qualities.get(item.selected)
+            && let Some(language) = item.media.audio_label(*quality)
+        {
+            subtitle.push_str(" · ");
+            subtitle.push_str(language);
+        }
+        let info = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .truncate()
+                    .font_semibold()
+                    .text_lg()
+                    .child(item.title.clone()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(subtitle),
+            );
+        // A zero player handle follows HLS requests in the owning frame.
+        // When the server refuses manifest inspection, use the matching
+        // frame's only capture-capable MSE player if available.
+        let player = item.player.or_else(|| {
+            if item.kind != "HLS" {
+                return None;
+            }
+            if item.error.is_some() {
+                let mut players = self
+                    .media
+                    .iter()
+                    .filter(|m| m.frame == item.frame && !m.lost)
+                    .filter_map(|m| m.player);
+                let first = players.next()?;
+                return players.next().is_none().then_some(first);
+            }
+            Some((item.frame, 0))
+        });
+        let mse = item.player.is_some();
+        let stream = matches!(item.kind.as_str(), "HLS" | "DASH");
+        let save_button = player.map(|id| {
+            Button::new(("save-playing", index))
+                .disabled(item.lost)
+                .label(self.t(cx, "saveAsPlayed", "Save as it plays"))
+                .when(mse, |b| b.success())
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    if v.displayed_target(w, cx).is_some() {
+                        v.start_media(index, Some(id), cx);
+                    }
+                }))
+        });
+        let mut header = h_flex()
+            .w_full()
+            .gap_4()
+            .flex_wrap()
+            .child(badge)
+            .child(info);
+        let mut actions = h_flex().gap_2().w_full().flex_wrap().items_center();
+        if mse {
+            header = header.children(save_button);
+        } else {
+            if let Some(error) = &item.error {
+                actions = actions.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(error.clone()),
+                );
+            } else if stream && item.qualities.is_empty() {
+                actions = actions.child(self.t(cx, "browserScanning", "Scanning the page…"));
+            } else if stream {
+                let scan = self.scan_generation;
+                actions = actions.child(crate::select_choice::filter_menu(
+                    Button::new(("media-quality", index)),
+                    &self.t(cx, "quality", "Quality"),
+                    item.qualities
+                        .iter()
+                        .map(|(_, label)| label.clone())
+                        .collect(),
+                    item.selected,
+                    move |v: &mut Self, choice, _| {
+                        if v.scan_generation == scan
+                            && let Some(row) = v.media.get_mut(index)
+                        {
+                            row.selected = choice;
+                        }
+                    },
+                    cx,
+                ));
+            }
+            actions = actions
+                .child(div().flex_1())
+                .when(stream, |a| a.children(save_button))
+                .child(
+                    Button::new(("browser-media-choice", index))
+                        .success()
+                        .label(self.t(cx, "download", "Download"))
+                        .disabled(stream && item.qualities.is_empty())
+                        .on_click(cx.listener(move |v, _, w, cx| v.download(Some(index), w, cx))),
+                );
+        }
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .py_4()
+            .gap_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(header)
+            .when(!mse, |row| row.child(actions))
+    }
+
+    fn media_panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let header = h_flex()
+            .w_full()
+            .px_5()
+            .py_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().flex_1().font_semibold().text_lg().child(self.t(
+                cx,
+                "detectedMedia",
+                "Detected media",
+            )))
+            .child(
+                Button::new("browser-scan-again")
+                    .ghost()
+                    .small()
+                    .label(self.t(cx, "browserScanAgain", "Scan again"))
+                    .on_click(cx.listener(|v, _, w, cx| v.scan(w, cx))),
+            )
+            .child(
+                Button::new("browser-close-media")
+                    .outline()
+                    .label(self.t(cx, "close", "Close"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.invalidate_media();
+                        v.sync_visibility(cx);
+                        cx.notify();
+                    })),
+            );
+        let list=v_flex().id("browser-media-list").test_support().min_h_0().flex_1().px_5().overflow_y_scroll()
+            .when(self.media.is_empty(),|list| list.child(div().py_5().text_color(cx.theme().muted_foreground)
+                .child(if self.scanning {self.t(cx,"browserScanning","Scanning the page…")}
+                    else {self.t(cx,"browserDirectHint","Play the video, then scan again to find media files and HLS or DASH streams.")})))
+            .children((0..self.media.len()).map(|index|self.media_row(index,cx)));
+        let footer=div().px_5().py_3().bg(cx.theme().primary.opacity(0.06)).text_sm().whitespace_normal()
+            .child(format!("{} · {}",self.t(cx,"saveAsPlayed","Save as it plays"),self.t(cx,"playbackHint","Keep this page open while saving. The saved video keeps its original speed and audio.")));
+        let panel = v_flex()
+            .w_full()
+            .max_w(px(700.))
+            .h(px(164. + 132. * self.media.len() as f32))
+            .max_h_full()
+            .min_h_0()
+            .rounded_2xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .overflow_hidden()
+            .bg(cx.theme().secondary)
+            .child(header)
+            .child(list)
+            .when(self.media.iter().any(|m| m.player.is_some()), |p| {
+                p.child(footer)
+            });
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .justify_center()
+            .p_4()
+            .bg(cx.theme().background)
+            .child(panel)
+    }
+
     fn content(&self, cx: &Context<Self>) -> gpui_kit::AnyElement {
         if self.confirm_clear {
             return v_flex().size_full().items_center().justify_center().gap_3().p_4().text_center()
@@ -212,64 +412,7 @@ impl BrowserView {
                         .on_click(cx.listener(|b,_,w,cx|b.clear(w,cx))))).into_any_element();
         }
         if self.media_open {
-            let hint = if self.scanning {
-                self.t(cx, "browserScanning", "Scanning the page…")
-            } else {
-                self.t(cx,"browserDirectHint","Play a video, then scan again. Only direct audio and video file links from this site without query strings or fragments are listed. Streaming manifests are not supported.")
-            };
-            return v_flex()
-                .size_full()
-                .min_h_0()
-                .p_4()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().font_semibold().child(format!(
-                            "{} ({})",
-                            self.t(cx, "detectedMedia", "Detected media"),
-                            self.media.len()
-                        )))
-                        .child(
-                            Button::new("browser-scan-again")
-                                .small()
-                                .label(self.t(cx, "browserScanAgain", "Scan again"))
-                                .on_click(cx.listener(|b, _, w, cx| b.scan(w, cx))),
-                        )
-                        .child(
-                            Button::new("browser-close-media")
-                                .small()
-                                .label(self.t(cx, "close", "Close"))
-                                .on_click(cx.listener(|b, _, _, cx| {
-                                    b.invalidate_media();
-                                    b.sync_visibility(cx);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(hint),
-                )
-                .child(
-                    v_flex()
-                        .id("browser-media-list")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .children(self.media.iter().enumerate().map(|(i, item)| {
-                            Button::new(("browser-media-choice", i))
-                                .label(item.label.clone())
-                                .on_click(
-                                    cx.listener(move |b, _, w, cx| b.download(Some(i), w, cx)),
-                                )
-                        })),
-                )
-                .into_any_element();
+            return self.media_panel(cx).into_any_element();
         }
         if self.home {
             return self.home_panel(cx).into_any_element();
@@ -373,6 +516,11 @@ impl Render for BrowserView {
                     .child(
                         Button::new("browser-media").icon(Icon::empty().path("svg/browser-media.svg"))
                             .label(self.t(cx, "detectedMedia", "Detected media"))
+                            .when(self.media_count > 0, |button| button.child(
+                                h_flex().justify_center().min_w(px(21.)).h(px(21.)).px_1()
+                                    .rounded_full().bg(cx.theme().primary.opacity(0.18)).font_semibold()
+                                    .child(self.media_count.to_string())
+                            ))
                             .disabled(
                                 !page
                                     || self.loading

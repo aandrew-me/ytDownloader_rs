@@ -154,7 +154,14 @@ impl MainShell {
         self.browser_view.get_or_insert_with(|| {
             let view = cx.new(|cx| BrowserView::new(self.state.clone(), window, cx));
             self.subscriptions.push(cx.subscribe_in(&view, window, |this, view, ev: &BrowserEvent, window, cx| {
-                let BrowserEvent::Download { url, embedded_cookies } = ev;
+                let (url, embedded_cookies) = match ev {
+                    BrowserEvent::Media(item) => {
+                        this.home.update(cx, |home, cx| home.enqueue_media(item, cx));
+                        if item.job.playback.is_none() { this.switch_page(NavPage::Home, window, cx); }
+                        return;
+                    }
+                    BrowserEvent::Download {url, embedded_cookies} => (url, embedded_cookies),
+                };
                 let accepted = this.home.update(cx, |home, cx| {
                     if let Some(grant) = embedded_cookies {
                         home.open_browser_session_url(url.clone(), grant, window, cx)

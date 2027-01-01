@@ -23,6 +23,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Error)]
 pub enum YtdlError {
+    #[error("{0}")]
+    Media(&'static str),
     #[error("Invalid URL. Please provide a valid http:// or https:// video link.")]
     InvalidUrl,
     #[error("This link is a playlist. Playlist support will be added in a later wave.")]
@@ -333,7 +335,7 @@ pub struct PreparedCommand {
     pub temp_path_file: PathBuf,
 }
 
-fn sanitize_filename_part(raw: &str) -> String {
+pub(crate) fn sanitize_filename_part(raw: &str) -> String {
     raw.chars()
         .map(|c| {
             if matches!(c, '/' | '\\' | '?' | '%' | '*' | ':' | '|' | '"' | '<' | '>') {
